@@ -212,6 +212,7 @@ priv struct StubAddrs {
 /// return to the runtime (X0 = next guest RIP).
 priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
     let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(27), x28, OFF_CHAIN_BUDGET)
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(i), x28, i * 8)
     }
@@ -220,6 +221,7 @@ priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
     lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(17), x28, OFF_NZCV)
     lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(16), x28, OFF_RIP)
     lysis.emit.arm64.mov_reg_x(mut b, lysis.isa.arm64.r(0), lysis.isa.arm64.r(16))
+    lysis.emit.arm64.ldr_x(mut b, lysis.isa.arm64.r(27), x28, 1016)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
@@ -230,6 +232,7 @@ priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
 /// Shared frame-return stub: pop the block frame and return to the runtime. Used as the
 /// final `ret` of a Tier-2 region whose own epilogue already synced the guest state.
 priv fn emit_ret_stub(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.ldr_x(mut b, lysis.isa.arm64.r(27), lysis.isa.arm64.r(28), 1016)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
