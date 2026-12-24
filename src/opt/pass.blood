@@ -1228,67 +1228,132 @@ pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                 && (logic.insn.op is .Xor || logic.insn.op is .Or || logic.insn.op is .And)
                 && logic.insn.nops == 2
                 && (logic.insn.prefix.op_size == 4 || logic.insn.prefix.op_size == 8) {
-                let p = i
-                let found = false
-                while p > 0 && !found {
-                    p -= 1
-                    if !cfg.blocks[b].insns[p].removed && !cfg.blocks[b].insns[p].hoisted { found = true }
-                }
-                if found {
-                    let sh = cfg.blocks[b].insns[p].insn
-                    if sh.nops >= 2 && sh.nops <= 3 && sh.prefix.op_size == logic.insn.prefix.op_size
-                        && (sh.op is .Shl || sh.op is .Shr || sh.op is .Sar || sh.op is .Ror || sh.op is .Rol) {
-                        let kind: u64 = if sh.op is .Shl { 1 } else if sh.op is .Shr { 2 } else if sh.op is .Sar { 3 } else { 4 }
-                        let width: u64 = if sh.prefix.op_size == 8 { 64 } else { 32 }
-                        match sh.ops[1] {
-                            .Imm(v) => {
-                                let raw = v.to_u64() & (width - 1)
-                                let amt = if sh.op is .Rol { (width - raw) & (width - 1) } else { raw }
-                                if amt != 0 {
-                                    match sh.ops[0] {
-                                        .Reg(sdr) => {
-                                            let sdc = lysis.isa.x86.XReg.code(sdr)
-                                            match logic.insn.ops[0] {
-                                                .Reg(ldr) => {
-                                                    let ldc = lysis.isa.x86.XReg.code(ldr)
-                                                    match logic.insn.ops[1] {
-                                                        .Reg(lrr) => {
-                                                            let lrc = lysis.isa.x86.XReg.code(lrr)
+                match logic.insn.ops[0] {
+                    .Reg(ldr) => {
+                        let ldc = lysis.isa.x86.XReg.code(ldr)
+                        match logic.insn.ops[1] {
+                            .Reg(lrr) => {
+                                let lrc = lysis.isa.x86.XReg.code(lrr)
+                                let p = i
+                                let found = false
+                                while p > 0 && !found {
+                                    p -= 1
+                                    if !cfg.blocks[b].insns[p].removed && !cfg.blocks[b].insns[p].hoisted {
+                                        match dest_reg(cfg.blocks[b].insns[p].insn) {
+                                            .Some(d) => { if d == ldc || d == lrc { found = true } }
+                                            .None => {}
+                                        }
+                                    }
+                                }
+                                if found {
+                                    let sh = cfg.blocks[b].insns[p].insn
+                                    if sh.nops >= 2 && sh.nops <= 3 && sh.prefix.op_size == logic.insn.prefix.op_size
+                                        && (sh.op is .Shl || sh.op is .Shr || sh.op is .Sar || sh.op is .Ror || sh.op is .Rol) {
+                                        let kind: u64 = if sh.op is .Shl { 1 } else if sh.op is .Shr { 2 } else if sh.op is .Sar { 3 } else { 4 }
+                                        let width: u64 = if sh.prefix.op_size == 8 { 64 } else { 32 }
+                                        match sh.ops[1] {
+                                            .Imm(v) => {
+                                                let raw = v.to_u64() & (width - 1)
+                                                let amt = if sh.op is .Rol { (width - raw) & (width - 1) } else { raw }
+                                                if amt != 0 {
+                                                    match sh.ops[0] {
+                                                        .Reg(sdr) => {
+                                                            let sdc = lysis.isa.x86.XReg.code(sdr)
                                                             if sdc == ldc || sdc == lrc {
-                                                                let dead_ok = sdc == ldc || !live_after(cfg, live_out, b, i, sdc)
-                                                                if dead_ok {
-                                                                    let src_code = if sh.nops >= 3 {
-                                                                        match sh.ops[2] {
-                                                                            .Reg(sr) => lysis.isa.x86.XReg.code(sr)
-                                                                            _ => 255
-                                                                        }
-                                                                    } else { sdc }
-                                                                    if src_code < 16 {
-                                                                        if sdc == lrc {
-                                                                            cfg.blocks[b].insns[i].insn.ops[1] = .Reg(ldr)
-                                                                        }
-                                                                        cfg.blocks[b].insns[i].sh_kind = kind.to_u8()
-                                                                        cfg.blocks[b].insns[i].sh_amt = amt.to_u8()
-                                                                        cfg.blocks[b].insns[i].sh_src = src_code.to_u8()
-                                                                        cfg.blocks[b].insns[p].removed = true
-                                                                        stats.coalesced += 1
+                                                                let src_code = if sh.nops >= 3 {
+                                                                    match sh.ops[2] {
+                                                                        .Reg(sr) => lysis.isa.x86.XReg.code(sr),
+                                                                        _ => 255
                                                                     }
+                                                                } else { sdc }
+                                                                let src_final = src_code
+                                                                let mov_idx: u64 = 1000000
+                                                                if src_code == sdc && src_code < 16 {
+                                                                    let q = p
+                                                                    let mf = false
+                                                                    while q > 0 && !mf {
+                                                                        q -= 1
+                                                                        if !cfg.blocks[b].insns[q].removed && !cfg.blocks[b].insns[q].hoisted {
+                                                                            match dest_reg(cfg.blocks[b].insns[q].insn) {
+                                                                                .Some(d) => { if d == sdc { mf = true } }
+                                                                                .None => {}
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if mf {
+                                                                        let mi = cfg.blocks[b].insns[q].insn
+                                                                        if mi.op is .Mov && mi.nops >= 2 {
+                                                                            match mi.ops[1] {
+                                                                                .Reg(sr) => {
+                                                                                    let rsrc = lysis.isa.x86.XReg.code(sr)
+                                                                                    if rsrc < 16 {
+                                                                                        let okm = true
+                                                                                        let km = q + 1
+                                                                                        while km < i && okm {
+                                                                                            if km != p && !cfg.blocks[b].insns[km].removed && !cfg.blocks[b].insns[km].hoisted {
+                                                                                                let mm = cfg.blocks[b].insns[km].insn
+                                                                                                if reads_gpr(mm, sdc) { okm = false }
+                                                                                                match dest_reg(mm) {
+                                                                                                    .Some(d) => { if d == sdc || d == rsrc { okm = false } }
+                                                                                                    .None => {}
+                                                                                                }
+                                                                                            }
+                                                                                            km += 1
+                                                                                        }
+                                                                                        if okm { mov_idx = q; src_final = rsrc }
+                                                                                    }
+                                                                                }
+                                                                                _ => {}
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                let ok_between = src_final < 16
+                                                                let k = if mov_idx < 1000000 { mov_idx + 1 } else { p + 1 }
+                                                                let ks = k
+                                                                while k < i && ok_between {
+                                                                    if k != p && !cfg.blocks[b].insns[k].removed && !cfg.blocks[b].insns[k].hoisted {
+                                                                        let mid = cfg.blocks[b].insns[k].insn
+                                                                        if reads_gpr(mid, sdc) { ok_between = false }
+                                                                        match dest_reg(mid) {
+                                                                            .Some(d) => {
+                                                                                if d == sdc || (src_final != sdc && d == src_final) { ok_between = false }
+                                                                            }
+                                                                            .None => {}
+                                                                        }
+                                                                    }
+                                                                    k += 1
+                                                                }
+                                                                let _ = ks
+                                                                let dead_ok = sdc == ldc || !live_after(cfg, live_out, b, i, sdc)
+                                                                if ok_between && dead_ok {
+                                                                    if sdc == lrc {
+                                                                        cfg.blocks[b].insns[i].insn.ops[1] = .Reg(ldr)
+                                                                    }
+                                                                    cfg.blocks[b].insns[i].sh_kind = kind.to_u8()
+                                                                    cfg.blocks[b].insns[i].sh_amt = amt.to_u8()
+                                                                    cfg.blocks[b].insns[i].sh_src = src_final.to_u8()
+                                                                    cfg.blocks[b].insns[p].removed = true
+                                                                    if mov_idx < 1000000 {
+                                                                        cfg.blocks[b].insns[mov_idx].removed = true
+                                                                    }
+                                                                    stats.coalesced += 1
                                                                 }
                                                             }
                                                         }
                                                         _ => {}
                                                     }
                                                 }
-                                                _ => {}
                                             }
+                                            _ => {}
                                         }
-                                        _ => {}
                                     }
                                 }
                             }
                             _ => {}
                         }
                     }
+                    _ => {}
                 }
             }
             i += 1
