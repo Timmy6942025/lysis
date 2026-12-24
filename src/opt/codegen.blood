@@ -1166,9 +1166,6 @@ pub fn emit_ir_ea(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64,
     emit_ir_h(mut b, ir, hint, eaf, cp_empty())
 }
 
-pub fn emit_ir_cp_ea(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, pool: ConstPool, eaf: u64) -> bool {
-    emit_ir_h(mut b, ir, 16448, eaf, pool)
-}
 
 /// Region-level vector register use mask and a free V register hint for the SSE/AVX
 /// lowering (a register unused anywhere in the compiled region is scratch without spill).
@@ -2392,26 +2389,10 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let last = cfg.blocks[bi].insns[cnt - 1].insn
         let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
         let body_end = if has_term { cnt - 1 } else { cnt }
-        let ec_k1: u64 = 0
-        let ec_k2: u64 = 0
         let ii: u64 = 0
         while ii < body_end {
-            let ins = cfg.blocks[bi].insns[ii].insn
-            let k = lysis.translate.sse.ea_cache_key(ins)
-            let al = lysis.translate.sse.ea_disp_aligned(ins)
-            let eaf: u64 = if k == 0 { 0 } else if ec_k1 == k { 1 } else if ec_k2 == k && al { 2 } else { 0 }
-            if !emit_ir_cp_ea(mut buf, cfg.blocks[bi].insns[ii], cpool, eaf) {
+            if !emit_ir_cp(mut buf, cfg.blocks[bi].insns[ii], cpool) {
                 return CompileInfo.fail2(rip, 3, cfg.blocks[bi].insns[ii].insn.rip)
-            }
-            if k == 0 {
-                ec_k1 = 0
-                ec_k2 = 0
-            } else if eaf == 2 {
-            } else if al {
-                ec_k1 = k
-            } else {
-                ec_k1 = k
-                ec_k2 = 0
             }
             ii += 1
         }
