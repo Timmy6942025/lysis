@@ -107,6 +107,16 @@ pub fn sub_imm_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysi
 }
 
 @overflow(wrap)
+pub fn add_imm_x_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0x9140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn sub_imm_x_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0xD140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
 pub fn sub_imm_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
     b.emit32(0x5100_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
 }
@@ -320,6 +330,51 @@ pub fn eor_reg_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysi
 @overflow(wrap)
 pub fn eor_reg_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg) {
     b.emit32(0x4A00_0000 | (reg_bits(rm) << 16) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+priv fn enc_logic_shift(base: u32, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) -> u32 {
+    base | ((shift_type & 3).to_u32() << 22) | ((amount & 63).to_u32() << 10) | (reg_bits(rm) << 16) | (reg_bits(rn) << 5) | reg_bits(rd)
+}
+
+@overflow(wrap)
+pub fn and_reg_shift_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0x8A00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn ands_reg_shift_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0xEA00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn orr_reg_shift_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0xAA00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn eor_reg_shift_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0xCA00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn and_reg_shift_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0x0A00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn ands_reg_shift_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0x6A00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn orr_reg_shift_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0x2A00_0000, rd, rn, rm, shift_type, amount))
+}
+
+@overflow(wrap)
+pub fn eor_reg_shift_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift_type: u64, amount: u64) {
+    b.emit32(enc_logic_shift(0x4A00_0000, rd, rn, rm, shift_type, amount))
 }
 
 pub fn tst_reg_x(mut b: lysis.emit.CodeBuf, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg) {
