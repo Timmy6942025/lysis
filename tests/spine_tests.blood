@@ -1,0 +1,171 @@
+/// Spine vertical-slice tests: hand-written x86-64 bytes go through
+/// decode → translate → ARM64 emit → MAP_JIT → `@indirect` call.
+namespace lysis.tests
+
+priv fn run(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
+}
+
+test "decode mov eax, 42; ret" {
+    let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Mov
+            assert i.len == 5
+            assert i.prefix.op_size == 4
+            match i.ops[0] {
+                .Reg(r) => assert lysis.isa.x86.XReg.code(r) == 0
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+}
+
+test "mov eax, 42; ret returns 42" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert r.steps == 1
+            assert r.code_bytes > 0
+            assert cpu.gpr(0) == 42
+        }
+    }
+}
+
+test "mov rax, imm64; ret" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // 48 B8 34 12 00 00 00 00 00 00 ; C3
+            let code: [u8] = [0x48, 0xB8, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1234
+        }
+    }
+}
+
+test "add eax, 7; ret returns 12" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // B8 05 00 00 00 ; 83 C0 07 ; C3
+            let code: [u8] = [0xB8, 0x05, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x07, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 12
+        }
+    }
+}
+
+test "add ecx, eax; ret (reg-reg)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // B8 0A 00 00 00 ; B9 20 00 00 00 ; 01 C1 ; C3
+            let code: [u8] = [0xB8, 0x0A, 0x00, 0x00, 0x00, 0xB9, 0x20, 0x00, 0x00, 0x00, 0x01, 0xC1, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(1) == 42
+            assert cpu.gpr(0) == 10
+        }
+    }
+}
+
+test "sub eax, 1; ret returns 41" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // B8 2A 00 00 00 ; 83 E8 01 ; C3
+            let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0x83, 0xE8, 0x01, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 41
+        }
+    }
+}
+
+test "cmp eax, 42; je taken" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // B8 2A 00 00 00       mov eax, 42
+            // 83 F8 2A             cmp eax, 42
+            // 74 05                je +5
+            // B8 00 00 00 00       mov eax, 0
+            // C3                   ret
+            // B8 63 00 00 00       mov eax, 99
+            // C3                   ret
+            let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x2A, 0x74, 0x06, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x63, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 99
+        }
+    }
+}
+
+test "cmp eax, 41; je not taken" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x29, 0x74, 0x06, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x63, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0
+        }
+    }
+}
+
+test "jmp skips a mov" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // B8 01 00 00 00 ; EB 05 ; B8 02 00 00 00 ; B8 07 00 00 00 ; C3
+            let code: [u8] = [0xB8, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x05, 0xB8, 0x02, 0x00, 0x00, 0x00, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 7
+        }
+    }
+}
+
+test "call and ret" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // E8 06 00 00 00       call +6  (target = 0x1000 + 5 + 6 = 0x100b)
+            // 83 C0 01             add eax, 1
+            // C3                   ret
+            // B8 29 00 00 00       mov eax, 41   (0x100b)
+            // C3                   ret
+            let code: [u8] = [0xE8, 0x06, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x01, 0xC3, 0x90, 0x90, 0xB8, 0x29, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 42
+        }
+    }
+}
+
+test "loop: sum 1..10 using jcc = 55" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // xor eax, eax         31 C0
+            // mov ecx, 10          B9 0A 00 00 00
+            // L: add eax, ecx      01 C8
+            //    sub ecx, 1         83 E9 01
+            //    jnz L              75 F9   (target = 0x1007; next=0x100d; rel=-6 = 0xFA)
+            //    ret                C3
+            let code: [u8] = [0x31, 0xC0, 0xB9, 0x0A, 0x00, 0x00, 0x00, 0x01, 0xC8, 0x83, 0xE9, 0x01, 0x75, 0xF9, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 256)
+            assert r.ok
+            assert cpu.gpr(0) == 55
+            assert cpu.gpr(1) == 0
+        }
+    }
+}

@@ -1,0 +1,20 @@
+/// Host C services the runtime needs, plus the `@indirect` JIT call op.
+/// This file and `src/runtime/jitmem.blood` are the only places allowed to use `std.Unsafe`.
+namespace lysis.ffi
+
+extern service Libc {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
+    fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect"
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+    fn pthread_jit_write_protect_np(enabled: i32) = "pthread_jit_write_protect_np"
+    fn sys_icache_invalidate(start: u64, len: u64) = "sys_icache_invalidate"
+    fn dlopen(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen"
+    fn dlsym(handle: u64, sym: std.ffi.CStr) -> u64 = "dlsym"
+}
+
+/// Raw native call: the first parameter is the target address, which is not passed to the
+/// callee (`X0` receives the first argument after it). `state` is passed as a `(ptr, len)`
+/// pair in `X0`/`X1`, so the callee's `X0` is `&state[0]`.
+extern service Jit {
+    @indirect fn call_indirect(target: u64, mut state: [u64]) -> u64
+}

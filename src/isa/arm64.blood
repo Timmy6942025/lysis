@@ -1,0 +1,138 @@
+/// ARM64 host ISA value types: refined register indices, conditions, shift kinds, system regs.
+namespace lysis.isa.arm64
+
+/// ARM64 X register index 0..31 (31 is XZR or SP depending on the instruction form).
+pub type ArmReg = u64 where self <= 31
+
+/// ARM64 V register index 0..31.
+pub type VReg = u64 where self <= 31
+
+pub fn r(n: u64) -> ArmReg {
+    ArmReg(n)
+}
+
+pub fn sp() -> ArmReg {
+    ArmReg(31)
+}
+
+pub fn xzr() -> ArmReg {
+    ArmReg(31)
+}
+
+/// AAPCS64 argument/return registers and the pinned guest register map constants.
+pub const X0: u64 = 0
+pub const X1: u64 = 1
+pub const X16: u64 = 16
+pub const X17: u64 = 17
+pub const X28: u64 = 28
+pub const X29: u64 = 29
+pub const X30: u64 = 30
+pub const R_SP: u64 = 31
+
+@derive(Copy, Eq)
+pub enum Cond {
+    Eq
+    Ne
+    Cs
+    Cc
+    Mi
+    Pl
+    Vs
+    Vc
+    Hi
+    Ls
+    Ge
+    Lt
+    Gt
+    Le
+    Al
+    Nv
+}
+
+pub fn Cond.code(c: Cond) -> u64 {
+    match c {
+        .Eq => 0
+        .Ne => 1
+        .Cs => 2
+        .Cc => 3
+        .Mi => 4
+        .Pl => 5
+        .Vs => 6
+        .Vc => 7
+        .Hi => 8
+        .Ls => 9
+        .Ge => 10
+        .Lt => 11
+        .Gt => 12
+        .Le => 13
+        .Al => 14
+        .Nv => 15
+    }
+}
+
+pub fn Cond.invert(c: Cond) -> Cond {
+    match c {
+        .Eq => .Ne
+        .Ne => .Eq
+        .Cs => .Cc
+        .Cc => .Cs
+        .Mi => .Pl
+        .Pl => .Mi
+        .Vs => .Vc
+        .Vc => .Vs
+        .Hi => .Ls
+        .Ls => .Hi
+        .Ge => .Lt
+        .Lt => .Ge
+        .Gt => .Le
+        .Le => .Gt
+        .Al => .Nv
+        .Nv => .Al
+    }
+}
+
+/// Map an x86 condition code (0..15) to the equivalent ARM64 condition on NZCV set by
+/// ADDS/SUBS/ANDS. Returns `None` for parity conditions (P=10, NP=11), which NZCV cannot
+/// represent; the lazy-EFLAGS seam materializes those.
+/// x86 CF is the inverse of ARM C after SUBS, so B->CC, AE->CS, BE->LS, A->HI.
+pub fn of_x86(cc: u8) -> Option<Cond> {
+    match cc & 15 {
+        0 => .Some(.Vs)
+        1 => .Some(.Vc)
+        2 => .Some(.Cc)
+        3 => .Some(.Cs)
+        4 => .Some(.Eq)
+        5 => .Some(.Ne)
+        6 => .Some(.Ls)
+        7 => .Some(.Hi)
+        8 => .Some(.Mi)
+        9 => .Some(.Pl)
+        12 => .Some(.Lt)
+        13 => .Some(.Ge)
+        14 => .Some(.Le)
+        15 => .Some(.Gt)
+        _ => .None
+    }
+}
+
+/// Shift kind for register-offset addressing and shifted-register data processing.
+@derive(Copy, Eq)
+pub enum Shift {
+    Lsl
+    Lsr
+    Asr
+    Ror
+}
+
+pub fn Shift.code(s: Shift) -> u64 {
+    match s {
+        .Lsl => 0
+        .Lsr => 1
+        .Asr => 2
+        .Ror => 3
+    }
+}
+
+/// System register numbers for the MRS/MSR encodings the runtime and JIT need.
+pub const NZCV: u64 = 0xD53B4200
+pub const TPIDR_EL0: u64 = 0xD53BD040

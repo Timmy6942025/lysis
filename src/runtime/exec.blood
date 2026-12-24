@@ -1,0 +1,118 @@
+/// Execution loop for the Tier-1 slice: translate blocks on miss, call them through the
+/// `@indirect` FFI op, follow the returned next guest RIP until the halt sentinel (0).
+/// W1-11 replaces the fixed 32-slot table with the ring-buffer cache + SoA metadata.
+namespace lysis.runtime
+
+pub const HALT_RIP: u64 = 0
+pub const MAX_SLOTS: u64 = 32
+pub const CODE_REGION_BYTES: u64 = 65536
+
+/// Fault codes reported in `RunResult.fault`.
+pub const FAULT_NONE: u8 = 0
+pub const FAULT_TRANSLATE: u8 = 1
+pub const FAULT_MAX_STEPS: u8 = 2
+pub const FAULT_ALLOC: u8 = 3
+pub const FAULT_BAD_TARGET: u8 = 4
+pub const FAULT_CODE_FULL: u8 = 5
+pub const FAULT_SLOTS_FULL: u8 = 6
+
+@derive(Copy)
+pub struct Slot {
+    rip: u64
+    off: u64
+    used: bool
+}
+
+@derive(Copy)
+pub struct RunResult {
+    ok: bool
+    steps: u64
+    code_bytes: u64
+    fault: u8
+}
+
+/// Run a hand-written x86-64 snippet: `code` is loaded at guest address `base_rip`.
+/// The guest stack defaults to a fresh 4 KiB data mapping with a 0 (halt) return address;
+/// set `cpu` GPR 4 (RSP) before calling to supply your own stack.
+pub fn run_snippet(code: [u8], base_rip: u64, mut cpu: Cpu, max_steps: u64) -> RunResult
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+    let .Some(regv) = alloc_code(CODE_REGION_BYTES) else {
+        return RunResult { ok: false, steps: 0, code_bytes: 0, fault: FAULT_ALLOC }
+    }
+    defer free_region(regv)
+    let .Some(stack) = alloc_data(4096) else {
+        return RunResult { ok: false, steps: 0, code_bytes: 0, fault: FAULT_ALLOC }
+    }
+    defer free_region(stack)
+    if cpu.gpr(4) == 0 {
+        cpu.set_gpr(4, stack.base + 2048)
+        write_u64(stack, 2048, HALT_RIP)
+    }
+    cpu.set_rip(base_rip)
+    let slots: [Slot; 32] = [Slot { rip: 0, off: 0, used: false }; 32]
+    let nslots: u64 = 0
+    let steps: u64 = 0
+    let code_bytes: u64 = 0
+    let write_off: u64 = 0
+    let fault: u8 = FAULT_NONE
+    let running = true
+    let buf = lysis.emit.CodeBuf.new()
+    while running {
+        if steps >= max_steps {
+            fault = FAULT_MAX_STEPS
+            running = false
+        } else {
+            let rip = cpu.rip()
+            if rip == HALT_RIP {
+                running = false
+            } else if rip < base_rip || rip >= base_rip + code.len() {
+                fault = FAULT_BAD_TARGET
+                running = false
+            } else {
+                let host_off: u64 = 0
+                let found = false
+                for i in 0..nslots {
+                    if slots[i].used && slots[i].rip == rip {
+                        host_off = slots[i].off
+                        found = true
+                    }
+                }
+                if !found {
+                    if nslots >= MAX_SLOTS {
+                        fault = FAULT_SLOTS_FULL
+                        running = false
+                    } else {
+                        let src_off = rip - base_rip
+                        let sub = code[src_off..code.len()]
+                        match lysis.translate.translate_block(sub, rip, mut buf) {
+                            .Ok(blk) => {
+                                let clen = blk.code_len.to_u64()
+                                if write_off + clen > regv.len {
+                                    fault = FAULT_CODE_FULL
+                                    running = false
+                                } else {
+                                    write_code_buf(regv, write_off, buf)
+                                    slots[nslots] = Slot { rip: rip, off: write_off, used: true }
+                                    nslots += 1
+                                    host_off = write_off
+                                    write_off += clen
+                                    code_bytes += clen
+                                }
+                            }
+                            .Err(e) => {
+                                fault = FAULT_TRANSLATE
+                                running = false
+                            }
+                        }
+                    }
+                }
+                if running {
+                    let next = call_block(regv, host_off, mut cpu)
+                    steps += 1
+                    cpu.set_rip(next)
+                }
+            }
+        }
+    }
+    RunResult { ok: fault == FAULT_NONE, steps: steps, code_bytes: code_bytes, fault: fault }
+}

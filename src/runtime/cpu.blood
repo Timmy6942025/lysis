@@ -1,0 +1,173 @@
+/// Guest CPU state layout: a flat 96-word (768-byte) array of u64 slots.
+/// Byte offset of word N is N * 8. The JIT block receives a pointer to `words[0]` in X0
+/// (moved to X28 in the prologue) and accesses every field with LDR/STR at these offsets.
+namespace lysis.runtime
+
+/// Number of 64-bit words in a `Cpu`.
+pub const CPU_WORDS: u64 = 96
+
+/// Word indices (byte offset = index * 8).
+pub const W_RAX: u64 = 0
+pub const W_RCX: u64 = 1
+pub const W_RDX: u64 = 2
+pub const W_RBX: u64 = 3
+pub const W_RSP: u64 = 4
+pub const W_RBP: u64 = 5
+pub const W_RSI: u64 = 6
+pub const W_RDI: u64 = 7
+pub const W_R8: u64 = 8
+pub const W_R9: u64 = 9
+pub const W_R10: u64 = 10
+pub const W_R11: u64 = 11
+pub const W_R12: u64 = 12
+pub const W_R13: u64 = 13
+pub const W_R14: u64 = 14
+pub const W_R15: u64 = 15
+pub const W_RIP: u64 = 16
+pub const W_RFLAGS: u64 = 17
+pub const W_NZCV: u64 = 18
+pub const W_FS_BASE: u64 = 19
+pub const W_GS_BASE: u64 = 20
+pub const W_MXCSR: u64 = 21
+pub const W_XMM: u64 = 24
+pub const W_YMM_HI: u64 = 56
+pub const W_FLAGS_KIND: u64 = 88
+pub const W_FLAGS_RESULT: u64 = 89
+pub const W_FLAGS_LHS: u64 = 90
+pub const W_FLAGS_RHS: u64 = 91
+pub const W_X87_TOP: u64 = 92
+
+/// Byte offsets used by emitted code.
+pub const OFF_GPR: u64 = 0
+pub const OFF_RIP: u64 = 128
+pub const OFF_RFLAGS: u64 = 136
+pub const OFF_NZCV: u64 = 144
+pub const OFF_FS_BASE: u64 = 152
+pub const OFF_GS_BASE: u64 = 160
+pub const OFF_MXCSR: u64 = 168
+pub const OFF_XMM: u64 = 192
+pub const OFF_YMM_HI: u64 = 448
+pub const OFF_FLAGS_KIND: u64 = 704
+pub const OFF_FLAGS_RESULT: u64 = 712
+pub const OFF_FLAGS_LHS: u64 = 720
+pub const OFF_FLAGS_RHS: u64 = 728
+pub const OFF_X87_TOP: u64 = 736
+
+/// Lazy-EFLAGS tag stored in `W_FLAGS_KIND` (0 = none materialized).
+pub const FLAGS_NONE: u64 = 0
+pub const FLAGS_ADD: u64 = 1
+pub const FLAGS_SUB: u64 = 2
+pub const FLAGS_LOGIC: u64 = 3
+pub const FLAGS_INC: u64 = 4
+pub const FLAGS_DEC: u64 = 5
+pub const FLAGS_CMP: u64 = 6
+pub const FLAGS_TEST: u64 = 7
+
+/// The guest CPU state. Flat, `Copy`, no heap.
+@derive(Copy)
+pub struct Cpu {
+    words: [u64; 96]
+}
+
+pub fn Cpu.new() -> Cpu {
+    Cpu { words: [0; 96] }
+}
+
+pub fn Cpu.gpr(c: Cpu, i: u64) -> u64 {
+    c.words[i & 15]
+}
+
+pub fn Cpu.set_gpr(mut c: Cpu, i: u64, v: u64) {
+    c.words[i & 15] = v
+}
+
+pub fn Cpu.rip(c: Cpu) -> u64 {
+    c.words[16]
+}
+
+pub fn Cpu.set_rip(mut c: Cpu, v: u64) {
+    c.words[16] = v
+}
+
+pub fn Cpu.rflags(c: Cpu) -> u64 {
+    c.words[17]
+}
+
+pub fn Cpu.set_rflags(mut c: Cpu, v: u64) {
+    c.words[17] = v
+}
+
+pub fn Cpu.nzcv(c: Cpu) -> u64 {
+    c.words[18]
+}
+
+pub fn Cpu.set_nzcv(mut c: Cpu, v: u64) {
+    c.words[18] = v
+}
+
+pub fn Cpu.fs_base(c: Cpu) -> u64 {
+    c.words[19]
+}
+
+pub fn Cpu.set_fs_base(mut c: Cpu, v: u64) {
+    c.words[19] = v
+}
+
+pub fn Cpu.gs_base(c: Cpu) -> u64 {
+    c.words[20]
+}
+
+pub fn Cpu.set_gs_base(mut c: Cpu, v: u64) {
+    c.words[20] = v
+}
+
+pub fn Cpu.mxcsr(c: Cpu) -> u64 {
+    c.words[21]
+}
+
+pub fn Cpu.set_mxcsr(mut c: Cpu, v: u64) {
+    c.words[21] = v
+}
+
+/// XMM register `i` (0..15), low 64-bit lane.
+pub fn Cpu.xmm_lo(c: Cpu, i: u64) -> u64 {
+    c.words[W_XMM + (i & 15) * 2]
+}
+
+/// XMM register `i` (0..15), high 64-bit lane.
+pub fn Cpu.xmm_hi(c: Cpu, i: u64) -> u64 {
+    c.words[W_XMM + (i & 15) * 2 + 1]
+}
+
+/// YMM register `i` (0..15), upper 128-bit half, low lane.
+pub fn Cpu.ymm_hi_lo(c: Cpu, i: u64) -> u64 {
+    c.words[W_YMM_HI + (i & 15) * 2]
+}
+
+/// YMM register `i` (0..15), upper 128-bit half, high lane.
+pub fn Cpu.ymm_hi_hi(c: Cpu, i: u64) -> u64 {
+    c.words[W_YMM_HI + (i & 15) * 2 + 1]
+}
+
+pub fn Cpu.set_xmm_lo(mut c: Cpu, i: u64, v: u64) {
+    c.words[W_XMM + (i & 15) * 2] = v
+}
+
+pub fn Cpu.set_xmm_hi(mut c: Cpu, i: u64, v: u64) {
+    c.words[W_XMM + (i & 15) * 2 + 1] = v
+}
+
+pub fn Cpu.flags_kind(c: Cpu) -> u64 {
+    c.words[W_FLAGS_KIND]
+}
+
+pub fn Cpu.set_flags(mut c: Cpu, kind: u64, result: u64, lhs: u64, rhs: u64) {
+    c.words[W_FLAGS_KIND] = kind
+    c.words[W_FLAGS_RESULT] = result
+    c.words[W_FLAGS_LHS] = lhs
+    c.words[W_FLAGS_RHS] = rhs
+}
+
+pub fn Cpu.x87_top(c: Cpu) -> u64 {
+    c.words[W_X87_TOP] & 7
+}

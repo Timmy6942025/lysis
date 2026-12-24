@@ -1,0 +1,239 @@
+/// x86-64 guest ISA value types: registers, operands, prefixes, condition codes.
+namespace lysis.isa.x86
+
+/// x86-64 general-purpose register, in encoding order (0..15).
+@derive(Copy, Eq)
+pub enum XReg {
+    Rax
+    Rcx
+    Rdx
+    Rbx
+    Rsp
+    Rbp
+    Rsi
+    Rdi
+    R8
+    R9
+    R10
+    R11
+    R12
+    R13
+    R14
+    R15
+}
+
+pub fn XReg.code(r: XReg) -> u64 {
+    match r {
+        .Rax => 0
+        .Rcx => 1
+        .Rdx => 2
+        .Rbx => 3
+        .Rsp => 4
+        .Rbp => 5
+        .Rsi => 6
+        .Rdi => 7
+        .R8 => 8
+        .R9 => 9
+        .R10 => 10
+        .R11 => 11
+        .R12 => 12
+        .R13 => 13
+        .R14 => 14
+        .R15 => 15
+    }
+}
+
+pub fn XReg.from_code(c: u64) -> Option<XReg> {
+    match c {
+        0 => .Some(.Rax)
+        1 => .Some(.Rcx)
+        2 => .Some(.Rdx)
+        3 => .Some(.Rbx)
+        4 => .Some(.Rsp)
+        5 => .Some(.Rbp)
+        6 => .Some(.Rsi)
+        7 => .Some(.Rdi)
+        8 => .Some(.R8)
+        9 => .Some(.R9)
+        10 => .Some(.R10)
+        11 => .Some(.R11)
+        12 => .Some(.R12)
+        13 => .Some(.R13)
+        14 => .Some(.R14)
+        15 => .Some(.R15)
+        _ => .None
+    }
+}
+
+/// XMM register index 0..15.
+pub type Xmm = u64 where self <= 15
+
+/// YMM register index 0..15.
+pub type Ymm = u64 where self <= 15
+
+/// Segment selector tag for an x86 memory operand.
+@derive(Copy, Eq)
+pub enum Segment {
+    None
+    Es
+    Cs
+    Ss
+    Ds
+    Fs
+    Gs
+}
+
+pub fn Segment.code(s: Segment) -> u8 {
+    match s {
+        .None => 0
+        .Es => 1
+        .Cs => 2
+        .Ss => 3
+        .Ds => 4
+        .Fs => 5
+        .Gs => 6
+    }
+}
+
+/// Decoded x86-64 memory operand. `scale` is the raw SIB scale field (0=1, 1=2, 2=4, 3=8).
+/// `size` is the access width in bytes (1, 2, 4, 8, 16, 32). When `rip_rel` is true the
+/// displacement is relative to the end of the instruction.
+@derive(Copy)
+pub struct MemOperand {
+    base: XReg
+    index: XReg
+    has_index: bool
+    scale: u8
+    disp: i64
+    seg: Segment
+    size: u8
+    rip_rel: bool
+}
+
+/// A flat operand value stored inside `lysis.ir.Insn.ops`.
+@derive(Copy)
+pub enum Operand {
+    Reg(XReg)
+    Xmm(Xmm)
+    Ymm(Ymm)
+    Mem(MemOperand)
+    Imm(i64)
+    Rel(i64)
+    X87(u8)
+    None
+}
+
+/// x86 condition code (the low nibble of Jcc/CMOVcc/SETcc opcodes).
+@derive(Copy, Eq)
+pub enum CondCode {
+    O
+    No
+    B
+    Ae
+    E
+    Ne
+    Be
+    A
+    S
+    Ns
+    P
+    Np
+    L
+    Ge
+    Le
+    G
+}
+
+pub fn CondCode.from_code(c: u8) -> CondCode {
+    match c & 15 {
+        0 => .O
+        1 => .No
+        2 => .B
+        3 => .Ae
+        4 => .E
+        5 => .Ne
+        6 => .Be
+        7 => .A
+        8 => .S
+        9 => .Ns
+        10 => .P
+        11 => .Np
+        12 => .L
+        13 => .Ge
+        14 => .Le
+        _ => .G
+    }
+}
+
+pub fn CondCode.code(c: CondCode) -> u8 {
+    match c {
+        .O => 0
+        .No => 1
+        .B => 2
+        .Ae => 3
+        .E => 4
+        .Ne => 5
+        .Be => 6
+        .A => 7
+        .S => 8
+        .Ns => 9
+        .P => 10
+        .Np => 11
+        .L => 12
+        .Ge => 13
+        .Le => 14
+        .G => 15
+    }
+}
+
+/// Prefix state shared by legacy, REX, VEX and EVEX decoders.
+@derive(Copy, Eq)
+pub struct Prefix {
+    rex: u8
+    op_size: u8
+    addr_size: u8
+    rep: u8
+    seg: Segment
+    lock: bool
+    vex: u8
+    map: u8
+    pp: u8
+    w: bool
+    l: u8
+    vvvv: u8
+    zero_upper: bool
+}
+
+pub fn Prefix.none() -> Prefix {
+    Prefix {
+        rex: 0
+        op_size: 4
+        addr_size: 8
+        rep: 0
+        seg: .None
+        lock: false
+        vex: 0
+        map: 0
+        pp: 0
+        w: false
+        l: 0
+        vvvv: 0
+        zero_upper: false
+    }
+}
+
+pub fn Prefix.rex_w(p: Prefix) -> bool {
+    (p.rex & 8) != 0
+}
+
+pub fn Prefix.rex_r(p: Prefix) -> u8 {
+    ((p.rex & 4) >> 2) << 3
+}
+
+pub fn Prefix.rex_x(p: Prefix) -> u8 {
+    ((p.rex & 2) >> 1) << 3
+}
+
+pub fn Prefix.rex_b(p: Prefix) -> u8 {
+    (p.rex & 1) << 3
+}

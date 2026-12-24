@@ -1,0 +1,23 @@
+# Blood store
+.blood/
+.blood-store/
+
+# Build outputs
+/lysis
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.out
+/build/
+target/
+
+# macOS
+.DS_Store
+
+# device-only symlink to the user's global skills
+.agents/
+
+# local scratch
+/tmp/

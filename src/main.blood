@@ -1,0 +1,26 @@
+/// `lysis` binary entry: runs a hand-written x86-64 snippet through the full
+/// decode → translate → ARM64 emit → MAP_JIT → `@indirect` call path and prints the result.
+namespace lysis
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    // mov eax, 42 ; ret
+    let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+    let cpu = lysis.runtime.Cpu.new()
+    let steps: u64 = 0
+    let fault: u8 = 255
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let r = lysis.runtime.run_snippet(code, 0x1000, mut cpu, 64)
+            steps = r.steps
+            fault = r.fault
+        }
+    }
+    let eax = cpu.gpr(0)
+    let msg = "lysis: x86-64 mov eax, 42; ret -> eax=${eax} (steps=${steps}, fault=${fault})\n"
+    try {
+        std.sys.Stdio.write_out(msg)?
+    } catch {
+        std.sys.IoError { .. } => { return 1 }
+    }
+    if fault == 0 && eax == 42 { 0 } else { 1 }
+}
