@@ -4,6 +4,19 @@ Host verified: **macOS 27.2.1 arm64 (Apple M4 Pro)**, no sudo, Apple clang **21.
 `ld.lld` (`~/.homebrew/bin/ld.lld`), **qemu 11.2.0** (user-level brew), Docker Desktop 29.1.3
 (installed; engine did not come up — see "Docker" below), Blood 0.0.21 (`export PATH="$HOME/.blood/bin:$PATH"`).
 
+## Host platform matrix
+
+`src/ffi/host_platform.c` is the single host abstraction point:
+
+| Host | Code allocation | W^X / cache maintenance | Verified |
+|---|---|---|---|
+| macOS arm64 | `mmap(MAP_JIT, RWX)` | `pthread_jit_write_protect_np`, `sys_icache_invalidate` | yes (this device) |
+| Linux arm64 | anonymous `mmap` RWX | writable/executable toggles + `__builtin___clear_cache` | implemented, needs Linux hardware run |
+| Windows arm64 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` | `FlushInstructionCache` | backend only; Blood 0.0.21 cannot target Windows yet |
+| ARMv8.0 baseline | same as host OS | `lysis_host_has_lse/aes/sha2` expose HWCAP bits | helpers ready; translator gating pending |
+
+Guest support remains Linux ELF64 and Windows PE32+ x86-64 binaries on an ARM64 host.
+
 Everything in this folder runs from the repo root and needs no `sudo`.
 
 ## Repo layout (W0-2 handoff landed + reconciled with W1-17/W1-18)
