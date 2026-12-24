@@ -763,6 +763,73 @@ pub enum OpKind {
     Vstmxcsr
     Vpsrldq
     Vpslldq
+    // W1-3 additions (SSE/MMX decoder), deduplicated against main
+    // W1-3 additions (SSE/MMX decoder)
+    Movlpd
+    Movhpd
+    Movntpd
+    Movntq
+    Movddup
+    Movsldup
+    Movshdup
+    Movdq2q
+    Movq2dq
+    Pshufw
+    Emms
+    Cvtpi2ps
+    Cvtpi2pd
+    Cvttps2pi
+    Cvttpd2pi
+    Cvtps2pi
+    Cvtpd2pi
+    Phaddw
+    Phaddd
+    Phaddsw
+    Phsubw
+    Phsubd
+    Phsubsw
+    Pmaddubsw
+    Psignb
+    Psignw
+    Psignd
+    Pmulhrsw
+    Pcmpeqq
+    Pcmpgtq
+    Pmuldq
+    Blendvps
+    Blendvpd
+    Pminsb
+    Pminsd
+    Pminuw
+    Pminud
+    Pmaxsb
+    Pmaxsd
+    Pmaxuw
+    Pmaxud
+    Phminposuw
+    Mpsadbw
+    Pcmpestrm
+    Pcmpestri
+    Pcmpistrm
+    Pcmpistri
+    Psubusb
+    Psubusw
+    Paddusb
+    Paddusw
+    Pavgb
+    Pavgw
+    Pmulhuw
+    Pmulhw
+    Psubsb
+    Psubsw
+    Paddsb
+    Paddsw
+    Psadbw
+    Maskmovq
+    Maskmovdqu
+    Pclmulqdq
+    Ldmxcsr
+    Stmxcsr
 }
 
 /// Decoded instruction. `ops[0..nops]` are filled in; the rest are `.None`.

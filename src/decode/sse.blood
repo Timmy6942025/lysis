@@ -3,6 +3,851 @@
 /// after the opcode byte. Return `.Some(result)` when the opcode is handled.
 namespace lysis.decode.sse
 
+@derive(Copy, Eq)
+enum Pfx {
+    None
+    P66
+    PF2
+    PF3
+}
+
+@derive(Copy, Eq)
+enum RK {
+    Xmm
+    Mm
+    Gpr
+}
+
+priv fn u8_at(code: [u8], pos: u64) -> Option<u8> {
+    if pos < code.len() {
+        .Some(code[pos])
+    } else {
+        .None
+    }
+}
+
+priv fn err_at(kind: lysis.ir.DecodeErrorKind, at: u64) -> Option<lysis.ir.DecodeResult> {
+    .Some(.Err(lysis.ir.DecodeError { kind: kind, at: at.to_u8() }))
+}
+
+priv fn mand_prefix(code: [u8], prefix: lysis.isa.x86.Prefix, op_off: u64) -> Pfx {
+    if prefix.rep == 0xF2 {
+        return .PF2
+    }
+    if prefix.rep == 0xF3 {
+        return .PF3
+    }
+    let i: u64 = 0
+    loop {
+        if i >= op_off {
+            break
+        }
+        if i < code.len() && code[i] == 0x66 {
+            return .P66
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn val(rk: RK, n: u8) -> lysis.isa.x86.Operand {
+    match rk {
+        .Xmm => .Xmm(lysis.isa.x86.Xmm((n & 15).to_u64()))
+        .Mm => .Mm(n & 7)
+        .Gpr => .Reg(lysis.isa.x86.XReg.from_code((n & 15).to_u64()) ?? .Rax)
+    }
+}
+
+priv fn rm_val(m: lysis.decode.legacy.ModRm, rk: RK) -> lysis.isa.x86.Operand {
+    if m.is_mem {
+        .Mem(m.mem)
+    } else {
+        val(rk, m.rm)
+    }
+}
+
+priv fn eff_osz(osz: u8, a: RK, b: RK, cur: u8) -> u8 {
+    if osz != 0 {
+        return osz
+    }
+    if a is .Xmm {
+        return 16
+    }
+    if b is .Xmm {
+        return 16
+    }
+    if a is .Mm {
+        return 8
+    }
+    if b is .Mm {
+        return 8
+    }
+    cur
+}
+
+priv fn with_sz(prefix: lysis.isa.x86.Prefix, sz: u8) -> lysis.isa.x86.Prefix {
+    lysis.isa.x86.Prefix { op_size: sz, ..prefix }
+}
+
+priv fn ok_insn(
+    op: lysis.ir.OpKind
+    ops: [lysis.isa.x86.Operand; 4]
+    nops: u8
+    prefix: lysis.isa.x86.Prefix
+    imm: i64
+    len: u64
+    rip: u64
+) -> Option<lysis.ir.DecodeResult> {
+    .Some(.Ok(lysis.ir.Insn {
+        len: len.to_u8()
+        nops: nops
+        op: op
+        cc: lysis.isa.x86.CondCode.E
+        prefix: prefix
+        ops: ops
+        imm: imm
+        disp: 0
+        rip: rip
+    }))
+}
+
+priv fn set_src_sz(r: Option<lysis.ir.DecodeResult>, s: u8) -> Option<lysis.ir.DecodeResult> {
+    match r {
+        .Some(.Ok(i)) => .Some(.Ok(lysis.ir.Insn { src_size: s, ..i }))
+        other => other
+    }
+}
+
+/// Form `reg, r/m[, imm8]` — ops[0] = reg field, ops[1] = r/m, ops[2] = imm8.
+priv fn f_load(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    op: lysis.ir.OpKind
+    dst_rk: RK
+    src_rk: RK
+    memsz: u8
+    osz: u8
+    has_imm: bool
+) -> Option<lysis.ir.DecodeResult> {
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, memsz) else {
+        return err_at(.Truncated, pos)
+    }
+    let np = with_sz(prefix, eff_osz(osz, dst_rk, src_rk, prefix.op_size))
+    let a = val(dst_rk, m.reg)
+    let b = rm_val(m, src_rk)
+    if has_imm {
+        let .Some(ib) = u8_at(code, pos + m.len) else { return err_at(.Truncated, pos + m.len) }
+        let ops: [lysis.isa.x86.Operand; 4] = [a, b, .Imm(ib.to_i64()), .None]
+        return ok_insn(op, ops, 3, np, ib.to_i64(), pos + m.len + 1, rip)
+    }
+    let ops: [lysis.isa.x86.Operand; 4] = [a, b, .None, .None]
+    ok_insn(op, ops, 2, np, 0, pos + m.len, rip)
+}
+
+/// Form `r/m, reg[, imm8]` — ops[0] = r/m, ops[1] = reg field, ops[2] = imm8.
+priv fn f_store(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    op: lysis.ir.OpKind
+    dst_rk: RK
+    src_rk: RK
+    memsz: u8
+    osz: u8
+    has_imm: bool
+) -> Option<lysis.ir.DecodeResult> {
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, memsz) else {
+        return err_at(.Truncated, pos)
+    }
+    let np = with_sz(prefix, eff_osz(osz, dst_rk, src_rk, prefix.op_size))
+    let a = rm_val(m, dst_rk)
+    let b = val(src_rk, m.reg)
+    if has_imm {
+        let .Some(ib) = u8_at(code, pos + m.len) else { return err_at(.Truncated, pos + m.len) }
+        let ops: [lysis.isa.x86.Operand; 4] = [a, b, .Imm(ib.to_i64()), .None]
+        return ok_insn(op, ops, 3, np, ib.to_i64(), pos + m.len + 1, rip)
+    }
+    let ops: [lysis.isa.x86.Operand; 4] = [a, b, .None, .None]
+    ok_insn(op, ops, 2, np, 0, pos + m.len, rip)
+}
+
+/// `xmm, xmm/m` 2-operand helper with paired instruction selection for MMX vs 128-bit XMM.
+priv fn pair(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    p: Pfx
+    op: lysis.ir.OpKind
+    mm_mem: u8
+    xmm_mem: u8
+) -> Option<lysis.ir.DecodeResult> {
+    match p {
+        .P66 => f_load(code, rip, prefix, pos, op, .Xmm, .Xmm, xmm_mem, 0, false)
+        .None => f_load(code, rip, prefix, pos, op, .Mm, .Mm, mm_mem, 0, false)
+        _ => .None
+    }
+}
+
+/// `xmm, xmm/m, imm8` 3-operand helper.
+priv fn load_imm(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    op: lysis.ir.OpKind
+    dst_rk: RK
+    src_rk: RK
+    memsz: u8
+) -> Option<lysis.ir.DecodeResult> {
+    f_load(code, rip, prefix, pos, op, dst_rk, src_rk, memsz, 0, true)
+}
+
+/// Shift-by-imm8 group (0F 71/72/73). The ModRM /reg field is the opcode extension; the
+/// destination is the r/m register itself.
+priv fn shift_group(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    p: Pfx
+    opc: u8
+) -> Option<lysis.ir.DecodeResult> {
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 16) else {
+        return err_at(.Truncated, pos)
+    }
+    if m.is_mem {
+        return .None
+    }
+    let ext = m.reg & 7
+    let is_xmm = p is .P66
+    if !is_xmm && !(p is .None) {
+        return .None
+    }
+    let op: lysis.ir.OpKind = if opc == 0x71 {
+        if ext == 2 {
+            .Psrlw
+        } else if ext == 4 {
+            .Psraw
+        } else if ext == 6 {
+            .Psllw
+        } else {
+            return .None
+        }
+    } else if opc == 0x72 {
+        if ext == 2 {
+            .Psrld
+        } else if ext == 4 {
+            .Psrad
+        } else if ext == 6 {
+            .Pslld
+        } else {
+            return .None
+        }
+    } else if p is .P66 {
+        if ext == 2 {
+            .Psrlq
+        } else if ext == 3 {
+            .Psrldq
+        } else if ext == 6 {
+            .Psllq
+        } else if ext == 7 {
+            .Pslldq
+        } else {
+            return .None
+        }
+    } else {
+        if ext == 2 {
+            .Psrlq
+        } else if ext == 6 {
+            .Psllq
+        } else {
+            return .None
+        }
+    }
+    let .Some(ib) = u8_at(code, pos + m.len) else { return err_at(.Truncated, pos + m.len) }
+    let dst = if is_xmm { val(.Xmm, m.rm) } else { val(.Mm, m.rm) }
+    let np = with_sz(prefix, if is_xmm { 16 } else { 8 })
+    let ops: [lysis.isa.x86.Operand; 4] = [dst, .Imm(ib.to_i64()), .None, .None]
+    ok_insn(op, ops, 2, np, ib.to_i64(), pos + m.len + 1, rip)
+}
+
+/// `reg, xmm` moves (MOVMSKPS/PD, PMOVMSKB).
+priv fn movemask(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    op: lysis.ir.OpKind
+    src_rk: RK
+) -> Option<lysis.ir.DecodeResult> {
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 8) else {
+        return err_at(.Truncated, pos)
+    }
+    if m.is_mem {
+        return .None
+    }
+    let np = with_sz(prefix, 4)
+    let ops: [lysis.isa.x86.Operand; 4] = [val(.Gpr, m.reg), val(src_rk, m.rm), .None, .None]
+    ok_insn(op, ops, 2, np, 0, pos + m.len, rip)
+}
+
+/// `reg, xmm, imm8` (PEXTRW 0F C5).
+priv fn pextrw_c5(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    src_rk: RK
+) -> Option<lysis.ir.DecodeResult> {
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 2) else {
+        return err_at(.Truncated, pos)
+    }
+    if m.is_mem {
+        return .None
+    }
+    let .Some(ib) = u8_at(code, pos + m.len) else { return err_at(.Truncated, pos + m.len) }
+    let np = with_sz(prefix, 4)
+    let ops: [lysis.isa.x86.Operand; 4] = [val(.Gpr, m.reg), val(src_rk, m.rm), .Imm(ib.to_i64()), .None]
+    ok_insn(.Pextrw, ops, 3, np, ib.to_i64(), pos + m.len + 1, rip)
+}
+
+/// `0F 12` / `0F 16`: register-register selects movhlps/movlhps, memory selects movlps/movhps.
+priv fn mov_double(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    pos: u64
+    p: Pfx
+    is_12: bool
+) -> Option<lysis.ir.DecodeResult> {
+    if p is .P66 {
+        let op: lysis.ir.OpKind = if is_12 { .Movlpd } else { .Movhpd }
+        return f_load(code, rip, prefix, pos, op, .Xmm, .Xmm, 8, 16, false)
+    }
+    if p is .PF2 {
+        if is_12 {
+            return f_load(code, rip, prefix, pos, .Movddup, .Xmm, .Xmm, 8, 16, false)
+        }
+        return .None
+    }
+    if p is .PF3 {
+        let op: lysis.ir.OpKind = if is_12 { .Movsldup } else { .Movshdup }
+        return f_load(code, rip, prefix, pos, op, .Xmm, .Xmm, 16, 16, false)
+    }
+    // No prefix: mod=3 is MOVHLPS/MOVLHPS, memory is MOVLPS/MOVHPS.
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 8) else {
+        return err_at(.Truncated, pos)
+    }
+    let np = with_sz(prefix, 16)
+    let dst = val(.Xmm, m.reg)
+    if m.is_mem {
+        let op: lysis.ir.OpKind = if is_12 { .Movlps } else { .Movhps }
+        let ops: [lysis.isa.x86.Operand; 4] = [dst, .Mem(m.mem), .None, .None]
+        return ok_insn(op, ops, 2, np, 0, pos + m.len, rip)
+    }
+    let op: lysis.ir.OpKind = if is_12 { .Movhlps } else { .Movlhps }
+    let ops: [lysis.isa.x86.Operand; 4] = [dst, val(.Xmm, m.rm), .None, .None]
+    ok_insn(op, ops, 2, np, 0, pos + m.len, rip)
+}
+
+priv fn mxcsr(code: [u8], rip: u64, prefix: lysis.isa.x86.Prefix, pos: u64) -> Option<lysis.ir.DecodeResult> {
+    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 4) else {
+        return err_at(.Truncated, pos)
+    }
+    if !m.is_mem {
+        return .None
+    }
+    let ext = m.reg & 7
+    let op: lysis.ir.OpKind = if ext == 2 {
+        .Ldmxcsr
+    } else if ext == 3 {
+        .Stmxcsr
+    } else {
+        return .None
+    }
+    let ops: [lysis.isa.x86.Operand; 4] = [.Mem(m.mem), .None, .None, .None]
+    ok_insn(op, ops, 1, prefix, 0, pos + m.len, rip)
+}
+
+priv fn map0(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    opcode: u8
+    pos: u64
+    p: Pfx
+) -> Option<lysis.ir.DecodeResult> {
+    let w: u8 = if prefix.rex_w() { 8 } else { 4 }
+    match opcode {
+        0x10 => match p {
+            .None => f_load(code, rip, prefix, pos, .Movups, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Movupd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Movss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Movsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x11 => match p {
+            .None => f_store(code, rip, prefix, pos, .Movups, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movupd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_store(code, rip, prefix, pos, .Movss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_store(code, rip, prefix, pos, .Movsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x12 => mov_double(code, rip, prefix, pos, p, true)
+        0x13 => match p {
+            .None => f_store(code, rip, prefix, pos, .Movlps, .Xmm, .Xmm, 8, 16, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movlpd, .Xmm, .Xmm, 8, 16, false)
+            _ => .None
+        }
+        0x14 => match p {
+            .None => f_load(code, rip, prefix, pos, .Unpcklps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Unpcklpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x15 => match p {
+            .None => f_load(code, rip, prefix, pos, .Unpckhps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Unpckhpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x16 => mov_double(code, rip, prefix, pos, p, false)
+        0x17 => match p {
+            .None => f_store(code, rip, prefix, pos, .Movhps, .Xmm, .Xmm, 8, 16, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movhpd, .Xmm, .Xmm, 8, 16, false)
+            _ => .None
+        }
+        0x18 => .None
+        0x28 => match p {
+            .None => f_load(code, rip, prefix, pos, .Movaps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Movapd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x29 => match p {
+            .None => f_store(code, rip, prefix, pos, .Movaps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movapd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x2A => match p {
+            .None => f_load(code, rip, prefix, pos, .Cvtpi2ps, .Xmm, .Mm, 8, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Cvtpi2pd, .Xmm, .Mm, 8, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Cvtsi2ss, .Xmm, .Gpr, w, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Cvtsi2sd, .Xmm, .Gpr, w, 16, false)
+        }
+        0x2B => match p {
+            .None => f_store(code, rip, prefix, pos, .Movntps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movntpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x2C => match p {
+            .None => f_load(code, rip, prefix, pos, .Cvttps2pi, .Mm, .Xmm, 16, 8, false)
+            .P66 => f_load(code, rip, prefix, pos, .Cvttpd2pi, .Mm, .Xmm, 16, 8, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Cvttss2si, .Gpr, .Xmm, w, w, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Cvttsd2si, .Gpr, .Xmm, w, w, false)
+        }
+        0x2D => match p {
+            .None => f_load(code, rip, prefix, pos, .Cvtps2pi, .Mm, .Xmm, 16, 8, false)
+            .P66 => f_load(code, rip, prefix, pos, .Cvtpd2pi, .Mm, .Xmm, 16, 8, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Cvtss2si, .Gpr, .Xmm, w, w, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Cvtsd2si, .Gpr, .Xmm, w, w, false)
+        }
+        0x2E => match p {
+            .None => f_load(code, rip, prefix, pos, .Ucomiss, .Xmm, .Xmm, 4, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Ucomisd, .Xmm, .Xmm, 8, 16, false)
+            _ => .None
+        }
+        0x2F => match p {
+            .None => f_load(code, rip, prefix, pos, .Comiss, .Xmm, .Xmm, 4, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Comisd, .Xmm, .Xmm, 8, 16, false)
+            _ => .None
+        }
+        0x50 => match p {
+            .None => movemask(code, rip, prefix, pos, .Movmskps, .Xmm)
+            .P66 => movemask(code, rip, prefix, pos, .Movmskpd, .Xmm)
+            _ => .None
+        }
+        0x51 => match p {
+            .None => f_load(code, rip, prefix, pos, .Sqrtps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Sqrtpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Sqrtss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Sqrtsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x52 => match p {
+            .None => f_load(code, rip, prefix, pos, .Rsqrtps, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Rsqrtss, .Xmm, .Xmm, 4, 16, false)
+            _ => .None
+        }
+        0x53 => match p {
+            .None => f_load(code, rip, prefix, pos, .Rcpps, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Rcpss, .Xmm, .Xmm, 4, 16, false)
+            _ => .None
+        }
+        0x54 => match p {
+            .None => f_load(code, rip, prefix, pos, .Andps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Andpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x55 => match p {
+            .None => f_load(code, rip, prefix, pos, .Andnps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Andnpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x56 => match p {
+            .None => f_load(code, rip, prefix, pos, .Orps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Orpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x57 => match p {
+            .None => f_load(code, rip, prefix, pos, .Xorps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Xorpd, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x58 => match p {
+            .None => f_load(code, rip, prefix, pos, .Addps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Addpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Addss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Addsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x59 => match p {
+            .None => f_load(code, rip, prefix, pos, .Mulps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Mulpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Mulss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Mulsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x5A => match p {
+            .None => f_load(code, rip, prefix, pos, .Cvtps2pd, .Xmm, .Xmm, 8, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Cvtpd2ps, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Cvtss2sd, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Cvtsd2ss, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x5B => match p {
+            .None => f_load(code, rip, prefix, pos, .Cvtdq2ps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Cvtps2dq, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Cvttps2dq, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x5C => match p {
+            .None => f_load(code, rip, prefix, pos, .Subps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Subpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Subss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Subsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x5D => match p {
+            .None => f_load(code, rip, prefix, pos, .Minps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Minpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Minss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Minsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x5E => match p {
+            .None => f_load(code, rip, prefix, pos, .Divps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Divpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Divss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Divsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x5F => match p {
+            .None => f_load(code, rip, prefix, pos, .Maxps, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Maxpd, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Maxss, .Xmm, .Xmm, 4, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Maxsd, .Xmm, .Xmm, 8, 16, false)
+        }
+        0x60 => pair(code, rip, prefix, pos, p, .Punpcklbw, 4, 16)
+        0x61 => pair(code, rip, prefix, pos, p, .Punpcklwd, 4, 16)
+        0x62 => pair(code, rip, prefix, pos, p, .Punpckldq, 4, 16)
+        0x63 => pair(code, rip, prefix, pos, p, .Packsswb, 4, 16)
+        0x64 => pair(code, rip, prefix, pos, p, .Pcmpgtb, 4, 16)
+        0x65 => pair(code, rip, prefix, pos, p, .Pcmpgtw, 4, 16)
+        0x66 => pair(code, rip, prefix, pos, p, .Pcmpgtd, 4, 16)
+        0x67 => pair(code, rip, prefix, pos, p, .Packuswb, 8, 16)
+        0x68 => pair(code, rip, prefix, pos, p, .Punpckhbw, 8, 16)
+        0x69 => pair(code, rip, prefix, pos, p, .Punpckhwd, 8, 16)
+        0x6A => pair(code, rip, prefix, pos, p, .Punpckhdq, 8, 16)
+        0x6B => pair(code, rip, prefix, pos, p, .Packssdw, 8, 16)
+        0x6C => match p {
+            .P66 => f_load(code, rip, prefix, pos, .Punpcklqdq, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x6D => match p {
+            .P66 => f_load(code, rip, prefix, pos, .Punpckhqdq, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x6E => match p {
+            .None => f_load(code, rip, prefix, pos, if prefix.rex_w() { .Movq } else { .Movd }, .Mm, .Gpr, w, w, false)
+            .P66 => f_load(code, rip, prefix, pos, if prefix.rex_w() { .Movq } else { .Movd }, .Xmm, .Gpr, w, w, false)
+            _ => .None
+        }
+        0x6F => match p {
+            .None => f_load(code, rip, prefix, pos, .Movq, .Mm, .Mm, 8, 8, false)
+            .P66 => f_load(code, rip, prefix, pos, .Movdqa, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Movdqu, .Xmm, .Xmm, 16, 16, false)
+            .PF2 => .None
+        }
+        0x70 => match p {
+            .None => load_imm(code, rip, prefix, pos, .Pshufw, .Mm, .Mm, 8)
+            .P66 => load_imm(code, rip, prefix, pos, .Pshufd, .Xmm, .Xmm, 16)
+            .PF2 => load_imm(code, rip, prefix, pos, .Pshuflw, .Xmm, .Xmm, 16)
+            .PF3 => load_imm(code, rip, prefix, pos, .Pshufhw, .Xmm, .Xmm, 16)
+        }
+        0x71 => shift_group(code, rip, prefix, pos, p, 0x71)
+        0x72 => shift_group(code, rip, prefix, pos, p, 0x72)
+        0x73 => shift_group(code, rip, prefix, pos, p, 0x73)
+        0x74 => pair(code, rip, prefix, pos, p, .Pcmpeqb, 8, 16)
+        0x75 => pair(code, rip, prefix, pos, p, .Pcmpeqw, 8, 16)
+        0x76 => pair(code, rip, prefix, pos, p, .Pcmpeqd, 8, 16)
+        0x77 => if p is .None {
+            let ops: [lysis.isa.x86.Operand; 4] = [.None, .None, .None, .None]
+            ok_insn(.Emms, ops, 0, prefix, 0, pos, rip)
+        } else {
+            .None
+        }
+        0x7C => match p {
+            .P66 => f_load(code, rip, prefix, pos, .Haddpd, .Xmm, .Xmm, 16, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Haddps, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x7D => match p {
+            .P66 => f_load(code, rip, prefix, pos, .Hsubpd, .Xmm, .Xmm, 16, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Hsubps, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0x7E => match p {
+            .None => f_store(code, rip, prefix, pos, if prefix.rex_w() { .Movq } else { .Movd }, .Gpr, .Mm, w, w, false)
+            .P66 => f_store(code, rip, prefix, pos, if prefix.rex_w() { .Movq } else { .Movd }, .Gpr, .Xmm, w, w, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Movq, .Xmm, .Xmm, 8, 16, false)
+            .PF2 => .None
+        }
+        0x7F => match p {
+            .None => f_store(code, rip, prefix, pos, .Movq, .Mm, .Mm, 8, 8, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movdqa, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_store(code, rip, prefix, pos, .Movdqu, .Xmm, .Xmm, 16, 16, false)
+            .PF2 => .None
+        }
+        0xAE => mxcsr(code, rip, prefix, pos)
+        0xC2 => match p {
+            .None => load_imm(code, rip, prefix, pos, .Cmpps, .Xmm, .Xmm, 16)
+            .P66 => load_imm(code, rip, prefix, pos, .Cmppd, .Xmm, .Xmm, 16)
+            .PF3 => load_imm(code, rip, prefix, pos, .Cmpss, .Xmm, .Xmm, 4)
+            .PF2 => load_imm(code, rip, prefix, pos, .Cmpsd, .Xmm, .Xmm, 8)
+        }
+        0xC3 => if p is .None {
+            f_store(code, rip, prefix, pos, .Movnti, .Gpr, .Gpr, w, w, false)
+        } else {
+            .None
+        }
+        0xC4 => match p {
+            .None => load_imm(code, rip, prefix, pos, .Pinsrw, .Mm, .Gpr, 2)
+            .P66 => load_imm(code, rip, prefix, pos, .Pinsrw, .Xmm, .Gpr, 2)
+            _ => .None
+        }
+        0xC5 => match p {
+            .None => pextrw_c5(code, rip, prefix, pos, .Mm)
+            .P66 => pextrw_c5(code, rip, prefix, pos, .Xmm)
+            _ => .None
+        }
+        0xC6 => match p {
+            .None => load_imm(code, rip, prefix, pos, .Shufps, .Xmm, .Xmm, 16)
+            .P66 => load_imm(code, rip, prefix, pos, .Shufpd, .Xmm, .Xmm, 16)
+            _ => .None
+        }
+        0xD0 => match p {
+            .P66 => f_load(code, rip, prefix, pos, .Addsubpd, .Xmm, .Xmm, 16, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Addsubps, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0xD1 => pair(code, rip, prefix, pos, p, .Psrlw, 8, 16)
+        0xD2 => pair(code, rip, prefix, pos, p, .Psrld, 8, 16)
+        0xD3 => pair(code, rip, prefix, pos, p, .Psrlq, 8, 16)
+        0xD4 => pair(code, rip, prefix, pos, p, .Paddq, 8, 16)
+        0xD5 => pair(code, rip, prefix, pos, p, .Pmullw, 8, 16)
+        0xD6 => match p {
+            .P66 => f_store(code, rip, prefix, pos, .Movq, .Xmm, .Xmm, 8, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Movq2dq, .Xmm, .Mm, 8, 16, false)
+            .PF2 => f_load(code, rip, prefix, pos, .Movdq2q, .Mm, .Xmm, 8, 8, false)
+            .None => .None
+        }
+        0xD7 => match p {
+            .None => movemask(code, rip, prefix, pos, .Pmovmskb, .Mm)
+            .P66 => movemask(code, rip, prefix, pos, .Pmovmskb, .Xmm)
+            _ => .None
+        }
+        0xD8 => pair(code, rip, prefix, pos, p, .Psubusb, 8, 16)
+        0xD9 => pair(code, rip, prefix, pos, p, .Psubusw, 8, 16)
+        0xDA => pair(code, rip, prefix, pos, p, .Pminub, 8, 16)
+        0xDB => pair(code, rip, prefix, pos, p, .Pand, 8, 16)
+        0xDC => pair(code, rip, prefix, pos, p, .Paddusb, 8, 16)
+        0xDD => pair(code, rip, prefix, pos, p, .Paddusw, 8, 16)
+        0xDE => pair(code, rip, prefix, pos, p, .Pmaxub, 8, 16)
+        0xDF => pair(code, rip, prefix, pos, p, .Pandn, 8, 16)
+        0xE0 => pair(code, rip, prefix, pos, p, .Pavgb, 8, 16)
+        0xE1 => pair(code, rip, prefix, pos, p, .Psraw, 8, 16)
+        0xE2 => pair(code, rip, prefix, pos, p, .Psrad, 8, 16)
+        0xE3 => pair(code, rip, prefix, pos, p, .Pavgw, 8, 16)
+        0xE4 => pair(code, rip, prefix, pos, p, .Pmulhuw, 8, 16)
+        0xE5 => pair(code, rip, prefix, pos, p, .Pmulhw, 8, 16)
+        0xE6 => match p {
+            .PF2 => f_load(code, rip, prefix, pos, .Cvtpd2dq, .Xmm, .Xmm, 16, 16, false)
+            .P66 => f_load(code, rip, prefix, pos, .Cvttpd2dq, .Xmm, .Xmm, 16, 16, false)
+            .PF3 => f_load(code, rip, prefix, pos, .Cvtdq2pd, .Xmm, .Xmm, 16, 16, false)
+            .None => .None
+        }
+        0xE7 => match p {
+            .None => f_store(code, rip, prefix, pos, .Movntq, .Mm, .Mm, 8, 8, false)
+            .P66 => f_store(code, rip, prefix, pos, .Movntdq, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0xE8 => pair(code, rip, prefix, pos, p, .Psubsb, 8, 16)
+        0xE9 => pair(code, rip, prefix, pos, p, .Psubsw, 8, 16)
+        0xEA => pair(code, rip, prefix, pos, p, .Pminsw, 8, 16)
+        0xEB => pair(code, rip, prefix, pos, p, .Por, 8, 16)
+        0xEC => pair(code, rip, prefix, pos, p, .Paddsb, 8, 16)
+        0xED => pair(code, rip, prefix, pos, p, .Paddsw, 8, 16)
+        0xEE => pair(code, rip, prefix, pos, p, .Pmaxsw, 8, 16)
+        0xEF => pair(code, rip, prefix, pos, p, .Pxor, 8, 16)
+        0xF0 => match p {
+            .PF2 => f_load(code, rip, prefix, pos, .Lddqu, .Xmm, .Xmm, 16, 16, false)
+            _ => .None
+        }
+        0xF1 => pair(code, rip, prefix, pos, p, .Psllw, 8, 16)
+        0xF2 => pair(code, rip, prefix, pos, p, .Pslld, 8, 16)
+        0xF3 => pair(code, rip, prefix, pos, p, .Psllq, 8, 16)
+        0xF4 => pair(code, rip, prefix, pos, p, .Pmuludq, 8, 16)
+        0xF5 => pair(code, rip, prefix, pos, p, .Pmaddwd, 8, 16)
+        0xF6 => pair(code, rip, prefix, pos, p, .Psadbw, 8, 16)
+        0xF7 => pair(code, rip, prefix, pos, p, .Maskmovq, 8, 16)
+        0xF8 => pair(code, rip, prefix, pos, p, .Psubb, 8, 16)
+        0xF9 => pair(code, rip, prefix, pos, p, .Psubw, 8, 16)
+        0xFA => pair(code, rip, prefix, pos, p, .Psubd, 8, 16)
+        0xFB => pair(code, rip, prefix, pos, p, .Psubq, 8, 16)
+        0xFC => pair(code, rip, prefix, pos, p, .Paddb, 8, 16)
+        0xFD => pair(code, rip, prefix, pos, p, .Paddw, 8, 16)
+        0xFE => pair(code, rip, prefix, pos, p, .Paddd, 8, 16)
+        _ => .None
+    }
+}
+
+priv fn map1(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    opcode: u8
+    pos: u64
+    p: Pfx
+) -> Option<lysis.ir.DecodeResult> {
+    let w: u8 = if prefix.rex_w() { 8 } else { 4 }
+    match opcode {
+        0x00 => pair(code, rip, prefix, pos, p, .Pshufb, 8, 16)
+        0x01 => pair(code, rip, prefix, pos, p, .Phaddw, 8, 16)
+        0x02 => pair(code, rip, prefix, pos, p, .Phaddd, 8, 16)
+        0x03 => pair(code, rip, prefix, pos, p, .Phaddsw, 8, 16)
+        0x04 => pair(code, rip, prefix, pos, p, .Pmaddubsw, 8, 16)
+        0x05 => pair(code, rip, prefix, pos, p, .Phsubw, 8, 16)
+        0x06 => pair(code, rip, prefix, pos, p, .Phsubd, 8, 16)
+        0x07 => pair(code, rip, prefix, pos, p, .Phsubsw, 8, 16)
+        0x08 => pair(code, rip, prefix, pos, p, .Psignb, 8, 16)
+        0x09 => pair(code, rip, prefix, pos, p, .Psignw, 8, 16)
+        0x0A => pair(code, rip, prefix, pos, p, .Psignd, 8, 16)
+        0x0B => pair(code, rip, prefix, pos, p, .Pmulhrsw, 8, 16)
+        0x10 => if p is .P66 { f_load(code, rip, prefix, pos, .Pblendvb, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x14 => if p is .P66 { f_load(code, rip, prefix, pos, .Blendvps, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x15 => if p is .P66 { f_load(code, rip, prefix, pos, .Blendvpd, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x17 => if p is .P66 { f_load(code, rip, prefix, pos, .Ptest, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x1C => pair(code, rip, prefix, pos, p, .Pabsb, 8, 16)
+        0x1D => pair(code, rip, prefix, pos, p, .Pabsw, 8, 16)
+        0x1E => pair(code, rip, prefix, pos, p, .Pabsd, 8, 16)
+        0x20 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovsxbw, .Xmm, .Xmm, 8, 16, false) } else { .None }
+        0x21 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovsxbd, .Xmm, .Xmm, 4, 16, false) } else { .None }
+        0x22 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovsxbq, .Xmm, .Xmm, 2, 16, false) } else { .None }
+        0x23 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovsxwd, .Xmm, .Xmm, 8, 16, false) } else { .None }
+        0x24 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovsxwq, .Xmm, .Xmm, 4, 16, false) } else { .None }
+        0x25 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovsxdq, .Xmm, .Xmm, 8, 16, false) } else { .None }
+        0x28 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmuldq, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x29 => if p is .P66 { f_load(code, rip, prefix, pos, .Pcmpeqq, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x2A => if p is .P66 { f_load(code, rip, prefix, pos, .Movntdqa, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x2B => if p is .P66 { f_load(code, rip, prefix, pos, .Packusdw, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x30 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovzxbw, .Xmm, .Xmm, 8, 16, false) } else { .None }
+        0x31 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovzxbd, .Xmm, .Xmm, 4, 16, false) } else { .None }
+        0x32 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovzxbq, .Xmm, .Xmm, 2, 16, false) } else { .None }
+        0x33 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovzxwd, .Xmm, .Xmm, 8, 16, false) } else { .None }
+        0x34 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovzxwq, .Xmm, .Xmm, 4, 16, false) } else { .None }
+        0x35 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmovzxdq, .Xmm, .Xmm, 8, 16, false) } else { .None }
+        0x37 => if p is .P66 { f_load(code, rip, prefix, pos, .Pcmpgtq, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x38 => if p is .P66 { f_load(code, rip, prefix, pos, .Pminsb, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x39 => if p is .P66 { f_load(code, rip, prefix, pos, .Pminsd, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x3A => if p is .P66 { f_load(code, rip, prefix, pos, .Pminuw, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x3B => if p is .P66 { f_load(code, rip, prefix, pos, .Pminud, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x3C => if p is .P66 { f_load(code, rip, prefix, pos, .Pmaxsb, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x3D => if p is .P66 { f_load(code, rip, prefix, pos, .Pmaxsd, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x3E => if p is .P66 { f_load(code, rip, prefix, pos, .Pmaxuw, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x3F => if p is .P66 { f_load(code, rip, prefix, pos, .Pmaxud, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x40 => if p is .P66 { f_load(code, rip, prefix, pos, .Pmulld, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0x41 => if p is .P66 { f_load(code, rip, prefix, pos, .Phminposuw, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0xDB => if p is .P66 { f_load(code, rip, prefix, pos, .Aesimc, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0xDC => if p is .P66 { f_load(code, rip, prefix, pos, .Aesenc, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0xDD => if p is .P66 { f_load(code, rip, prefix, pos, .Aesenclast, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0xDE => if p is .P66 { f_load(code, rip, prefix, pos, .Aesdec, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0xDF => if p is .P66 { f_load(code, rip, prefix, pos, .Aesdeclast, .Xmm, .Xmm, 16, 16, false) } else { .None }
+        0xF0 => if p is .PF2 { set_src_sz(f_load(code, rip, prefix, pos, .Crc32, .Gpr, .Gpr, 1, w, false), 1) } else { .None }
+        0xF1 => if p is .PF2 { set_src_sz(f_load(code, rip, prefix, pos, .Crc32, .Gpr, .Gpr, w, w, false), w) } else { .None }
+        _ => .None
+    }
+}
+
+priv fn map2(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    opcode: u8
+    pos: u64
+    p: Pfx
+) -> Option<lysis.ir.DecodeResult> {
+    match opcode {
+        0x08 => if p is .P66 { load_imm(code, rip, prefix, pos, .Roundps, .Xmm, .Xmm, 16) } else { .None }
+        0x09 => if p is .P66 { load_imm(code, rip, prefix, pos, .Roundpd, .Xmm, .Xmm, 16) } else { .None }
+        0x0A => if p is .P66 { load_imm(code, rip, prefix, pos, .Roundss, .Xmm, .Xmm, 4) } else { .None }
+        0x0B => if p is .P66 { load_imm(code, rip, prefix, pos, .Roundsd, .Xmm, .Xmm, 8) } else { .None }
+        0x0C => if p is .P66 { load_imm(code, rip, prefix, pos, .Blendps, .Xmm, .Xmm, 16) } else { .None }
+        0x0D => if p is .P66 { load_imm(code, rip, prefix, pos, .Blendpd, .Xmm, .Xmm, 16) } else { .None }
+        0x0E => if p is .P66 { load_imm(code, rip, prefix, pos, .Pblendw, .Xmm, .Xmm, 16) } else { .None }
+        0x0F => match p {
+            .P66 => load_imm(code, rip, prefix, pos, .Palignr, .Xmm, .Xmm, 16)
+            .None => load_imm(code, rip, prefix, pos, .Palignr, .Mm, .Mm, 8)
+            _ => .None
+        }
+        0x14 => if p is .P66 { f_store(code, rip, prefix, pos, .Pextrb, .Gpr, .Xmm, 1, 4, true) } else { .None }
+        0x15 => if p is .P66 { f_store(code, rip, prefix, pos, .Pextrw, .Gpr, .Xmm, 2, 4, true) } else { .None }
+        0x16 => if p is .P66 {
+            if prefix.rex_w() {
+                f_store(code, rip, prefix, pos, .Pextrq, .Gpr, .Xmm, 8, 8, true)
+            } else {
+                f_store(code, rip, prefix, pos, .Pextrd, .Gpr, .Xmm, 4, 4, true)
+            }
+        } else {
+            .None
+        }
+        0x17 => if p is .P66 { f_store(code, rip, prefix, pos, .Extractps, .Gpr, .Xmm, 4, 4, true) } else { .None }
+        0x20 => if p is .P66 { load_imm(code, rip, prefix, pos, .Pinsrb, .Xmm, .Gpr, 1) } else { .None }
+        0x21 => if p is .P66 { load_imm(code, rip, prefix, pos, .Insertps, .Xmm, .Xmm, 4) } else { .None }
+        0x22 => if p is .P66 {
+            if prefix.rex_w() {
+                load_imm(code, rip, prefix, pos, .Pinsrq, .Xmm, .Gpr, 8)
+            } else {
+                load_imm(code, rip, prefix, pos, .Pinsrd, .Xmm, .Gpr, 4)
+            }
+        } else {
+            .None
+        }
+        0x40 => if p is .P66 { load_imm(code, rip, prefix, pos, .Dpps, .Xmm, .Xmm, 16) } else { .None }
+        0x41 => if p is .P66 { load_imm(code, rip, prefix, pos, .Dppd, .Xmm, .Xmm, 16) } else { .None }
+        0x42 => if p is .P66 { load_imm(code, rip, prefix, pos, .Mpsadbw, .Xmm, .Xmm, 16) } else { .None }
+        0x44 => if p is .P66 { load_imm(code, rip, prefix, pos, .Pclmulqdq, .Xmm, .Xmm, 16) } else { .None }
+        0x60 => if p is .P66 { load_imm(code, rip, prefix, pos, .Pcmpestrm, .Xmm, .Xmm, 16) } else { .None }
+        0x61 => if p is .P66 { load_imm(code, rip, prefix, pos, .Pcmpestri, .Xmm, .Xmm, 16) } else { .None }
+        0x62 => if p is .P66 { load_imm(code, rip, prefix, pos, .Pcmpistrm, .Xmm, .Xmm, 16) } else { .None }
+        0x63 => if p is .P66 { load_imm(code, rip, prefix, pos, .Pcmpistri, .Xmm, .Xmm, 16) } else { .None }
+        0xDF => if p is .P66 { load_imm(code, rip, prefix, pos, .Aeskeygenassist, .Xmm, .Xmm, 16) } else { .None }
+        _ => .None
+    }
+}
+
 pub fn decode_sse(
     code: [u8]
     rip: u64
@@ -11,11 +856,19 @@ pub fn decode_sse(
     opcode: u8
     pos: u64
 ) -> Option<lysis.ir.DecodeResult> {
-    let _ = code
-    let _ = rip
-    let _ = prefix
-    let _ = map
-    let _ = opcode
-    let _ = pos
-    .None
+    if pos == 0 {
+        return .None
+    }
+    let op_off = if map == 0 { pos - 1 } else if map == 1 || map == 2 { pos - 2 } else { return .None }
+    if op_off > code.len() {
+        return .None
+    }
+    let p = mand_prefix(code, prefix, op_off)
+    if map == 0 {
+        map0(code, rip, prefix, opcode, pos, p)
+    } else if map == 1 {
+        map1(code, rip, prefix, opcode, pos, p)
+    } else {
+        map2(code, rip, prefix, opcode, pos, p)
+    }
 }
