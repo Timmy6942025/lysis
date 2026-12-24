@@ -76,3 +76,53 @@ test "tier1 lazy flags record survives a cross-block setb" {
         }
     }
 }
+
+test "regression: test/setcc/mov-load/test/setcc/and/cmp/jne chain (vk_clear block)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // movq $1, 0xc0(%rsp); test ebx,ebx; sete al; mov rcx,[rsp+0xc0];
+            // test rcx,rcx; setne dl; and al,dl; mov eax,1; cmpb $1,dl;
+            // jne +5; mov eax,0x5a; ret
+            let code: [u8] = [
+                0x48, 0xC7, 0x84, 0x24, 0xC0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x85, 0xDB,
+                0x0F, 0x94, 0xC0,
+                0x48, 0x8B, 0x8C, 0x24, 0xC0, 0x00, 0x00, 0x00,
+                0x48, 0x85, 0xC9,
+                0x0F, 0x95, 0xC2,
+                0x20, 0xC2,
+                0xB8, 0x01, 0x00, 0x00, 0x00,
+                0x80, 0xFA, 0x01,
+                0x75, 0x05,
+                0xB8, 0x5A, 0x00, 0x00, 0x00,
+                0xC3
+            ]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x5A
+        }
+    }
+}
+
+test "regression: cmpb $1,dl sets ZF for jne" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // mov edx,1; cmpb $1,dl (80 FA 01); jne +5 (75 05); mov eax,0x5a; ret
+            // vs mov edx,0 takes the jne
+            let code1: [u8] = [0xBA, 0x01, 0x00, 0x00, 0x00, 0x80, 0xFA, 0x01,
+                               0x75, 0x05, 0xB8, 0x5A, 0x00, 0x00, 0x00, 0xC3]
+            let cpu1 = lysis.runtime.Cpu.new()
+            let r1 = run(code1, mut cpu1, 32)
+            assert r1.ok
+            assert cpu1.gpr(0) == 0x5A
+            let code2: [u8] = [0xBA, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFA, 0x01,
+                               0x75, 0x05, 0xB8, 0x5A, 0x00, 0x00, 0x00, 0xC3]
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(0, 0x99)
+            let r2 = run(code2, mut cpu2, 32)
+            assert r2.ok
+            assert cpu2.gpr(0) == 0x99
+        }
+    }
+}

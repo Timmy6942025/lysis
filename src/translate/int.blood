@@ -3606,6 +3606,9 @@ priv fn set_pending(
 /// 8/16-bit Add/Sub/And/Or/Xor/Cmp/Test (low byte/word registers) with live NZCV and the
 /// deferred lazy record. Upper bits of the destination register are preserved on write.
 priv fn fast_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, mut st: lysis.translate.TrState) -> bool {
+    if op == .Cmp || op == .Test {
+        return false
+    }
     let w = n.prefix.op_size
     if w != 1 && w != 2 {
         return false
@@ -3621,9 +3624,8 @@ priv fn fast_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
         return false
     }
     let d = xr(rd)
-    let a = lysis.isa.arm64.r(19)
-    let c = lysis.isa.arm64.r(20)
-    let r = lysis.isa.arm64.r(21)
+    let a = x16()
+    let c = x17()
     let sh: u64 = if w == 1 { 24 } else { 16 }
     let rhs_reg: u64 = 255
     let rhs_imm: u64 = 0
@@ -3656,12 +3658,12 @@ priv fn fast_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
         lysis.emit.arm64.subs_reg_w(mut b, a, a, c)
         lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
     } else if op == .Cmp {
-        lysis.emit.arm64.subs_reg_w(mut b, r, a, c)
+        lysis.emit.arm64.subs_reg_w(mut b, c, a, c)
     } else if op == .And {
         lysis.emit.arm64.ands_reg_w(mut b, a, a, c)
         lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
     } else if op == .Test {
-        lysis.emit.arm64.ands_reg_w(mut b, r, a, c)
+        lysis.emit.arm64.ands_reg_w(mut b, c, a, c)
     } else if op == .Or {
         lysis.emit.arm64.orr_reg_w(mut b, a, a, c)
         lysis.emit.arm64.tst_reg_w(mut b, a, a)
