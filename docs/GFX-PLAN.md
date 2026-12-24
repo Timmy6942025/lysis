@@ -369,3 +369,88 @@ Note: `origin/main` (dacf027, after #37) currently regresses `vk_clear.exe`: it 
 (SIGSEGV) in the block at `0x140001288` (test/setcc/and/cmp byte sequence); the pre-#37 commit
 `d3a8cbb` runs it 3× at 118.6–118.7 fps. Fixing #37 is required before this branch can pass
 the vk_clear gate on main.
+
+## 11. Gate 3.1 — Linux x86-64 ELF graphics (SDL2 / OpenGL / Vulkan)
+
+The dynamic-ELF path (Gate 2, decision 0006) now resolves guest graphics libraries by name to
+host images instead of only host libc/libm/pthread.
+
+### 11.1 Host library mapping (`src/ffi/dyn_glue.c`)
+
+`dyn_setup` parses `DT_NEEDED` (tag 1) into a fixed 32-entry array and calls
+`lysis_dyn_dlopen(strtab + offset)` for each name after the tag scan. The glue maps:
+
+| guest soname | host image |
+|---|---|
+| `libSDL2-2.0.so.0`, `libSDL2.so` | `$HOME/.homebrew/lib/libSDL2.dylib` (or `/opt/homebrew`, `libSDL2-2.0.0.dylib`) |
+| `libSDL2_image-2.0.so.0`, `libSDL2_ttf-2.0.so.0` | `libSDL2_image.dylib`, `libSDL2_ttf.dylib` |
+| `libGL.so.1`, `libGLX.so.0`, `libOpenGL.so.0` | `/System/Library/Frameworks/OpenGL.framework/OpenGL` (dyld shared cache) |
+| `libEGL.so.1`, `libGLESv2.so.2` | `libEGL.dylib`, `libGLESv2.dylib` when installed |
+| `libvulkan.so.1` | `$HOME/.homebrew/lib/libMoltenVK.dylib` |
+
+Import symbols are still resolved by name: `lysis_dyn_dlsym` searches `RTLD_DEFAULT`, then the
+already-loaded guest-library handles, then lazily loads every mapped host library and retries.
+Core sonames (`libc.so.6`, `libm.so.6`, `libpthread`, `libdl`, `librt`, `libgcc_s`, `ld-linux`)
+stay on the host libc. `DYN_FIRST_GENERIC` moved from 32 to 64 so special import codes up to 63
+do not collide with generic thunk slots.
+
+New special imports (handled in C with the guest `Cpu.words` register frame):
+
+- `clock_gettime`/`clock_getres`: Linux clock ids are translated to macOS ids
+  (`CLOCK_MONOTONIC` 1→6, `CLOCK_PROCESS_CPUTIME_ID` 2→12, `CLOCK_THREAD_CPUTIME_ID` 3→16).
+- `glReadPixels` (7 args): the 7th argument is read from the saved guest RSP (`[rsp+8]`) because
+  the generic SysV→AAPCS64 thunk carries only the 6 register arguments.
+- Vulkan WSI: `vkCreateInstance` rewrites the instance create info via
+  `lysis_gfx_vk_rewrite_instance` (`VK_KHR_xlib_surface`/`VK_KHR_xcb_surface` →
+  `VK_EXT_metal_surface`); `vkCreateXlibSurfaceKHR`/`vkCreateXcbSurfaceKHR`/`vkCreateWaylandSurfaceKHR`
+  ignore the guest X11 struct and build the `CAMetalLayer` surface through
+  `lysis_gfx_vk_metal_surface_ci` → MoltenVK `vkCreateMetalSurfaceEXT`;
+  `vkGetPhysicalDevice{Xlib,Xcb}PresentationSupportKHR` returns `VK_TRUE`;
+  `vkAcquireNextImageKHR`/`vkQueuePresentKHR` pump AppKit before/after MoltenVK;
+  `vkEnumerateInstanceExtensionProperties` appends synthetic `VK_KHR_xlib_surface`/`VK_KHR_xcb_surface`.
+- Vulkan wide calls (>6 args: `vkCmdPipelineBarrier`, `vkCmdWaitEvents`, `vkCmdBlitImage`,
+  `vkCmdResolveImage`, `vkCmdBindDescriptorSets`) read overflow args from the guest stack and
+  call MoltenVK with 12 argument words.
+- `fprintf`/`fwrite`/`fputc`/`fputs` treat stream arguments ≥ 4096 as host `FILE*` values
+  (returned by guest `fopen`), so guest file writes work.
+
+RSS probes `lysis_dyn_rss_kib`/`lysis_dyn_peak_rss_kib` are exposed as pseudo-imports for
+measurement.
+
+### 11.2 Samples (`tools/gfx/linux/`)
+
+`build.sh` cross-compiles x86-64 Linux PIE binaries with `clang --target=x86_64-linux-gnu`
+against the Ubuntu 24.04 rootfs, generating stub `.so` files (correct `DT_NEEDED` + undefined
+PLT symbols) from the compiled object's undefined symbols; `run.sh` runs each binary natively
+and under `lysis run`, compares pixels/fps, and reports peak RSS.
+
+| sample | guest imports | rendered check |
+|---|---|---|
+| `sdl_render` | `SDL_Init/CreateWindow/CreateRenderer/…` from `libSDL2-2.0.so.0` | SDL Metal renderer, `SDL_RenderReadPixels` center `fff0c828` |
+| `sdl_gl` | SDL2 + `glViewport/glClearColor/glClear/glReadPixels` from `libGL.so.1` | OpenGL 2.1 Metal, `glReadPixels` center `854053ff` |
+| `vk_linux` | `vk*` from `libvulkan.so.1`, requests `VK_KHR_xlib_surface` | MoltenVK 960x540 clear+present, staging readback `PIXEL ff26408c`, PPM identical to native |
+
+Measured on this Mac (Apple M4 Pro, 960x540, 600 frames, 3 reps of `run.sh`):
+
+| sample | lysis fps | native fps | ratio |
+|---|---|---|---|
+| `sdl_render` (Metal renderer, 600 frames) | 119 | 119 | 99% |
+| `sdl_gl` (OpenGL 2.1 on Metal) | 4072–4622 | 4150–5303 | 89–111% (noisy host GL) |
+| `vk_linux --novsync` (IMMEDIATE) | 119 | 120 | 99% |
+| `vk_linux` (FIFO) | 119 | 120 | 99% |
+
+RSS during the runs: guest-entry RSS 12.8–14.3 MiB; translator delta against the same native
+app's peak RSS (host SDL2/Metal allocations cancel) 7.3–8.2 MiB, under the 16 MiB gate.
+
+Frame dump: `~/.capy/artifacts/captain-lysis/renders/W5-1/vk_linux_frame.png` (solid `#26408c`,
+identical to the native PPM).
+
+### 11.3 Limits
+
+- The generic import thunk carries 6 integer + 8 FP registers; wide Vulkan calls are listed
+  explicitly above. Guest callbacks into guest code (SDL audio/timer callbacks) and glibc TLS
+  beyond `errno` are not supported.
+- `vkGetInstanceProcAddr`/`vkGetDeviceProcAddr` are not intercepted: apps must import the Vulkan
+  entry points directly (libvulkan.so.1 exports core + WSI symbols).
+- OpenGL on this host is Apple's Metal-backed 2.1 implementation; EGL/GLES are mapped only if
+  the dylibs are installed.

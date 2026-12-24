@@ -47,9 +47,9 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 |---|---|---|---|---|
 | TSO litmus pass | all pass | 4/4 (100%) | 2026-12-24 | `tools/litmus/run.sh --iters 100000` |
 | AVX2 NEON speed | > 90% | min 95.24% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
-| Linux ELF (SDL2/GL/Vulkan) | near native | — | — | — |
+| Linux ELF (SDL2/GL/Vulkan) | near native | SDL2 renderer 99%, Vulkan 99%, OpenGL 89–111% | 2026-12-24 | `tools/gfx/linux/run.sh --reps 3 --frames 600` |
 | Windows PE (DXVK/VKD3D) | near native | — | — | — |
-| RSS during games | < 16 MiB | — | — | — |
+| RSS during games | < 16 MiB | translator delta 7.3–8.2 MiB (entry RSS 12.8–14.3 MiB) | 2026-12-24 | `tools/gfx/linux/run.sh` |
 
 ## Benchmark harness (Gate 1)
 
