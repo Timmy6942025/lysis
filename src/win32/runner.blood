@@ -338,6 +338,18 @@ pub struct DllEntry {
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
 pub const THREAD_EXIT_RIP: u64 = 1
 
+/// First runnable guest thread slot after `from`, or `from` itself, or 8 when none is ready.
+priv fn pick_ready(th_state: [u32; 8], from: u64) -> u64 {
+    let k: u64 = 1
+    while k < 8 {
+        let sidx = (from + k) % 8
+        if th_state[sidx] == 1 { return sidx }
+        k += 1
+    }
+    if th_state[from] == 1 { return from }
+    8
+}
+
 pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, map: CodeMap, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.gfx.metal.MetalGfx } {
     let buf = lysis.emit.CodeBuf.new()
@@ -400,13 +412,8 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                     }
                     pj += 1
                 }
-                let k: u64 = 1
-                while k < 8 && !picked {
-                    let sidx = (cur + k) % 8
-                    if th_state[sidx] == 1 { nxt = sidx; picked = true }
-                    k += 1
-                }
-                if !picked && th_state[cur] == 1 { nxt = cur; picked = true }
+                let got = pick_ready(th_state, cur)
+                if got < 8 { nxt = got; picked = true }
                 if !picked {
                     if th_state[0] == 3 || th_state[0] == 0 { running = false; exited = true; break }
                     lysis.ffi.WinMem.sleep_ns(100_000)
