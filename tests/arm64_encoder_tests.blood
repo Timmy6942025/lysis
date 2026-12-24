@@ -1,0 +1,880 @@
+/// W1-5 ARM64 encoder tests: table-driven words cross-checked against clang 21
+/// (`handoffs/arm64/reference/vectors.tsv`) plus a MAP_JIT execution smoke test.
+namespace lysis.tests
+
+priv fn rr(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.emit.arm64.reg(n)
+}
+
+priv fn vr(n: u64) -> lysis.isa.arm64.VReg {
+    lysis.emit.arm64.vreg(n)
+}
+
+priv fn w0(b: lysis.emit.CodeBuf) -> u32 {
+    lysis.emit.CodeBuf.word(b, 0)
+}
+
+test "arm64 encoder: scalar FP words" {
+    let b = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.fmov_s(mut b, vr(0), vr(1))
+    assert w0(b) == 0x1e204020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_d(mut b, vr(2), vr(3))
+    assert w0(b) == 0x1e604062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_imm_s(mut b, vr(4), 0x70)
+    assert w0(b) == 0x1e2e1004
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_imm_d(mut b, vr(5), 0x84)
+    assert w0(b) == 0x1e709005
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_w_from_s(mut b, rr(0), vr(1))
+    assert w0(b) == 0x1e260020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_s_from_w(mut b, vr(2), rr(3))
+    assert w0(b) == 0x1e270062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_x_from_d(mut b, rr(4), vr(5))
+    assert w0(b) == 0x9e6600a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmov_d_from_x(mut b, vr(6), rr(7))
+    assert w0(b) == 0x9e6700e6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fadd_s(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x1e222820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fadd_d(mut b, vr(3), vr(4), vr(5))
+    assert w0(b) == 0x1e652883
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fsub_s(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x1e223820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmul_d(mut b, vr(3), vr(4), vr(5))
+    assert w0(b) == 0x1e650883
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fdiv_s(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x1e221820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmax_s(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x1e224820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmin_d(mut b, vr(3), vr(4), vr(5))
+    assert w0(b) == 0x1e655883
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmaxnm_s(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x1e226820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fminnm_d(mut b, vr(3), vr(4), vr(5))
+    assert w0(b) == 0x1e657883
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fneg_s(mut b, vr(0), vr(1))
+    assert w0(b) == 0x1e214020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fabs_d(mut b, vr(2), vr(3))
+    assert w0(b) == 0x1e60c062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fsqrt_s(mut b, vr(0), vr(1))
+    assert w0(b) == 0x1e21c020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcmp_s(mut b, vr(0), vr(1))
+    assert w0(b) == 0x1e212000
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcmp_d(mut b, vr(2), vr(3))
+    assert w0(b) == 0x1e632040
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcmpe_s(mut b, vr(0), vr(1))
+    assert w0(b) == 0x1e212010
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcmp_zero_s(mut b, vr(0))
+    assert w0(b) == 0x1e202008
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcmpe_zero_d(mut b, vr(2))
+    assert w0(b) == 0x1e602058
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvt_s_from_d(mut b, vr(0), vr(1))
+    assert w0(b) == 0x1e624020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvt_d_from_s(mut b, vr(2), vr(3))
+    assert w0(b) == 0x1e22c062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtzs_w_s(mut b, rr(0), vr(1))
+    assert w0(b) == 0x1e380020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtzs_x_d(mut b, rr(6), vr(7))
+    assert w0(b) == 0x9e7800e6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtzu_w_s(mut b, rr(0), vr(1))
+    assert w0(b) == 0x1e390020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtns_w_s(mut b, rr(0), vr(1))
+    assert w0(b) == 0x1e200020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtps_x_d(mut b, rr(2), vr(3))
+    assert w0(b) == 0x9e680062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtms_w_s(mut b, rr(0), vr(1))
+    assert w0(b) == 0x1e300020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvtas_x_d(mut b, rr(2), vr(3))
+    assert w0(b) == 0x9e640062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcvt_to_int_w_s(mut b, rr(0), vr(1), .Mu)
+    assert w0(b) == 0x1e310020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.scvtf_s_w(mut b, vr(0), rr(1))
+    assert w0(b) == 0x1e220020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.scvtf_d_x(mut b, vr(6), rr(7))
+    assert w0(b) == 0x9e6200e6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ucvtf_s_w(mut b, vr(0), rr(1))
+    assert w0(b) == 0x1e230020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ucvtf_d_x(mut b, vr(6), rr(7))
+    assert w0(b) == 0x9e6300e6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmadd_s(mut b, vr(0), vr(1), vr(2), vr(3))
+    assert w0(b) == 0x1f020c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fmsub_d(mut b, vr(4), vr(5), vr(6), vr(7))
+    assert w0(b) == 0x1f469ca4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fnmadd_s(mut b, vr(0), vr(1), vr(2), vr(3))
+    assert w0(b) == 0x1f220c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fnmsub_d(mut b, vr(4), vr(5), vr(6), vr(7))
+    assert w0(b) == 0x1f669ca4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.fcsel_d(mut b, vr(3), vr(4), vr(5), .Ne)
+    assert w0(b) == 0x1e651c83
+}
+
+test "arm64 encoder: NEON arithmetic and bitwise words" {
+    let b = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.vadd(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e228420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vadd(mut b, true, .D, vr(21), vr(22), vr(23))
+    assert w0(b) == 0x4ef786d5
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsub(mut b, true, .S, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6ea28420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vmul(mut b, true, .H, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e629c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vand(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e221c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vorr(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4ea21c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.veor(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e221c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vbic(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e621c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vbsl(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e621c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vbit(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6ea21c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vbif(mut b, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6ee21c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcmgt(mut b, true, .S, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4ea23420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcmge(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e223c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcmhi(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e223420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcmhs(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e223c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcmeq(mut b, true, .D, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6ee28c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsqadd(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e220c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vuqadd(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e220c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsmax(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e226420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vumax(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e226420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vumin(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e226c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vaddp(mut b, true, .D, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4ee2bc20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vumaxp(mut b, true, .H, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e62a420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vushl(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e224420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsaddl(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x0e220020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vuaddl(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x2e220020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vuaddw(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x2e221020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfadd(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e22d420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfsub(mut b, true, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4ee2d420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfmul(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e22dc20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfdiv(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6e22fc20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfmax(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e22f420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfmin(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4ea2f420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfmla(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e22cc20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfabd(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6ea2d420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfcmgt(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x6ea2e420
+}
+
+test "arm64 encoder: NEON shift, permute, copy, ld/st words" {
+    let b = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.vaddv(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x4e31b820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vumaxv(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x6e30a820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vuminv(mut b, true, .H, vr(2), vr(3))
+    assert w0(b) == 0x6e71a862
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vuaddv(mut b, false, .B, vr(0), vr(1))
+    assert w0(b) == 0x2e303820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcnt(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x4e205820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vmvn(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x6e205820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vrbit(mut b, true, vr(0), vr(1))
+    assert w0(b) == 0x6e605820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vrev64(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x4e200820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vrev32(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x6e200820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vrev16(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x4e201820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vclz(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x6e204820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcls(mut b, true, .S, vr(0), vr(1))
+    assert w0(b) == 0x4ea04820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vabs(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x4e20b820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vneg(mut b, true, .D, vr(0), vr(1))
+    assert w0(b) == 0x6ee0b820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vshl_imm(mut b, true, 8, vr(0), vr(1), 3)
+    assert w0(b) == 0x4f0b5420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vushr_imm(mut b, true, 8, vr(0), vr(1), 3)
+    assert w0(b) == 0x6f0d0420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsshr_imm(mut b, true, 32, vr(0), vr(1), 5)
+    assert w0(b) == 0x4f3b0420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsli_imm(mut b, true, 8, vr(0), vr(1), 1)
+    assert w0(b) == 0x6f095420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsri_imm(mut b, true, 8, vr(0), vr(1), 1)
+    assert w0(b) == 0x6f0f4420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vext(mut b, true, vr(0), vr(1), vr(2), 8)
+    assert w0(b) == 0x6e024020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vtbl(mut b, true, vr(0), vr(1), vr(2), 1)
+    assert w0(b) == 0x4e020020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vtbx(mut b, true, vr(0), vr(1), vr(2), 1)
+    assert w0(b) == 0x4e021020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vtrn1(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e022820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vtrn2(mut b, true, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e026820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vzip1(mut b, true, .S, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e823820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vuzp2(mut b, true, .D, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4ec25820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vpmull(mut b, false, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x0e22e020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vpmull(mut b, false, true, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x0ee2e020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vdup_elem(mut b, true, 8, 3, vr(0), vr(1))
+    assert w0(b) == 0x4e070420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vdup_gen(mut b, true, 32, vr(0), rr(1))
+    assert w0(b) == 0x4e040c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vins_gen(mut b, 8, 3, vr(0), rr(1))
+    assert w0(b) == 0x4e071c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vins_elem(mut b, 8, 3, vr(0), vr(1))
+    assert w0(b) == 0x6e071420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vumov(mut b, 8, 3, rr(0), vr(1))
+    assert w0(b) == 0x0e073c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsmov(mut b, true, 16, 1, rr(2), vr(3))
+    assert w0(b) == 0x4e062c62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vmovi(mut b, true, 0xe, 0, vr(0))
+    assert w0(b) == 0x4f00e400
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vmvni(mut b, true, 0, 0xff, vr(0))
+    assert w0(b) == 0x6f0707e0
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vaesd(mut b, vr(0), vr(1))
+    assert w0(b) == 0x4e285820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vaesimc(mut b, vr(0), vr(1))
+    assert w0(b) == 0x4e287820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsha256h(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x5e024020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsha256su1(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x5e026020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsha256su0(mut b, vr(0), vr(1))
+    assert w0(b) == 0x5e282820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1(mut b, true, .B, vr(0), rr(1))
+    assert w0(b) == 0x4c407020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.st1(mut b, true, .S, vr(0), rr(1))
+    assert w0(b) == 0x4c007820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1_post(mut b, true, .S, vr(0), rr(1))
+    assert w0(b) == 0x4cdf7820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.st1_post(mut b, true, .S, vr(0), rr(1))
+    assert w0(b) == 0x4c9f7820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1_post_reg(mut b, true, .B, vr(0), rr(1), rr(2))
+    assert w0(b) == 0x4cc27020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1r(mut b, true, .B, vr(0), rr(1))
+    assert w0(b) == 0x4d40c020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1r_post(mut b, true, .B, vr(0), rr(1))
+    assert w0(b) == 0x4ddfc020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_q(mut b, vr(0), rr(1), 0)
+    assert w0(b) == 0x3dc00020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.str_q(mut b, vr(0), rr(1), 16)
+    assert w0(b) == 0x3d800420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_d(mut b, vr(0), rr(1), 8)
+    assert w0(b) == 0xfd400420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.str_s(mut b, vr(0), rr(1), 0)
+    assert w0(b) == 0xbd000020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_h(mut b, vr(0), rr(1), 0)
+    assert w0(b) == 0x7d400020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_b(mut b, vr(0), rr(1), 0)
+    assert w0(b) == 0x3d400020
+}
+
+test "arm64 encoder: atomics and addressing words" {
+    let b = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.ldxr_w(mut b, rr(2), rr(3))
+    assert w0(b) == 0x885f7c62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stxr_x(mut b, rr(4), rr(5), rr(6))
+    assert w0(b) == 0xc8047cc5
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldaxr_x(mut b, rr(0), rr(1))
+    assert w0(b) == 0xc85ffc20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stlxr_x(mut b, rr(2), rr(3), rr(4))
+    assert w0(b) == 0xc802fc83
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldadd_x(mut b, rr(4), rr(5), rr(6))
+    assert w0(b) == 0xf82400c5
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldadd_w(mut b, rr(0), rr(1), rr(2))
+    assert w0(b) == 0xb8200041
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldaddal_x(mut b, rr(3), rr(4), rr(5))
+    assert w0(b) == 0xf8e300a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldaddl_w(mut b, rr(6), rr(7), rr(8))
+    assert w0(b) == 0xb8660107
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.swp_x(mut b, rr(0), rr(1), rr(2))
+    assert w0(b) == 0xf8208041
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.swpal_w(mut b, rr(3), rr(4), rr(5))
+    assert w0(b) == 0xb8e380a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.cas_x(mut b, rr(0), rr(1), rr(2))
+    assert w0(b) == 0xc8a07c41
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.casal_x(mut b, rr(0), rr(1), rr(2))
+    assert w0(b) == 0xc8e0fc41
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.casb_w(mut b, rr(1), rr(2), rr(3))
+    assert w0(b) == 0x08a17c62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.casah_w(mut b, rr(1), rr(2), rr(3))
+    assert w0(b) == 0x48e17c62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.clrex(mut b)
+    assert w0(b) == 0xd5033f5f
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrsw_x(mut b, rr(4), rr(5), 4)
+    assert w0(b) == 0xb98004a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrsb_w(mut b, rr(8), rr(9), 16)
+    assert w0(b) == 0x39c04128
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrsb_x(mut b, rr(2), rr(3), 1)
+    assert w0(b) == 0x39800462
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrsh_x(mut b, rr(4), rr(5), 2)
+    assert w0(b) == 0x798004a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.str_w_pre(mut b, rr(2), rr(31), -4)
+    assert w0(b) == 0xb81fcfe2
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.str_w_post(mut b, rr(10), rr(11), 8)
+    assert w0(b) == 0xb800856a
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrb_w_pre(mut b, rr(12), rr(13), -1)
+    assert w0(b) == 0x385ffdac
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldur_w(mut b, rr(8), rr(9), -4)
+    assert w0(b) == 0xb85fc128
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.sturb_w(mut b, rr(9), rr(10), 1)
+    assert w0(b) == 0x38001149
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldurb_w(mut b, rr(5), rr(6), 7)
+    assert w0(b) == 0x384070c5
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.sturh_w(mut b, rr(11), rr(12), -2)
+    assert w0(b) == 0x781fe18b
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.strb_w_reg(mut b, rr(3), rr(4), rr(5))
+    assert w0(b) == 0x38256883
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.strh_w_reg(mut b, rr(3), rr(4), rr(5))
+    assert w0(b) == 0x78256883
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stp_x_pre(mut b, rr(0), rr(1), rr(31), -16)
+    assert w0(b) == 0xa9bf07e0
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldp_x_post(mut b, rr(0), rr(1), rr(31), 16)
+    assert w0(b) == 0xa8c107e0
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stp_w(mut b, rr(2), rr(3), rr(4), 8)
+    assert w0(b) == 0x29010c82
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldpsw_x(mut b, rr(0), rr(1), rr(2), 16)
+    assert w0(b) == 0x69420440
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_literal_x(mut b, rr(0), 8)
+    assert w0(b) == 0x58000040
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_literal_w(mut b, rr(1), 4)
+    assert w0(b) == 0x18000021
+}
+
+test "arm64 encoder: bitfield, misc and system words" {
+    let b = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.extr_x(mut b, rr(0), rr(1), rr(2), 5)
+    assert w0(b) == 0x93c21420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.extr_w(mut b, rr(3), rr(4), rr(5), 31)
+    assert w0(b) == 0x13857c83
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.smulh_x(mut b, rr(0), rr(1), rr(2))
+    assert w0(b) == 0x9b427c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.umulh_x(mut b, rr(3), rr(4), rr(5))
+    assert w0(b) == 0x9bc57c83
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.smaddl_x(mut b, rr(0), rr(1), rr(2), rr(3))
+    assert w0(b) == 0x9b220c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.umaddl_x(mut b, rr(0), rr(1), rr(2), rr(3))
+    assert w0(b) == 0x9ba20c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.neg_x(mut b, rr(0), rr(1))
+    assert w0(b) == 0xcb0103e0
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ngc_w(mut b, rr(2), rr(3))
+    assert w0(b) == 0x5a0303e2
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.csinc_w(mut b, rr(0), rr(1), rr(2), .Ne)
+    assert w0(b) == 0x1a821420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.csinv_x(mut b, rr(0), rr(1), rr(2), .Lt)
+    assert w0(b) == 0xda82b020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.csneg_w(mut b, rr(3), rr(4), rr(5), .Gt)
+    assert w0(b) == 0x5a85c483
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ccmp_x(mut b, rr(0), rr(1), 3, .Eq)
+    assert w0(b) == 0xfa410003
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ccmn_w(mut b, rr(2), rr(3), 0, .Ne)
+    assert w0(b) == 0x3a431040
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ccmp_imm_x(mut b, rr(0), 7, 2, .Eq)
+    assert w0(b) == 0xfa470802
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ccmn_imm_w(mut b, rr(1), 31, 8, .Hi)
+    assert w0(b) == 0x3a5f8828
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.rbit_x(mut b, rr(0), rr(1))
+    assert w0(b) == 0xdac00020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.rev32_x(mut b, rr(2), rr(3))
+    assert w0(b) == 0xdac00862
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.rev_w(mut b, rr(2), rr(3))
+    assert w0(b) == 0x5ac00862
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.rev16_x(mut b, rr(6), rr(7))
+    assert w0(b) == 0xdac004e6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.clz_w(mut b, rr(2), rr(3))
+    assert w0(b) == 0x5ac01062
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ubfm_x(mut b, rr(0), rr(1), 4, 11)
+    assert w0(b) == 0xd3442c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ubfx_x(mut b, rr(0), rr(1), 4, 8)
+    assert w0(b) == 0xd3442c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.sbfx_w(mut b, rr(2), rr(3), 5, 7)
+    assert w0(b) == 0x13052c62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.bfi_x(mut b, rr(4), rr(5), 3, 4)
+    assert w0(b) == 0xb37d0ca4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.bfxil_w(mut b, rr(6), rr(7), 2, 6)
+    assert w0(b) == 0x33021ce6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.adr(mut b, rr(9), 8)
+    assert w0(b) == 0x10000049
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.adrp(mut b, rr(0), 4)
+    assert w0(b) == 0x90000020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.tbz(mut b, rr(2), 7, 16)
+    assert w0(b) == 0x36380082
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.tbnz(mut b, rr(3), 40, 8)
+    assert w0(b) == 0xb7400043
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.movn_x(mut b, rr(9), 0, 32)
+    assert w0(b) == 0x92c00009
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.mrs_tpidr_el0(mut b, rr(2))
+    assert w0(b) == 0xd53bd042
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.msr_tpidr_el0(mut b, rr(3))
+    assert w0(b) == 0xd51bd043
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.svc(mut b, 0x80)
+    assert w0(b) == 0xd4001001
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.brk(mut b, 1)
+    assert w0(b) == 0xd4200020
+}
+
+test "arm64 JIT semantics: csel, ldar/stlr, fadd, vector add" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let b = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.mov_imm_x(mut b, rr(1), 5)
+            lysis.emit.arm64.mov_imm_x(mut b, rr(2), 7)
+            lysis.emit.arm64.cmp_reg_x(mut b, rr(1), rr(2))
+            lysis.emit.arm64.csel_x(mut b, rr(3), rr(1), rr(2), .Lt)
+            lysis.emit.arm64.str_x(mut b, rr(3), rr(0), 24)
+            lysis.emit.arm64.add_imm_x(mut b, rr(5), rr(0), 320)
+            lysis.emit.arm64.mov_imm_x(mut b, rr(4), 0x11223344)
+            lysis.emit.arm64.stlr_x(mut b, rr(4), rr(5))
+            lysis.emit.arm64.ldar_x(mut b, rr(6), rr(5))
+            lysis.emit.arm64.str_x(mut b, rr(6), rr(0), 48)
+            lysis.emit.arm64.mov_imm_x(mut b, rr(7), 0x3ff8000000000000)
+            lysis.emit.arm64.mov_imm_x(mut b, rr(8), 0x4002000000000000)
+            lysis.emit.arm64.fmov_d_from_x(mut b, vr(0), rr(7))
+            lysis.emit.arm64.fmov_d_from_x(mut b, vr(1), rr(8))
+            lysis.emit.arm64.fadd_d(mut b, vr(2), vr(0), vr(1))
+            lysis.emit.arm64.fmov_x_from_d(mut b, rr(9), vr(2))
+            lysis.emit.arm64.str_x(mut b, rr(9), rr(0), 72)
+            lysis.emit.arm64.fcvtzs_x_d(mut b, rr(10), vr(2))
+            lysis.emit.arm64.str_x(mut b, rr(10), rr(0), 80)
+            lysis.emit.arm64.mov_imm_x(mut b, rr(11), 0x0000000100000002)
+            lysis.emit.arm64.mov_imm_x(mut b, rr(12), 0x0000000300000004)
+            lysis.emit.arm64.fmov_d_from_x(mut b, vr(0), rr(11))
+            lysis.emit.arm64.fmov_d_from_x(mut b, vr(1), rr(12))
+            lysis.emit.arm64.vadd(mut b, false, .S, vr(0), vr(0), vr(1))
+            lysis.emit.arm64.fmov_x_from_d(mut b, rr(13), vr(0))
+            lysis.emit.arm64.str_x(mut b, rr(13), rr(0), 104)
+            lysis.emit.arm64.ret_default(mut b)
+            match lysis.runtime.alloc_code(4096) {
+                .Some(regv) => {
+                    defer lysis.runtime.free_region(regv)
+                    lysis.runtime.write_code_buf(regv, 0, b)
+                    let cpu = lysis.runtime.Cpu.new()
+                    let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+                    assert cpu.gpr(3) == 5
+                    assert cpu.gpr(6) == 0x11223344
+                    assert cpu.gpr(9) == 0x400e000000000000
+                    assert cpu.gpr(10) == 3
+                    assert cpu.gpr(13) == 0x0000000400000006
+                }
+                .None => assert false
+            }
+        }
+    }
+}
+
+test "arm64 encoder: wider family coverage" {
+    let b = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.vssubl(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x0e222020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vusubl(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x2e222020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vssubw(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x0e223020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vusubw(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x2e223020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsaddw(mut b, false, .B, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x0e221020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stp_q_pre(mut b, vr(0), vr(1), rr(31), -32)
+    assert w0(b) == 0xadbf07e0
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldp_q_post(mut b, vr(0), vr(1), rr(31), 32)
+    assert w0(b) == 0xacc107e0
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_literal_d(mut b, vr(0), 8)
+    assert w0(b) == 0x5c000040
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_literal_s(mut b, vr(0), 4)
+    assert w0(b) == 0x1c000020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldr_literal_q(mut b, vr(0), 16)
+    assert w0(b) == 0x9c000080
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrsh_x_post(mut b, rr(2), rr(3), 2)
+    assert w0(b) == 0x78802462
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrsw_x_post(mut b, rr(4), rr(5), 4)
+    assert w0(b) == 0xb88044a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrb_w_post(mut b, rr(0), rr(1), 1)
+    assert w0(b) == 0x38401420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.strb_w_pre(mut b, rr(2), rr(3), -1)
+    assert w0(b) == 0x381ffc62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldrh_w_pre(mut b, rr(4), rr(5), 2)
+    assert w0(b) == 0x78402ca4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.strh_w_post(mut b, rr(6), rr(7), 2)
+    assert w0(b) == 0x780024e6
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stp_x_post(mut b, rr(8), rr(9), rr(10), 16)
+    assert w0(b) == 0xa8812548
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldp_x(mut b, rr(11), rr(12), rr(13), -32)
+    assert w0(b) == 0xa97e31ab
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldp_w_post(mut b, rr(0), rr(1), rr(2), 8)
+    assert w0(b) == 0x28c10440
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.stp_w_pre(mut b, rr(3), rr(4), rr(5), -8)
+    assert w0(b) == 0x29bf10a3
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldpsw_x_post(mut b, rr(6), rr(7), rr(8), 16)
+    assert w0(b) == 0x68c21d06
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ldpsw_x_pre(mut b, rr(9), rr(10), rr(11), -16)
+    assert w0(b) == 0x69fe2969
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vaddv(mut b, true, .H, vr(2), vr(3))
+    assert w0(b) == 0x4e71b862
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsmaxv(mut b, true, .S, vr(4), vr(5))
+    assert w0(b) == 0x4eb0a8a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsminv(mut b, true, .B, vr(0), vr(1))
+    assert w0(b) == 0x4e31a820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vcnt(mut b, false, .B, vr(0), vr(1))
+    assert w0(b) == 0x0e205820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vrev64(mut b, true, .S, vr(0), vr(1))
+    assert w0(b) == 0x4ea00820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vabs(mut b, true, .D, vr(0), vr(1))
+    assert w0(b) == 0x4ee0b820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vshl_imm(mut b, true, 64, vr(0), vr(1), 63)
+    assert w0(b) == 0x4f7f5420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vushr_imm(mut b, true, 64, vr(0), vr(1), 63)
+    assert w0(b) == 0x6f410420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsshr_imm(mut b, true, 64, vr(0), vr(1), 63)
+    assert w0(b) == 0x4f410420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vusra_imm(mut b, true, 32, vr(0), vr(1), 5)
+    assert w0(b) == 0x6f3b1420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vssra_imm(mut b, true, 32, vr(0), vr(1), 5)
+    assert w0(b) == 0x4f3b1420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vurshr_imm(mut b, true, 8, vr(0), vr(1), 7)
+    assert w0(b) == 0x6f092420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsrshr_imm(mut b, true, 8, vr(0), vr(1), 7)
+    assert w0(b) == 0x4f092420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vext(mut b, true, vr(0), vr(1), vr(2), 15)
+    assert w0(b) == 0x6e027820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vtbl(mut b, false, vr(0), vr(1), vr(2), 1)
+    assert w0(b) == 0x0e020020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vpmull(mut b, true, false, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x4e22e020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vdup_elem(mut b, true, 64, 1, vr(0), vr(1))
+    assert w0(b) == 0x4e180420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vdup_gen(mut b, true, 64, vr(0), rr(1))
+    assert w0(b) == 0x4e080c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vins_gen(mut b, 32, 2, vr(0), rr(1))
+    assert w0(b) == 0x4e141c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vumov(mut b, 32, 1, rr(2), vr(3))
+    assert w0(b) == 0x0e0c3c62
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsmov(mut b, true, 32, 1, rr(4), vr(5))
+    assert w0(b) == 0x4e0c2ca4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vmovi(mut b, true, 0, 1, vr(0))
+    assert w0(b) == 0x4f000420
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vmovi(mut b, true, 0xf, 0x70, vr(0))
+    assert w0(b) == 0x4f03f600
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfabs(mut b, true, false, vr(0), vr(1))
+    assert w0(b) == 0x4ea0f820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfneg(mut b, true, false, vr(0), vr(1))
+    assert w0(b) == 0x6ea0f820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfsqrt(mut b, true, true, vr(0), vr(1))
+    assert w0(b) == 0x6ee1f820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfcvtzs(mut b, true, true, vr(0), vr(1))
+    assert w0(b) == 0x4ee1b820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vfcvtzu(mut b, true, false, vr(0), vr(1))
+    assert w0(b) == 0x6ea1b820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vscvtf(mut b, true, true, vr(0), vr(1))
+    assert w0(b) == 0x4e61d820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vucvtf(mut b, true, true, vr(0), vr(1))
+    assert w0(b) == 0x6e61d820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsha1c(mut b, vr(0), vr(1), vr(2))
+    assert w0(b) == 0x5e020020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.vsha1h(mut b, vr(0), vr(1))
+    assert w0(b) == 0x5e280820
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1_2(mut b, true, .B, vr(0), rr(2))
+    assert w0(b) == 0x4c40a040
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.st1_2(mut b, true, .B, vr(0), rr(2))
+    assert w0(b) == 0x4c00a040
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ld1r(mut b, true, .D, vr(0), rr(1))
+    assert w0(b) == 0x4d40cc20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.cls_x(mut b, rr(4), rr(5))
+    assert w0(b) == 0xdac014a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.rev16_w(mut b, rr(4), rr(5))
+    assert w0(b) == 0x5ac004a4
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.clz_x(mut b, rr(0), rr(1))
+    assert w0(b) == 0xdac01020
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.mrs_tpidrro_el0(mut b, rr(4))
+    assert w0(b) == 0xd53bd064
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.sbfm_w(mut b, rr(0), rr(1), 0, 7)
+    assert w0(b) == 0x13001c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.ubfm_w(mut b, rr(0), rr(1), 0, 7)
+    assert w0(b) == 0x53001c20
+    lysis.emit.CodeBuf.clear(mut b)
+    lysis.emit.arm64.svc(mut b, 0x80)
+    assert w0(b) == 0xd4001001
+}
