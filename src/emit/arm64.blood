@@ -51,6 +51,29 @@ pub fn movk_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, imm: u16, s
 @overflow(wrap)
 pub fn mov_imm_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, val: u64) {
     let d = reg_bits(rd)
+    let n0: u64 = if (val & 0xFFFF) != 0 { 1 } else { 0 }
+    let n1: u64 = if ((val >> 16) & 0xFFFF) != 0 { 1 } else { 0 }
+    let n2: u64 = if ((val >> 32) & 0xFFFF) != 0 { 1 } else { 0 }
+    let n3: u64 = if ((val >> 48) & 0xFFFF) != 0 { 1 } else { 0 }
+    let c1v = ((val >> 16) & 0xFFFF).to_u32()
+    let c2v = ((val >> 32) & 0xFFFF).to_u32()
+    let c3v = ((val >> 48) & 0xFFFF).to_u32()
+    let m1: u64 = if c1v != 0xFFFF { 1 } else { 0 }
+    let m2: u64 = if c2v != 0xFFFF { 1 } else { 0 }
+    let m3: u64 = if c3v != 0xFFFF { 1 } else { 0 }
+    if (m1 + m2 + m3) < (n1 + n2 + n3) {
+        b.emit32(0x9280_0000 | (((val ^ 0xFFFF) & 0xFFFF).to_u32() << 5) | d)
+        if c1v != 0xFFFF {
+            b.emit32(0xF280_0000 | (1 << 21) | (c1v << 5) | d)
+        }
+        if c2v != 0xFFFF {
+            b.emit32(0xF280_0000 | (2 << 21) | (c2v << 5) | d)
+        }
+        if c3v != 0xFFFF {
+            b.emit32(0xF280_0000 | (3 << 21) | (c3v << 5) | d)
+        }
+        return
+    }
     b.emit32(0xD280_0000 | ((val & 0xFFFF).to_u32() << 5) | d)
     let c1 = ((val >> 16) & 0xFFFF).to_u32()
     if c1 != 0 {
@@ -70,6 +93,16 @@ pub fn mov_imm_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, val: u64
 @overflow(wrap)
 pub fn mov_imm_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, val: u32) {
     let d = reg_bits(rd)
+    let n1: u32 = if val >> 16 != 0 { 1 } else { 0 }
+    let c1v = (val >> 16) & 0xFFFF
+    let m1: u32 = if c1v != 0xFFFF { 1 } else { 0 }
+    if m1 < n1 {
+        b.emit32(0x1280_0000 | (((val ^ 0xFFFF) & 0xFFFF) << 5) | d)
+        if c1v != 0xFFFF {
+            b.emit32(0x7280_0000 | (1 << 21) | (c1v << 5) | d)
+        }
+        return
+    }
     b.emit32(0x5280_0000 | ((val & 0xFFFF) << 5) | d)
     let c1 = (val >> 16) & 0xFFFF
     if c1 != 0 {
