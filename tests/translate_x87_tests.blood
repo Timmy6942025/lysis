@@ -1,0 +1,196 @@
+/// x87 lowering seam tests: run single instructions through translate_x87 in a minimal JIT
+/// block and check Cpu x87 state / guest memory.
+namespace lysis.tests
+
+priv fn x87_prefix() -> lysis.isa.x86.Prefix {
+    lysis.isa.x86.Prefix.none()
+}
+
+priv fn x87_st(i: u8) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.X87(i)
+}
+
+priv fn x87_mem(disp: i64, size: u8) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.Mem(lysis.isa.x86.MemOperand {
+        base: .Rax
+        index: .Rax
+        has_index: false
+        scale: 0
+        disp: disp
+        seg: .None
+        size: size
+        rip_rel: false
+    })
+}
+
+priv fn x87_insn(op: lysis.ir.OpKind, ops: [lysis.isa.x86.Operand; 4], nops: u8) -> lysis.ir.Insn {
+    lysis.ir.Insn {
+        len: 4
+        nops: nops
+        src_size: 0
+        op: op
+        cc: .E
+        prefix: x87_prefix()
+        ops: ops
+        imm: 0
+        disp: 0
+        rip: 0x1000
+    }
+}
+
+priv fn x87_run(insn: lysis.ir.Insn, mut cpu: lysis.runtime.Cpu) -> bool
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+    let .Some(regv) = lysis.runtime.alloc_code(4096) else { return false }
+    defer lysis.runtime.free_region(regv)
+    let buf = lysis.emit.CodeBuf.new()
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.mov_reg_x(mut buf, x28, lysis.isa.arm64.r(0))
+    for i in 0..16 {
+        lysis.emit.arm64.ldr_x(mut buf, lysis.isa.arm64.r(i), x28, i * 8)
+    }
+    lysis.translate.sse.emit_v_prologue(mut buf)
+    let ok = lysis.translate.x87.translate_x87(insn, mut buf)
+    if !ok { return false }
+    lysis.translate.sse.emit_v_epilogue(mut buf)
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(i), x28, i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut buf, lysis.isa.arm64.r(17))
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(17), x28, 144)
+    lysis.emit.arm64.mov_imm_x(mut buf, lysis.isa.arm64.r(16), 0)
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(16), x28, 128)
+    lysis.emit.arm64.mov_reg_x(mut buf, lysis.isa.arm64.r(0), lysis.isa.arm64.r(16))
+    lysis.emit.arm64.ret_default(mut buf)
+    lysis.runtime.write_code_buf(regv, 0, buf)
+    let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+    true
+}
+
+priv fn x87_tx_len(insn: lysis.ir.Insn) -> u64 {
+    let b = lysis.emit.CodeBuf.new()
+    let ok = lysis.translate.x87.translate_x87(insn, mut b)
+    if ok { b.len() } else { 0 }
+}
+
+test "x87 fld1 pushes one onto slot top" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let n = x87_insn(.Fld1, [.None, .None, .None, .None], 0)
+            assert x87_run(n, mut cpu)
+            assert cpu.x87_top() == 7
+            assert cpu.x87_sig(7) == (1 << 63)
+            assert cpu.x87_hw(7) == 0x3fff
+        }
+    }
+}
+
+test "x87 fldpi pushes pi encoding" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let n = x87_insn(.Fldpi, [.None, .None, .None, .None], 0)
+            assert x87_run(n, mut cpu)
+            assert cpu.x87_sig(7) == 0xC90FDAA22168C235
+            assert cpu.x87_hw(7) == 0x4000
+        }
+    }
+}
+
+test "x87 fstp m64 stores double and pops" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, data.base)
+            cpu.set_x87_top(0)
+            cpu.set_x87(0, 1 << 63, 0x3fff)
+            let n = x87_insn(.Fstp, [x87_mem(0, 8), .None, .None, .None], 1)
+            assert x87_run(n, mut cpu)
+            assert lysis.runtime.read_u64(data, 0) == 0x3ff0000000000000
+            assert cpu.x87_top() == 1
+        }
+    }
+}
+
+test "x87 fld m64 loads double into slot" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, data.base)
+            lysis.runtime.write_u64(data, 0, 0x4000000000000000)
+            let n = x87_insn(.Fld, [x87_mem(0, 8), .None, .None, .None], 1)
+            assert x87_run(n, mut cpu)
+            assert cpu.x87_top() == 7
+            assert cpu.x87_sig(7) == (1 << 63)
+            assert cpu.x87_hw(7) == 0x4000
+        }
+    }
+}
+
+test "x87 fadd memory adds two doubles" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, data.base)
+            // 1.5 stored in slot 7 (top=7), 2.25 in memory
+            cpu.set_x87_top(7)
+            cpu.set_x87(7, 0xC000000000000000, 0x3fff)
+            lysis.runtime.write_u64(data, 0, 0x4002000000000000)
+            let n = x87_insn(.Fadd, [x87_mem(0, 8), .None, .None, .None], 1)
+            assert x87_run(n, mut cpu)
+            // 1.5 + 2.25 = 3.75
+            let n2 = x87_insn(.Fstp, [x87_mem(8, 8), .None, .None, .None], 1)
+            assert x87_run(n2, mut cpu)
+            assert lysis.runtime.read_u64(data, 8) == 0x400e000000000000
+        }
+    }
+}
+
+test "x87 fcomi flags and fnstsw ax" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            // ST0 = 2.0 at slot 7? push 3.0 then 2.0 -> ST0=2.0 ST1=3.0
+            cpu.set_x87_top(6)
+            cpu.set_x87(6, 0x8000000000000000, 0x4000)
+            cpu.set_x87(7, 0xC000000000000000, 0x4000)
+            let n = x87_insn(.Fcomi, [x87_st(0), x87_st(1), .None, .None], 2)
+            assert x87_run(n, mut cpu)
+            assert cpu.rflags() == 0x203
+            // fnstsw ax clears C bits but keeps TOP in bits 11..13 (TOP still 6)
+            let n2 = x87_insn(.Fnstsw, [.Reg(.Rax), .None, .None, .None], 1)
+            assert x87_run(n2, mut cpu)
+            assert (cpu.gpr(0) & 0xFFFF) == 0x3000
+        }
+    }
+}
+
+test "x87 block sizes stay within budget" {
+    let m4 = x87_mem(0, 4)
+    let m8 = x87_mem(0, 8)
+    let m10 = x87_mem(0, 10)
+    let insns: [lysis.ir.Insn; 12] = [
+        x87_insn(.Fld1, [.None, .None, .None, .None], 0),
+        x87_insn(.Fld, [m8, .None, .None, .None], 1),
+        x87_insn(.Fld, [m10, .None, .None, .None], 1),
+        x87_insn(.Fstp, [m8, .None, .None, .None], 1),
+        x87_insn(.Fistp, [m8, .None, .None, .None], 1),
+        x87_insn(.Fild, [m8, .None, .None, .None], 1),
+        x87_insn(.Fadd, [m8, .None, .None, .None], 1),
+        x87_insn(.Fdivr, [m4, .None, .None, .None], 1),
+        x87_insn(.Fidiv, [m4, .None, .None, .None], 1),
+        x87_insn(.Fdivp, [x87_st(1), x87_st(0), .None, .None], 2),
+        x87_insn(.Fsqrt, [.None, .None, .None, .None], 0),
+        x87_insn(.Fcomip, [x87_st(0), x87_st(1), .None, .None], 2),
+    ]
+    for n in insns {
+        let l = x87_tx_len(n)
+        assert l > 0 && l <= 1200
+    }
+}
