@@ -145,6 +145,12 @@ pub fn create_thread(mut st: WinState, entry: u64, param: u64, flags: u32, tid_o
     let i = h
     st.h_owner[i] = entry
     st.h_recursion[i] = 0
+    st.h_flags[i] = 0
+    st.nt_pending = 1
+    st.nt_entry = entry
+    st.nt_param = param
+    st.nt_tid = tid.to_u64()
+    st.nt_handle = h
     w64(st.scratch + 16, param)
     h
 }

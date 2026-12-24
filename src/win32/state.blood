@@ -208,6 +208,18 @@ pub struct WinState {
     sec_cookie: u64
     thread_count: u64
     thread_ids: [u64; 64]
+    yield_req: u32
+    wait_kind: u32
+    wait_phase: u32
+    wait_a: u64
+    wait_b: u64
+    wait_c: u64
+    wait_d: u64
+    nt_pending: u32
+    nt_entry: u64
+    nt_param: u64
+    nt_tid: u64
+    nt_handle: u64
 }
 
 /// Create a zeroed state with no backing memory. Call `init` to allocate the arena.
@@ -278,6 +290,18 @@ pub fn empty_state() -> WinState {
         sec_cookie: 0x2B99_2D2D_2D2D_2D2D,
         thread_count: 1,
         thread_ids: [0u64; 64],
+        yield_req: 0,
+        wait_kind: 0,
+        wait_phase: 0,
+        wait_a: 0,
+        wait_b: 0,
+        wait_c: 0,
+        wait_d: 0,
+        nt_pending: 0,
+        nt_entry: 0,
+        nt_param: 0,
+        nt_tid: 0,
+        nt_handle: 0,
     }
 }
 
