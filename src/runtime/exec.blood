@@ -27,6 +27,8 @@ pub const CHAIN_BUDGET: u64 = 1024
 pub const PENDING_CAP: u64 = 1024
 /// W2-9: capacity of the backward-edge (loop header) candidate table.
 pub const LOOP_CAND_CAP: u64 = 64
+pub const T2_CACHE_CAP: u64 = 32
+pub const T2_CACHE_STRIDE: u64 = 8 + 8 + 4096
 /// W3-2: capacity of the direct-call-target (function entry) candidate table.
 pub const FN_CAND_CAP: u64 = 64
 /// W3-2: shadow return-stack capacity in bytes (16-byte entries).
@@ -104,6 +106,7 @@ pub struct Runtime {
     // W3-2: direct call targets (candidate function entries) and shadow return stack.
     pub fns: Region
     pub shadow: Region
+    pub t2cache: Region
     pub tso: bool
     pub dyn: bool
 }
@@ -154,6 +157,16 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
         Cache.close(cache)
         return .None
     }
+    let .Some(t2cache) = alloc_data(T2_CACHE_CAP * T2_CACHE_STRIDE) else {
+        free_region(shadow)
+        free_region(fns)
+        free_region(loops)
+        free_region(pending)
+        Ibtc.close(ibtc)
+        Meta.close(meta)
+        Cache.close(cache)
+        return .None
+    }
     match install_stubs(mut cache, ibtc) {
         .Some(stubs) => .Some(Runtime {
             cache: cache
@@ -170,10 +183,12 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
             loops: loops
             fns: fns
             shadow: shadow
+            t2cache: t2cache
             tso: false
             dyn: false
         })
         .None => {
+            free_region(t2cache)
             free_region(shadow)
             free_region(fns)
             free_region(loops)
@@ -548,10 +563,51 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
     T2Pick { pick: pick, has_loop: pick_loop, code_len: finfo.code_len }
 }
 
+priv fn t2cache_find(cache: Region, start: u64) -> u64 needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < T2_CACHE_CAP {
+        let ent = cache.base + i * T2_CACHE_STRIDE
+        if read_mem_u64(ent) == start { return i }
+        i += 1
+    }
+    64
+}
+
+priv fn t2cache_store(cache: Region, start: u64, clen: u64, buf: lysis.emit.CodeBuf) needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < T2_CACHE_CAP {
+        let ent = cache.base + i * T2_CACHE_STRIDE
+        if read_mem_u64(ent) == 0 || read_mem_u64(ent) == start {
+            write_mem_u64(ent, start)
+            write_mem_u64(ent + 8, clen)
+            let j: u64 = 0
+            while j < clen {
+                write_mem_u8(ent + 16 + j, buf.byte_at(j))
+                j += 1
+            }
+            return
+        }
+        i += 1
+    }
+}
+
 /// W3-2: compile the candidate function containing `rip` into one region. Returns the
 /// emitted code length (0 when the function does not fit the fixed CFG limits).
-priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
+priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, shadow_base: u64, shadow_limit: u64, cache: Region, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
+    let ci = t2cache_find(cache, fstart)
+    if ci < T2_CACHE_CAP {
+        let ent = cache.base + ci * T2_CACHE_STRIDE
+        let clen = read_mem_u64(ent + 8)
+        if clen == 0 { return 0 }
+        let j: u64 = 0
+        while j < clen {
+            buf.set_byte(j, read_mem_u8(ent + 16 + j))
+            j += 1
+        }
+        buf.set_len(clen)
+        return clen
+    }
     let raw: [u8; 4096] = [0; 4096]
     let got: u64 = 0
     let src: [u8] = raw[0..0]
@@ -578,8 +634,10 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
         trace_line(true, "T2FN at=$fstart ok=${info.ok} loop=${info.has_loop} len=${info.code_len} fail_rip=${info.fail_rip} kind=${info.fail_kind} blocks=${info.blocks} skips=${info.skips}\n")
     }
     if !info.ok || info.code_len < 16 || info.code_len > 4096 {
+        t2cache_store(cache, fstart, 0, buf)
         return 0
     }
+    t2cache_store(cache, fstart, info.code_len, buf)
     info.code_len
 }
 
@@ -597,7 +655,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         match rt.meta.find_slot(fstart) {
             .Some(fs) => {
                 if rt.meta.host_pc(fs) != 0 && !rt.meta.is_t2(fs) {
-                    let flen = scan_fn_region(fstart, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, mut buf, trace)
+                    let flen = scan_fn_region(fstart, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
                     if flen != 0 {
                         return install_tier2(mut rt, fs, flen, buf, trace)
                     }
@@ -611,6 +669,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
     let best_loop: u64 = 0
     let best_slot: u64 = 0
     let best_len: u64 = 0
+    let best_buf = lysis.emit.CodeBuf.new()
     let lc: u64 = 0
     while lc < LOOP_CAND_CAP {
         let v = read_u64(rt.loops, lc * 8)
@@ -618,11 +677,12 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
             match rt.meta.find_slot(v) {
                 .Some(hs) => {
                     if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
-                        let cl = scan_fn_region(v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, mut buf, trace)
+                        let cl = scan_fn_region(v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
                         if cl > best_len {
                             best_len = cl
                             best_loop = v
                             best_slot = hs
+                            best_buf = buf
                         }
                     }
                 }
@@ -633,14 +693,12 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
     }
     let t2len: u64 = 0
     if best_len != 0 {
-        let cl2 = scan_fn_region(best_loop, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, mut buf, trace)
-        if cl2 != 0 {
-            t2len = install_tier2(mut rt, best_slot, cl2, buf, trace)
-        }
+        let _ = best_loop
+        t2len = install_tier2(mut rt, best_slot, best_len, best_buf, trace)
     }
     // W3-2: also try compiling the reachable region rooted at the hot block itself
     // (covers the loop plus its straight-line post-loop blocks in one region).
-    let rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, mut buf, trace)
+    let rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
     if rlen != 0 {
         let got = install_tier2(mut rt, slot, rlen, buf, trace)
         if t2len == 0 { t2len = got }
@@ -719,6 +777,7 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
 }
 
 pub fn Runtime.close(rt: Runtime) needs { lysis.ffi.Libc } {
+    free_region(rt.t2cache)
     free_region(rt.shadow)
     free_region(rt.fns)
     free_region(rt.loops)
