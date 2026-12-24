@@ -34,6 +34,9 @@ pub struct IrInsn {
     paired: bool
     fusion: PairKind
     zero_src: u8
+    sh_kind: u8
+    sh_amt: u8
+    sh_src: u8
 }
 
 pub fn IrInsn.from(insn: lysis.ir.Insn) -> IrInsn {
@@ -46,6 +49,9 @@ pub fn IrInsn.from(insn: lysis.ir.Insn) -> IrInsn {
         paired: false
         fusion: .None
         zero_src: 0
+        sh_kind: 0
+        sh_amt: 0
+        sh_src: 0
     }
 }
 

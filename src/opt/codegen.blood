@@ -138,10 +138,11 @@ priv fn copy_mem_key(m: lysis.isa.x86.MemOperand) -> u64 {
 
 priv fn single_mov_key(n: lysis.ir.Insn, m: lysis.isa.x86.MemOperand) -> u64 {
     if !m.has_index { return 0 }
+    let is_q = !(n.op is .Movd) && !(n.op is .Movq)
     let step: i64 = if n.op is .Movd { 4 } else if n.op is .Movq { 8 } else { 16 }
     let max_off: i64 = if n.op is .Movd { 16380 } else if n.op is .Movq { 32760 } else { 65520 }
-    if m.disp < 0 || m.disp > max_off || (m.disp % step) != 0 { return 0 }
-    if !(n.op is .Movd) && !(n.op is .Movq) && m.disp == 0 { return 0 }
+    let min_off: i64 = if is_q { -256 } else { 0 }
+    if m.disp < min_off || m.disp > max_off || (m.disp % step) != 0 { return 0 }
     copy_mem_key_raw(m)
 }
 
@@ -1764,12 +1765,56 @@ priv fn region_hint(cfg: lysis.opt.ir.Cfg) -> u64 {
     first | (second << 8)
 }
 
+priv fn emit_shift_logic(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, dead: bool, pool: ConstPool) -> bool {
+    let n = ir.insn
+    let w = n.prefix.op_size
+    if w != 4 && w != 8 { return false }
+    match n.ops[0] {
+        .Reg(rd) => {
+            match n.ops[1] {
+                .Reg(rb) => {
+                    let .Some(rs) = lysis.isa.x86.XReg.from_code(ir.sh_src.to_u64()) else { return false }
+                    let d = arm(rd)
+                    let a = arm(rb)
+                    let s = arm(rs)
+                    let st = ir.sh_kind.to_u64() - 1
+                    let amt = ir.sh_amt.to_u64()
+                    if n.op is .And {
+                        if dead {
+                            if w == 8 { lysis.emit.arm64.and_reg_shift_x(mut b, d, a, s, st, amt) } else { lysis.emit.arm64.and_reg_shift_w(mut b, d, a, s, st, amt) }
+                        } else {
+                            if w == 8 { lysis.emit.arm64.ands_reg_shift_x(mut b, d, a, s, st, amt) } else { lysis.emit.arm64.ands_reg_shift_w(mut b, d, a, s, st, amt) }
+                        }
+                        true
+                    } else if n.op is .Or {
+                        if w == 8 { lysis.emit.arm64.orr_reg_shift_x(mut b, d, a, s, st, amt) } else { lysis.emit.arm64.orr_reg_shift_w(mut b, d, a, s, st, amt) }
+                        if !dead { if w == 8 { lysis.emit.arm64.tst_reg_x(mut b, d, d) } else { lysis.emit.arm64.tst_reg_w(mut b, d, d) } }
+                        true
+                    } else if n.op is .Xor {
+                        if w == 8 { lysis.emit.arm64.eor_reg_shift_x(mut b, d, a, s, st, amt) } else { lysis.emit.arm64.eor_reg_shift_w(mut b, d, a, s, st, amt) }
+                        if !dead { if w == 8 { lysis.emit.arm64.tst_reg_x(mut b, d, d) } else { lysis.emit.arm64.tst_reg_w(mut b, d, d) } }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
 pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, eaf: u64, pool: ConstPool) -> bool {
     if ir.removed || ir.hoisted {
         return true
     }
     if ir.fusion != lysis.opt.ir.PairKind.None {
         return emit_fused(mut b, ir, hint, eaf)
+    }
+    if ir.sh_kind != 0 {
+        if !emit_shift_logic(mut b, ir, ir.flags_dead, pool) { return false }
+        return true
     }
     let n = ir.insn
     let dead = ir.flags_dead
@@ -2419,6 +2464,233 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
     out
 }
 
+@derive(Copy)
+priv struct BaseFold {
+    has_any: bool
+    active: [bool; 96]
+    base_reg: [u64; 96]
+    ptr_reg: [u64; 96]
+    pivot: [i64; 96]
+    need_init: [bool; 96]
+    last_use: [u64; 96]
+}
+
+priv fn writes_gpr_reg(n: lysis.ir.Insn, reg: u64) -> bool {
+    if n.nops < 1 { return false }
+    match n.ops[0] {
+        .Reg(r) => {
+            if lysis.isa.x86.XReg.code(r) != reg { return false }
+        }
+        _ => { return false }
+    }
+    match n.op {
+        .Mov | .Movabs | .Movzx | .Movsx | .Movsxd | .Lea | .Add | .Sub | .And | .Or | .Xor
+        | .Not | .Neg | .Shl | .Shr | .Sar | .Shld | .Shrd | .Inc | .Dec | .Adc | .Sbb
+        | .Pop | .Xchg => true,
+        _ => false
+    }
+}
+
+priv fn emit_base_ptr(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg, src: lysis.isa.arm64.ArmReg, pivot: i64) {
+    if pivot < 0 {
+        let imm = (0 - pivot).to_u64()
+        if imm <= 4095 {
+            lysis.emit.arm64.sub_imm_x(mut b, dst, src, imm)
+        } else {
+            lysis.emit.arm64.sub_imm_x_l12(mut b, dst, src, imm >> 12)
+            let lo = imm & 4095
+            if lo != 0 { lysis.emit.arm64.sub_imm_x(mut b, dst, dst, lo) }
+        }
+    } else {
+        let imm = pivot.to_u64()
+        if imm <= 4095 {
+            lysis.emit.arm64.add_imm_x(mut b, dst, src, imm)
+        } else {
+            lysis.emit.arm64.add_imm_x_l12(mut b, dst, src, imm >> 12)
+            let lo = imm & 4095
+            if lo != 0 { lysis.emit.arm64.add_imm_x(mut b, dst, dst, lo) }
+        }
+    }
+}
+
+
+priv fn block_reg_used(cfg: lysis.opt.ir.Cfg, bi: u64, reg: u64) -> bool {
+    let cnt = cfg.blocks[bi].count
+    let j: u64 = 0
+    while j < cnt {
+        let ins = cfg.blocks[bi].insns[j].insn
+        let k: u64 = 0
+        while k < ins.nops.to_u64() {
+            match ins.ops[k] {
+                .Reg(r) => { if lysis.isa.x86.XReg.code(r) == reg { return true } }
+                .Mem(m) => {
+                    if m.has_base && lysis.isa.x86.XReg.code(m.base) == reg { return true }
+                    if m.has_index && lysis.isa.x86.XReg.code(m.index) == reg { return true }
+                }
+                _ => {}
+            }
+            k += 1
+        }
+        j += 1
+    }
+    false
+}
+
+priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> BaseFold {
+    let out = BaseFold { has_any: false, active: [false; 96], base_reg: [0; 96], ptr_reg: [64; 96], pivot: [0; 96], need_init: [false; 96], last_use: [0; 96] }
+    let bi: u64 = 0
+    while bi < cfg.nblocks {
+        let cnt = cfg.blocks[bi].count
+        let folded = false
+        if cnt >= 2 {
+            {
+                let b: u64 = 0
+                while b < 16 && !folded {
+                    if b != 4 {
+                        if true {
+
+                            let n: u64 = 0
+                            let mn: i64 = 0
+                            let j1: u64 = 0
+                            while j1 < cnt - 1 {
+                                let ins = cfg.blocks[bi].insns[j1].insn
+                                let dead = cfg.blocks[bi].insns[j1].removed || cfg.blocks[bi].insns[j1].hoisted
+                                let k1: u64 = 0
+                                while k1 < ins.nops.to_u64() && !dead {
+                                    match ins.ops[k1] {
+                                        .Mem(m) => {
+                                            if m.has_base && !m.has_index && !m.rip_rel && !m.vsib
+                                                && lysis.isa.x86.Segment.code(m.seg) == 0
+                                                && lysis.isa.x86.XReg.code(m.base) == b && m.disp < 0 {
+                                                if n == 0 || m.disp < mn { mn = m.disp }
+                                                n += 1
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                    k1 += 1
+                                }
+                                j1 += 1
+                            }
+                            if n >= 2 {
+                                let first_use: u64 = 1000000
+                                let last_use: u64 = 0
+                                let first_write: u64 = 1000000
+                                let jf: u64 = 0
+                                while jf < cnt - 1 {
+                                    let ins = cfg.blocks[bi].insns[jf].insn
+                                    let dead = cfg.blocks[bi].insns[jf].removed || cfg.blocks[bi].insns[jf].hoisted
+                                    if !dead && writes_gpr_reg(ins, b) && jf < first_write { first_write = jf }
+                                    let kf: u64 = 0
+                                    while kf < ins.nops.to_u64() && !dead {
+                                        match ins.ops[kf] {
+                                            .Mem(m) => {
+                                                if m.has_base && !m.has_index && !m.rip_rel && !m.vsib
+                                                    && lysis.isa.x86.Segment.code(m.seg) == 0
+                                                    && lysis.isa.x86.XReg.code(m.base) == b {
+                                                    if jf < first_use { first_use = jf }
+                                                    last_use = jf + 1
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        kf += 1
+                                    }
+                                    jf += 1
+                                }
+                                let all_ok = true
+                                let ju: u64 = 0
+                                while ju < last_use && all_ok {
+                                    let iu = cfg.blocks[bi].insns[ju]
+                                    if !iu.removed && !iu.hoisted && writes_gpr_reg(iu.insn, b) && !(iu.insn.op is .Mov) { all_ok = false }
+                                    ju += 1
+                                }
+                                let j2: u64 = 0
+                                while j2 < cnt - 1 && all_ok {
+                                    let ins = cfg.blocks[bi].insns[j2].insn
+                                    let dead = cfg.blocks[bi].insns[j2].removed || cfg.blocks[bi].insns[j2].hoisted
+                                    let k2: u64 = 0
+                                    while k2 < ins.nops.to_u64() && all_ok && !dead {
+                                        match ins.ops[k2] {
+                                            .Mem(m) => {
+                                                if m.has_base && !m.has_index && !m.rip_rel && !m.vsib
+                                                    && lysis.isa.x86.Segment.code(m.seg) == 0
+                                                    && lysis.isa.x86.XReg.code(m.base) == b {
+                                                    let nd: i64 = m.disp - mn
+                                                    if nd < 0 || nd > 16380 || (nd % 4) != 0 { all_ok = false }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        k2 += 1
+                                    }
+                                    j2 += 1
+                                }
+                                if all_ok {
+                                    let pr: u64 = 64
+                                    let c: u64 = 0
+                                    while c < 16 && pr == 64 {
+                                        if c != 4 && !block_reg_used(cfg, bi, c) { pr = c }
+                                        c += 1
+                                    }
+                                    if pr < 16 {
+                                        let j3: u64 = 0
+                                        while j3 < cnt - 1 {
+                                            let ins = cfg.blocks[bi].insns[j3].insn
+                                            let dead = cfg.blocks[bi].insns[j3].removed || cfg.blocks[bi].insns[j3].hoisted
+                                            let k3: u64 = 0
+                                            while k3 < ins.nops.to_u64() && !dead {
+                                                match ins.ops[k3] {
+                                                    .Mem(m) => {
+                                                        if m.has_base && !m.has_index && !m.rip_rel && !m.vsib
+                                                            && lysis.isa.x86.Segment.code(m.seg) == 0
+                                                            && lysis.isa.x86.XReg.code(m.base) == b {
+                                                            let .Some(preg) = lysis.isa.x86.XReg.from_code(pr) else { return out }
+                                                            let nm = lysis.isa.x86.MemOperand {
+                                                                base: preg,
+                                                                index: m.index,
+                                                                has_index: false,
+                                                                scale: 0,
+                                                                disp: m.disp - mn,
+                                                                seg: m.seg,
+                                                                size: m.size,
+                                                                rip_rel: m.rip_rel,
+                                                                vsib: m.vsib,
+                                                                vindex: m.vindex,
+                                                                vindex_ymm: m.vindex_ymm,
+                                                                has_base: true
+                                                            }
+                                                            cfg.blocks[bi].insns[j3].insn.ops[k3] = .Mem(nm)
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                                k3 += 1
+                                            }
+                                            j3 += 1
+                                        }
+                                        out.active[bi] = true
+                                        out.has_any = true
+                                        out.base_reg[bi] = b
+                                        out.ptr_reg[bi] = pr
+                                        out.pivot[bi] = mn
+                                        out.need_init[bi] = first_write > first_use
+                                        out.last_use[bi] = last_use
+                                        folded = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    b += 1
+                }
+            }
+        }
+        bi += 1
+    }
+    out
+}
+
 pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
@@ -2431,6 +2703,7 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
     let stats = lysis.opt.pass.run_all(mut cfg)
     let vhint = region_hint(cfg)
     let vfree_ok = (vhint & 255) != 64 && ((vhint >> 8) & 255) != 64
+    let bfold = base_fold_plan(mut cfg)
     let pfold = if vfree_ok { ptr_fold_plan(mut cfg) } else { PtrFold { active: 0, idx: 0, nb: 0, step: 0, base_reg: [0; 4], dmax: [0; 4], ptr_reg: [0; 4], last_ii: [0; 4] } }
     let pbody: u64 = 0
     let lp_at: [u64; 16] = [0; 16]
@@ -2459,6 +2732,9 @@ let cpool = build_pool(cfg, 6)
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
+    if bfold.has_any {
+        lysis.emit.arm64.str_x_pre(mut buf, rx(29), lysis.isa.arm64.sp(), -16)
+    }
     let cpi: u64 = 0
     while cpi < cpool.n {
         lysis.emit.arm64.mov_imm_x(mut buf, cp_reg(cpi), cpool.vals[cpi])
@@ -2518,6 +2794,12 @@ let cpool = build_pool(cfg, 6)
             }
             pbody = buf.len()
         }
+        if bfold.active[bi] {
+            lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
+            if bfold.need_init[bi] {
+                emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+            }
+        }
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
         let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt
@@ -2568,7 +2850,16 @@ let cpool = build_pool(cfg, 6)
                     ec_k2 = 0
                 }
                 ii += 1
+                if bfold.active[bi] && ii - 1 < bfold.last_use[bi] {
+                    let just = cfg.blocks[bi].insns[ii - 1].insn
+                    if writes_gpr_reg(just, bfold.base_reg[bi]) {
+                        emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+                    }
+                }
             }
+        }
+        if bfold.active[bi] {
+            lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29))
         }
         // Terminator: inspect the final decoded instruction.
         let term = last
@@ -2725,6 +3016,9 @@ let cpool = build_pool(cfg, 6)
     if cfg_has_vec(cfg) {
         let vm = cfg_v_write_mask(cfg)
         lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm & 0xFFFF_FFFF, vm >> 32)
+    }
+    if bfold.has_any {
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
     }
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
@@ -2987,6 +3281,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     }
     let stats = lysis.opt.pass.run_all(mut cfg)
     let vhint = region_hint(cfg)
+    let bfold = base_fold_plan(mut cfg)
     let self_calls: u64 = 0
     let self_ret: u64 = 0
     let any_call = false
@@ -3083,6 +3378,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         lysis.emit.arm64.vins_gen(mut buf, 64, 1, lysis.emit.arm64.vreg(31), x16)
         buf.set_pshuf_consts(true)
     }
+    if bfold.has_any {
+        lysis.emit.arm64.str_x_pre(mut buf, rx(29), lysis.isa.arm64.sp(), -16)
+    }
     let cpi: u64 = 0
     while cpi < cpool.n {
         lysis.emit.arm64.mov_imm_x(mut buf, cp_reg(cpi), cpool.vals[cpi])
@@ -3146,6 +3444,12 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let bi = ord[oi]
         let next_ord: u64 = if oi + 1 < on { ord[oi + 1] } else { 999 }
         boff[bi] = buf.len()
+        if bfold.active[bi] {
+            lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
+            if bfold.need_init[bi] {
+                emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+            }
+        }
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
         let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
@@ -3219,7 +3523,16 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                     }
                 }
                 ii += 1
+                if bfold.active[bi] && ii - 1 < bfold.last_use[bi] {
+                    let just = cfg.blocks[bi].insns[ii - 1].insn
+                    if writes_gpr_reg(just, bfold.base_reg[bi]) {
+                        emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+                    }
+                }
             }
+        }
+        if bfold.active[bi] {
+            lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29))
         }
         let term = last
         let handled = true
@@ -3472,6 +3785,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     }
     flush_const_lits(mut buf)
     let epi = buf.len()
+    if bfold.has_any {
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
+    }
     if pshuf_use {
         lysis.emit.arm64.ldp_q_post(mut buf, lysis.emit.arm64.vreg(30), lysis.emit.arm64.vreg(31), lysis.isa.arm64.sp(), 32)
     }

@@ -1215,6 +1215,270 @@ priv fn mark_zero_src(mut cfg: lysis.opt.ir.Cfg) -> u64 {
     n
 }
 
+pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    let live_out = compute_live_out(cfg)
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 1
+        while i < cnt {
+            let logic = cfg.blocks[b].insns[i]
+            if !logic.removed && !logic.hoisted && logic.sh_kind == 0
+                && (logic.insn.op is .Xor || logic.insn.op is .Or || logic.insn.op is .And)
+                && logic.insn.nops == 2
+                && (logic.insn.prefix.op_size == 4 || logic.insn.prefix.op_size == 8) {
+                let p = i
+                let found = false
+                while p > 0 && !found {
+                    p -= 1
+                    if !cfg.blocks[b].insns[p].removed && !cfg.blocks[b].insns[p].hoisted { found = true }
+                }
+                if found {
+                    let sh = cfg.blocks[b].insns[p].insn
+                    if sh.nops >= 2 && sh.nops <= 3 && sh.prefix.op_size == logic.insn.prefix.op_size
+                        && (sh.op is .Shl || sh.op is .Shr || sh.op is .Sar || sh.op is .Ror || sh.op is .Rol) {
+                        let kind: u64 = if sh.op is .Shl { 1 } else if sh.op is .Shr { 2 } else if sh.op is .Sar { 3 } else { 4 }
+                        let width: u64 = if sh.prefix.op_size == 8 { 64 } else { 32 }
+                        match sh.ops[1] {
+                            .Imm(v) => {
+                                let raw = v.to_u64() & (width - 1)
+                                let amt = if sh.op is .Rol { (width - raw) & (width - 1) } else { raw }
+                                if amt != 0 {
+                                    match sh.ops[0] {
+                                        .Reg(sdr) => {
+                                            let sdc = lysis.isa.x86.XReg.code(sdr)
+                                            match logic.insn.ops[0] {
+                                                .Reg(ldr) => {
+                                                    let ldc = lysis.isa.x86.XReg.code(ldr)
+                                                    match logic.insn.ops[1] {
+                                                        .Reg(lrr) => {
+                                                            let lrc = lysis.isa.x86.XReg.code(lrr)
+                                                            if sdc == ldc || sdc == lrc {
+                                                                let dead_ok = sdc == ldc || !live_after(cfg, live_out, b, i, sdc)
+                                                                if dead_ok {
+                                                                    let src_code = if sh.nops >= 3 {
+                                                                        match sh.ops[2] {
+                                                                            .Reg(sr) => lysis.isa.x86.XReg.code(sr)
+                                                                            _ => 255
+                                                                        }
+                                                                    } else { sdc }
+                                                                    if src_code < 16 {
+                                                                        if sdc == lrc {
+                                                                            cfg.blocks[b].insns[i].insn.ops[1] = .Reg(ldr)
+                                                                        }
+                                                                        cfg.blocks[b].insns[i].sh_kind = kind.to_u8()
+                                                                        cfg.blocks[b].insns[i].sh_amt = amt.to_u8()
+                                                                        cfg.blocks[b].insns[i].sh_src = src_code.to_u8()
+                                                                        cfg.blocks[b].insns[p].removed = true
+                                                                        stats.coalesced += 1
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+priv fn xmm_of(op: lysis.isa.x86.Operand) -> u64 {
+    match op {
+        .Xmm(r) => { let v: u64 = r; v },
+        _ => 64
+    }
+}
+
+priv fn xmm_pure_write(op: lysis.ir.OpKind) -> bool {
+    match op {
+        .Movaps | .Movups | .Movapd | .Movupd | .Movdqa | .Movdqu | .Lddqu | .Movd | .Movq
+        | .Pshufd | .Vmovaps | .Vmovups | .Vmovdqa | .Vmovdqu | .Vmovd | .Vmovq | .Vpshufd => true,
+        _ => false
+    }
+}
+
+priv fn xmm_uses(n: lysis.ir.Insn, r: u64) -> bool {
+    if n.nops < 1 { return false }
+    if !xmm_pure_write(n.op) && xmm_of(n.ops[0]) == r { return true }
+    let k: u64 = 1
+    while k < n.nops.to_u64() {
+        if xmm_of(n.ops[k]) == r { return true }
+        k += 1
+    }
+    false
+}
+
+priv fn xmm_defs(n: lysis.ir.Insn, r: u64) -> bool {
+    n.nops >= 1 && xmm_of(n.ops[0]) == r
+}
+
+priv fn compute_xmm_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
+    let live_in: [u64; 96] = [0; 96]
+    let live_out: [u64; 96] = [0; 96]
+    let use: [u64; 96] = [0; 96]
+    let defn: [u64; 96] = [0; 96]
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i].hoisted {
+                let n = cfg.blocks[b].insns[i].insn
+                let r: u64 = 0
+                while r < 16 {
+                    if xmm_uses(n, r) && ((defn[b] >> r) & 1) == 0 { use[b] |= 1u64 << r }
+                    if xmm_defs(n, r) { defn[b] |= 1u64 << r }
+                    r += 1
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    let changed = true
+    while changed {
+        changed = false
+        b = cfg.nblocks
+        while b > 0 {
+            b -= 1
+            let outv: u64 = 0
+            let si: u64 = 0
+            while si < cfg.blocks[b].nsucc.to_u64() {
+                let k = cfg.blocks[b].succ[si]
+                if k < cfg.nblocks { outv |= live_in[k] }
+                si += 1
+            }
+            let inv = use[b] | (outv & ~defn[b])
+            if inv != live_in[b] || outv != live_out[b] {
+                live_in[b] = inv
+                live_out[b] = outv
+                changed = true
+            }
+        }
+    }
+    live_out
+}
+
+priv fn xmm_live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 96], b: u64, idx: u64, r: u64) -> bool {
+    let live = ((live_out[b] >> r) & 1) != 0
+    let cnt = cfg.blocks[b].count
+    let k = cnt
+    while k > idx + 1 {
+        k -= 1
+        if !cfg.blocks[b].insns[k].removed && !cfg.blocks[b].insns[k].hoisted {
+            let n = cfg.blocks[b].insns[k].insn
+            if xmm_defs(n, r) && !xmm_uses(n, r) { live = false }
+            if xmm_uses(n, r) { live = true }
+        }
+    }
+    live
+}
+
+priv fn fuse_mulld(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    let live_out = compute_xmm_live_out(cfg)
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i + 7 < cnt {
+            let i0 = cfg.blocks[b].insns[i]
+            let i1 = cfg.blocks[b].insns[i + 1]
+            let i2 = cfg.blocks[b].insns[i + 2]
+            let i3 = cfg.blocks[b].insns[i + 3]
+            let i4 = cfg.blocks[b].insns[i + 4]
+            let i5 = cfg.blocks[b].insns[i + 5]
+            let i6 = cfg.blocks[b].insns[i + 6]
+            let i7 = cfg.blocks[b].insns[i + 7]
+            let ok = !i0.removed && !i0.hoisted && !i1.removed && !i1.hoisted
+                && !i2.removed && !i2.hoisted && !i3.removed && !i3.hoisted
+                && !i4.removed && !i4.hoisted && !i5.removed && !i5.hoisted
+                && !i6.removed && !i6.hoisted && !i7.removed && !i7.hoisted
+                && i0.insn.op is .Pshufd && i1.insn.op is .Pmuludq
+                && i2.insn.op is .Pshufd && i3.insn.op is .Pshufd
+                && i4.insn.op is .Pmuludq && i5.insn.op is .Pshufd
+                && i6.insn.op is .Punpckldq && i7.insn.op is .Paddd
+                && i0.insn.nops >= 3 && i1.insn.nops >= 2 && i2.insn.nops >= 3
+                && i3.insn.nops >= 3 && i4.insn.nops >= 2 && i5.insn.nops >= 3
+                && i6.insn.nops >= 2 && i7.insn.nops >= 2
+                && i0.insn.prefix.vex == 0 && i1.insn.prefix.vex == 0
+                && i2.insn.prefix.vex == 0 && i3.insn.prefix.vex == 0
+                && i4.insn.prefix.vex == 0 && i5.insn.prefix.vex == 0
+                && i6.insn.prefix.vex == 0 && i7.insn.prefix.vex == 0
+            if ok {
+                let d1 = xmm_of(i0.insn.ops[0])
+                let b_r = xmm_of(i0.insn.ops[1])
+                let imm1 = match i0.insn.ops[2] { .Imm(v) => v.to_u64() & 0xFF, _ => 0 }
+                let db = xmm_of(i1.insn.ops[0])
+                let a = xmm_of(i1.insn.ops[1])
+                let d2 = xmm_of(i2.insn.ops[0])
+                let b2 = xmm_of(i2.insn.ops[1])
+                let imm2 = match i2.insn.ops[2] { .Imm(v) => v.to_u64() & 0xFF, _ => 0 }
+                let da = xmm_of(i3.insn.ops[0])
+                let a3 = xmm_of(i3.insn.ops[1])
+                let imm3 = match i3.insn.ops[2] { .Imm(v) => v.to_u64() & 0xFF, _ => 0 }
+                let d4 = xmm_of(i4.insn.ops[0])
+                let s4 = xmm_of(i4.insn.ops[1])
+                let d5 = xmm_of(i5.insn.ops[0])
+                let s5 = xmm_of(i5.insn.ops[1])
+                let imm5 = match i5.insn.ops[2] { .Imm(v) => v.to_u64() & 0xFF, _ => 0 }
+                let d6 = xmm_of(i6.insn.ops[0])
+                let s6 = xmm_of(i6.insn.ops[1])
+                let d7 = xmm_of(i7.insn.ops[0])
+                let s7 = xmm_of(i7.insn.ops[1])
+                let shape = imm1 == 0xF5 && imm2 == 0xE8 && imm3 == 0xF5 && imm5 == 0xE8
+                    && db == b_r && b2 == b_r && da == a && a3 == a && d4 == a && s4 == d1
+                    && d5 == a && s5 == a && d6 == d2 && s6 == a && s7 == d2
+                    && d1 < 16 && b_r < 16 && d2 < 16 && a < 16 && d7 < 16
+                    && d1 != a && d1 != b_r && d2 != a && d2 != b_r && d2 != d1
+                    && d7 != d1 && d7 != d2 && d7 != a && d7 != b_r
+                if shape {
+                    let dead = !xmm_live_after(cfg, live_out, b, i + 7, d1)
+                        && !xmm_live_after(cfg, live_out, b, i + 7, d2)
+                        && !xmm_live_after(cfg, live_out, b, i + 7, a)
+                        && !xmm_live_after(cfg, live_out, b, i + 7, b_r)
+                    if dead {
+                        let nn = i1.insn
+                        nn.op = .Pmulld
+                        cfg.blocks[b].insns[i].insn = nn
+                        cfg.blocks[b].insns[i + 1].removed = true
+                        cfg.blocks[b].insns[i + 2].removed = true
+                        cfg.blocks[b].insns[i + 3].removed = true
+                        cfg.blocks[b].insns[i + 4].removed = true
+                        cfg.blocks[b].insns[i + 5].removed = true
+                        cfg.blocks[b].insns[i + 6].removed = true
+                        if b_r <= 15 {
+                            cfg.blocks[b].insns[i + 7].insn.ops[1] = .Xmm(lysis.isa.x86.Xmm(b_r))
+                        }
+                        stats.fused += 1
+                        i += 8
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
 pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
     stats = dead_flags(mut cfg, mut stats)
@@ -1227,6 +1491,8 @@ pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let extra = small_simple(mut cfg)
     let extra2 = fuse_mov_shift(mut cfg)
     let extra3 = fuse_mov_alu(mut cfg)
+    let _shf = fuse_shift_logic(mut cfg)
+    let _mul = fuse_mulld(mut cfg)
     let extra4 = pair_stack(mut cfg)
     let _zs = mark_zero_src(mut cfg)
     stats

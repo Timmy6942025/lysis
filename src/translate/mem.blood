@@ -304,6 +304,46 @@ pub fn emit_ea_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u
     emit_ea_full(mut b, m, rip, len, out, addr32, true)
 }
 
+priv fn emit_addr_disp(mut b: lysis.emit.CodeBuf, out: lysis.isa.arm64.ArmReg, base: lysis.isa.arm64.ArmReg, disp: i64, scr: lysis.isa.arm64.ArmReg) {
+    if disp == 0 {
+        if rb(out) != rb(base) { lysis.emit.arm64.mov_reg_x(mut b, out, base) }
+        return
+    }
+    if disp > 0 {
+        let d = disp.to_u64()
+        if d <= 4095 {
+            lysis.emit.arm64.add_imm_x(mut b, out, base, d)
+            return
+        }
+        let hi = d >> 12
+        let lo = d & 0xFFF
+        if hi <= 4095 {
+            lysis.emit.arm64.add_imm_x_l12(mut b, out, base, hi)
+            if lo != 0 { lysis.emit.arm64.add_imm_x(mut b, out, out, lo) }
+            return
+        }
+        lysis.emit.arm64.mov_reg_x(mut b, out, base)
+        lysis.emit.arm64.mov_imm_x(mut b, scr, d)
+        lysis.emit.arm64.add_reg_x(mut b, out, out, scr)
+        return
+    }
+    let d = (- disp).to_u64()
+    if d <= 4095 {
+        lysis.emit.arm64.sub_imm_x(mut b, out, base, d)
+        return
+    }
+    let hi = d >> 12
+    let lo = d & 0xFFF
+    if hi <= 4095 {
+        lysis.emit.arm64.sub_imm_x_l12(mut b, out, base, hi)
+        if lo != 0 { lysis.emit.arm64.sub_imm_x(mut b, out, out, lo) }
+        return
+    }
+    lysis.emit.arm64.mov_reg_x(mut b, out, base)
+    lysis.emit.arm64.mov_imm_x(mut b, scr, d)
+    lysis.emit.arm64.sub_reg_x(mut b, out, out, scr)
+}
+
 priv fn emit_ea_full(
     mut b: lysis.emit.CodeBuf,
     m: lysis.isa.x86.MemOperand,
@@ -339,14 +379,9 @@ priv fn emit_ea_full(
             if m.has_base && m.has_index {
                 let idx = r(lysis.isa.x86.XReg.code(m.index))
                 lysis.emit.arm64.add_reg_lsl_x(mut b, out, base, idx, m.scale.to_u64())
+                if m.disp != 0 { emit_addr_disp(mut b, out, out, m.disp, scr) }
             } else if m.has_base {
-                if m.disp > 0 && m.disp <= 4095 {
-                    lysis.emit.arm64.add_imm_x(mut b, out, base, m.disp.to_u64())
-                } else if m.disp < 0 && - m.disp <= 4095 {
-                    lysis.emit.arm64.sub_imm_x(mut b, out, base, (- m.disp).to_u64())
-                } else {
-                    lysis.emit.arm64.mov_reg_x(mut b, out, base)
-                }
+                emit_addr_disp(mut b, out, base, m.disp, scr)
             } else if m.has_index {
                 let idx = r(lysis.isa.x86.XReg.code(m.index))
                 if m.scale == 0 {
@@ -354,28 +389,9 @@ priv fn emit_ea_full(
                 } else {
                     lysis.emit.arm64.lsl_imm_x(mut b, out, idx, m.scale.to_u64())
                 }
+                if m.disp != 0 { emit_addr_disp(mut b, out, out, m.disp, scr) }
             } else {
-                lysis.emit.arm64.mov_imm_x(mut b, out, 0)
-            }
-            let small_disp = m.disp == 0 || (m.disp > 0 && m.disp <= 4095) || (m.disp < 0 && - m.disp <= 4095)
-            let folded = m.has_base && !m.has_index && small_disp
-            if !folded {
-                if m.disp > 0 {
-                    if m.disp <= 4095 {
-                        lysis.emit.arm64.add_imm_x(mut b, out, out, m.disp.to_u64())
-                    } else {
-                        lysis.emit.arm64.mov_imm_x(mut b, scr, m.disp.to_u64())
-                        lysis.emit.arm64.add_reg_x(mut b, out, out, scr)
-                    }
-                } else if m.disp < 0 {
-                    let d = - m.disp
-                    if d <= 4095 {
-                        lysis.emit.arm64.sub_imm_x(mut b, out, out, d.to_u64())
-                    } else {
-                        lysis.emit.arm64.mov_imm_x(mut b, scr, d.to_u64())
-                        lysis.emit.arm64.sub_reg_x(mut b, out, out, scr)
-                    }
-                }
+                lysis.emit.arm64.mov_imm_x(mut b, out, m.disp.to_u64())
             }
         }
     }

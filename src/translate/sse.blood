@@ -544,7 +544,8 @@ priv fn simple_ea_impl(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, r
     if seg != 0 { return none }
     let d: i64 = m.disp
     if d < -4095 || d > max_off.to_i64() { return none }
-    let aligned = d >= 0 && (d.to_u64() % step) == 0
+    let aligned = (d >= 0 && (d.to_u64() % step) == 0)
+        || (step == 16 && d < 0 && d >= -256 && ((- d).to_u64() % 16) == 0)
     if m.has_base && m.has_index {
         if ready == 1 {
             if aligned {
