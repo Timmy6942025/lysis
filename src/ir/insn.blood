@@ -425,6 +425,13 @@ pub enum OpKind {
     Fcomip
     Fucomi
     Fucomip
+    // W1-1 additions
+    Movbe
+    Crc32
+    Clflush
+    Prefetch
+    Endbr32
+    Xlat
 }
 
 /// Decoded instruction. `ops[0..nops]` are filled in; the rest are `.None`.

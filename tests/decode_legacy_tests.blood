@@ -1,0 +1,2191 @@
+/// Generated from handoffs/isa/docs/test-vectors.json (legacy integer/control/string/system/prefix
+/// vectors) plus hand-written edge cases. Checks instruction length, OpKind, and key fields.
+namespace lysis.tests
+
+test "vec int.add.r8" {
+    let code: [u8] = [0x00, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.add.r32" {
+    let code: [u8] = [0x01, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.add.r64" {
+    let code: [u8] = [0x48, 0x01, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.add.mem.r32" {
+    let code: [u8] = [0x01, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.add.imm8.r64" {
+    let code: [u8] = [0x48, 0x83, 0xc0, 0x7f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.add.imm32.r32" {
+    let code: [u8] = [0x05, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.add.acc.al" {
+    let code: [u8] = [0x04, 0x12]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.adc.r32" {
+    let code: [u8] = [0x11, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Adc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.adc.imm8.r64" {
+    let code: [u8] = [0x48, 0x83, 0xd0, 0x01]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Adc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.sub.r32" {
+    let code: [u8] = [0x29, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Sub
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.sbb.r64" {
+    let code: [u8] = [0x48, 0x19, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Sbb
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.cmp.r32" {
+    let code: [u8] = [0x39, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Cmp
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.cmp.mem.imm" {
+    let code: [u8] = [0x83, 0x3f, 0x05]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Cmp
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.and.r32" {
+    let code: [u8] = [0x21, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .And
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.or.r8" {
+    let code: [u8] = [0x08, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Or
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.xor.r64" {
+    let code: [u8] = [0x48, 0x31, 0xc0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Xor
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.test.r32" {
+    let code: [u8] = [0x85, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Test
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.test.acc" {
+    let code: [u8] = [0xa9, 0x01, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Test
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.test.imm8.mem" {
+    let code: [u8] = [0xf6, 0x07, 0x01]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Test
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.inc.r32" {
+    let code: [u8] = [0xff, 0xc0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Inc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.inc.mem.lock" {
+    let code: [u8] = [0xf0, 0xff, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Inc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.dec.r32" {
+    let code: [u8] = [0xff, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Dec
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.neg.r32" {
+    let code: [u8] = [0xf7, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Neg
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.not.r64" {
+    let code: [u8] = [0x48, 0xf7, 0xd0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Not
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.mul.r64" {
+    let code: [u8] = [0x48, 0xf7, 0xe3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mul
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.imul.r32" {
+    let code: [u8] = [0xf7, 0xeb]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Imul
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.imul.2op" {
+    let code: [u8] = [0x0f, 0xaf, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Imul
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.imul.3op.imm8" {
+    let code: [u8] = [0x48, 0x6b, 0xc3, 0x05]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Imul
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.imul.3op.imm32" {
+    let code: [u8] = [0x69, 0xc3, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 6
+            assert i.op is .Imul
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.div.r32" {
+    let code: [u8] = [0xf7, 0xf1]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Div
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.idiv.r8" {
+    let code: [u8] = [0xf6, 0xfb]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Idiv
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.cdq" {
+    let code: [u8] = [0x99]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Cdq
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.cqo" {
+    let code: [u8] = [0x48, 0x99]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Cqo
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.cwde" {
+    let code: [u8] = [0x98]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Cwde
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.movsx.byte" {
+    let code: [u8] = [0x0f, 0xbe, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Movsx
+            assert i.src_size == 1
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.movzx.byte" {
+    let code: [u8] = [0x0f, 0xb6, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Movzx
+            assert i.src_size == 1
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.movsxd" {
+    let code: [u8] = [0x48, 0x63, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Movsxd
+            assert i.src_size == 4
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.lea.sib" {
+    let code: [u8] = [0x8d, 0x44, 0xb7, 0x08]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Lea
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec int.lea.rip" {
+    let code: [u8] = [0x48, 0x8d, 0x05, 0x34, 0x12, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 7
+            assert i.op is .Lea
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.r32" {
+    let code: [u8] = [0x89, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.r64" {
+    let code: [u8] = [0x48, 0x89, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.r8" {
+    let code: [u8] = [0x88, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.mem.imm32" {
+    let code: [u8] = [0xc7, 0x07, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 6
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.mem.imm8" {
+    let code: [u8] = [0xc6, 0x07, 0x7f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.r8.hi" {
+    let code: [u8] = [0x88, 0xfc]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.r8.spl" {
+    let code: [u8] = [0x40, 0x88, 0xfc]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.r8.rex" {
+    let code: [u8] = [0x45, 0x88, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.ext.reg" {
+    let code: [u8] = [0x4d, 0x89, 0xda]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.moffs64" {
+    let code: [u8] = [0x48, 0x8b, 0x04, 0x25, 0x88, 0x77, 0x66, 0x55]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 8
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.rip.rel" {
+    let code: [u8] = [0x48, 0x8b, 0x05, 0x10, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 7
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.abs.sib" {
+    let code: [u8] = [0x8b, 0x04, 0x25, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 7
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.sib.nobase" {
+    let code: [u8] = [0x8b, 0x04, 0x8d, 0x10, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 7
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.sib.r12" {
+    let code: [u8] = [0x41, 0x8b, 0x04, 0x24]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.disp8.rbp" {
+    let code: [u8] = [0x8b, 0x45, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.disp8.r13" {
+    let code: [u8] = [0x41, 0x8b, 0x45, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.sib.rsp" {
+    let code: [u8] = [0x8b, 0x04, 0x24]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.fs" {
+    let code: [u8] = [0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 9
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.gs" {
+    let code: [u8] = [0x65, 0x8b, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 8
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.addrsize32" {
+    let code: [u8] = [0x67, 0x48, 0x8b, 0x04, 0x4b]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec mov.opsize16" {
+    let code: [u8] = [0x66, 0x8b, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec xchg.reg.rax" {
+    let code: [u8] = [0x48, 0x91]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Xchg
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec xchg.mem" {
+    let code: [u8] = [0x87, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Xchg
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec push.r64" {
+    let code: [u8] = [0x50]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Push
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec push.r8" {
+    let code: [u8] = [0x41, 0x50]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Push
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec push.imm8" {
+    let code: [u8] = [0x6a, 0x7f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Push
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec push.imm32" {
+    let code: [u8] = [0x68, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Push
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pop.r64" {
+    let code: [u8] = [0x5f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Pop
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec push.rbp" {
+    let code: [u8] = [0x55]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Push
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pushfq" {
+    let code: [u8] = [0x9c]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Pushf
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec popfq" {
+    let code: [u8] = [0x9d]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Popf
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec push.fs" {
+    let code: [u8] = [0x66, 0x0f, 0xa0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Push
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pop.gs" {
+    let code: [u8] = [0x66, 0x0f, 0xa9]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Pop
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec leave" {
+    let code: [u8] = [0xc9]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Leave
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec enter" {
+    let code: [u8] = [0xc8, 0x10, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Enter
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jmp.rel8" {
+    let code: [u8] = [0xeb, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jmp
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jz.rel8" {
+    let code: [u8] = [0x74, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .E
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jnz.rel32" {
+    let code: [u8] = [0x75, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Ne
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.call.rel32" {
+    let code: [u8] = [0xe8, 0x00, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Call
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jmp.rax" {
+    let code: [u8] = [0xff, 0xe0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jmp
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jmp.mem" {
+    let code: [u8] = [0xff, 0x60, 0x08]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Jmp
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.call.rax" {
+    let code: [u8] = [0xff, 0xd0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Call
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.ret" {
+    let code: [u8] = [0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Ret
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.ret.imm16" {
+    let code: [u8] = [0xc2, 0x08, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Ret
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jrcxz" {
+    let code: [u8] = [0xe3, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jrcxz
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.loop" {
+    let code: [u8] = [0xe2, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Loop
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.loope" {
+    let code: [u8] = [0xe1, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Loope
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.loopne" {
+    let code: [u8] = [0xe0, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Loopne
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jo.rel32" {
+    let code: [u8] = [0x70, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .O
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jno.rel32" {
+    let code: [u8] = [0x71, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .No
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jb.rel32" {
+    let code: [u8] = [0x72, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .B
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jae.rel32" {
+    let code: [u8] = [0x73, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Ae
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.je.rel32" {
+    let code: [u8] = [0x74, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .E
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jbe.rel32" {
+    let code: [u8] = [0x76, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Be
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.ja.rel32" {
+    let code: [u8] = [0x77, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .A
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.js.rel32" {
+    let code: [u8] = [0x78, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .S
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jns.rel32" {
+    let code: [u8] = [0x79, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Ns
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jp.rel32" {
+    let code: [u8] = [0x7a, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .P
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jnp.rel32" {
+    let code: [u8] = [0x7b, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Np
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jl.rel32" {
+    let code: [u8] = [0x7c, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .L
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jge.rel32" {
+    let code: [u8] = [0x7d, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Ge
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jle.rel32" {
+    let code: [u8] = [0x7e, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .Le
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.jg.rel32" {
+    let code: [u8] = [0x7f, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Jcc
+            assert i.cc is .G
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.cmovz" {
+    let code: [u8] = [0x0f, 0x44, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Cmov
+            assert i.cc is .E
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.cmovge.r64" {
+    let code: [u8] = [0x48, 0x0f, 0x4d, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Cmov
+            assert i.cc is .Ge
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.setz" {
+    let code: [u8] = [0x0f, 0x94, 0xc0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Setcc
+            assert i.cc is .E
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec ctl.setb.mem" {
+    let code: [u8] = [0x0f, 0x92, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Setcc
+            assert i.cc is .B
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.stc" {
+    let code: [u8] = [0xf9]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Stc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.clc" {
+    let code: [u8] = [0xf8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Clc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.cmc" {
+    let code: [u8] = [0xf5]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Cmc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.cld" {
+    let code: [u8] = [0xfc]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Cld
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.std" {
+    let code: [u8] = [0xfd]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Std
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.cli" {
+    let code: [u8] = [0xfa]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Cli
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.sti" {
+    let code: [u8] = [0xfb]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Sti
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.sahf" {
+    let code: [u8] = [0x9e]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Sahf
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec flag.lahf" {
+    let code: [u8] = [0x9f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Lahf
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bt.reg" {
+    let code: [u8] = [0x0f, 0xa3, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Bt
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bt.imm" {
+    let code: [u8] = [0x0f, 0xba, 0xe0, 0x01]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Bt
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bts.mem" {
+    let code: [u8] = [0x0f, 0xba, 0x2f, 0x05]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Bts
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.btr" {
+    let code: [u8] = [0x48, 0x0f, 0xb3, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Btr
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.btc.mem" {
+    let code: [u8] = [0x48, 0x0f, 0xba, 0x3f, 0x03]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Btc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bsf" {
+    let code: [u8] = [0x0f, 0xbc, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Bsf
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bsr.r64" {
+    let code: [u8] = [0x48, 0x0f, 0xbd, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Bsr
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.tzcnt" {
+    let code: [u8] = [0xf3, 0x0f, 0xbc, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Tzcnt
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.lzcnt" {
+    let code: [u8] = [0xf3, 0x0f, 0xbd, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Lzcnt
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.popcnt" {
+    let code: [u8] = [0xf3, 0x0f, 0xb8, 0xc3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Popcnt
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bswap32" {
+    let code: [u8] = [0x0f, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Bswap
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.bswap64" {
+    let code: [u8] = [0x48, 0x0f, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Bswap
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.cmpxchg" {
+    let code: [u8] = [0x0f, 0xb1, 0x0f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Cmpxchg
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.cmpxchg16b" {
+    let code: [u8] = [0x48, 0x0f, 0xc7, 0x0f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Cmpxchg16b
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.xadd" {
+    let code: [u8] = [0x0f, 0xc1, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Xadd
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec bit.lockadd" {
+    let code: [u8] = [0xf0, 0x48, 0x01, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.shl.imm" {
+    let code: [u8] = [0xc1, 0xe0, 0x04]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Shl
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.shl.cl.r64" {
+    let code: [u8] = [0x48, 0xd3, 0xe0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Shl
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.shr.1" {
+    let code: [u8] = [0xd1, 0xe8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Shr
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.sar.imm" {
+    let code: [u8] = [0xc1, 0xf8, 0x1f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Sar
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.rol.imm" {
+    let code: [u8] = [0xc1, 0xc0, 0x08]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Rol
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.ror.cl.r64" {
+    let code: [u8] = [0x48, 0xd3, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Ror
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.rcl.1" {
+    let code: [u8] = [0xd1, 0xd0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Rcl
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.rcr.imm" {
+    let code: [u8] = [0xc1, 0xd8, 0x04]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Rcr
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.shld.imm" {
+    let code: [u8] = [0x0f, 0xa4, 0xc8, 0x04]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Shld
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec shift.shrd.cl" {
+    let code: [u8] = [0x48, 0x0f, 0xad, 0xc8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Shrd
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.movsb" {
+    let code: [u8] = [0xa4]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Movs
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.rep.movsb" {
+    let code: [u8] = [0xf3, 0xa4]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Movs
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.rep.movsq" {
+    let code: [u8] = [0xf3, 0x48, 0xa5]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Movs
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.stosb" {
+    let code: [u8] = [0xaa]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Stos
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.rep.stosq" {
+    let code: [u8] = [0xf3, 0x48, 0xab]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Stos
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.lodsb" {
+    let code: [u8] = [0xac]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Lods
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.scasb" {
+    let code: [u8] = [0xae]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Scas
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.repe.scasb" {
+    let code: [u8] = [0xf3, 0xae]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Scas
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.cmpsb" {
+    let code: [u8] = [0xa6]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Cmps
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.repne.cmpsb" {
+    let code: [u8] = [0xf2, 0xa6]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Cmps
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec str.movs.seg.fs" {
+    let code: [u8] = [0x64, 0xa4]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Movs
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.syscall" {
+    let code: [u8] = [0x0f, 0x05]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Syscall
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.cpuid" {
+    let code: [u8] = [0x0f, 0xa2]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Cpuid
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.rdtsc" {
+    let code: [u8] = [0x0f, 0x31]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Rdtsc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.rdtscp" {
+    let code: [u8] = [0x0f, 0x01, 0xf9]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Rdtscp
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.lfence" {
+    let code: [u8] = [0x0f, 0xae, 0xe8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Lfence
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.mfence" {
+    let code: [u8] = [0x0f, 0xae, 0xf0]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mfence
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.sfence" {
+    let code: [u8] = [0x0f, 0xae, 0xf8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Sfence
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.clflush" {
+    let code: [u8] = [0x0f, 0xae, 0x3f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Clflush
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.prefetch" {
+    let code: [u8] = [0x0f, 0x18, 0x0f]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Prefetch
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.nop" {
+    let code: [u8] = [0x90]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Nop
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.pause" {
+    let code: [u8] = [0xf3, 0x90]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Pause
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.endbr64" {
+    let code: [u8] = [0xf3, 0x0f, 0x1e, 0xfa]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Endbr64
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.endbr32" {
+    let code: [u8] = [0xf3, 0x0f, 0x1e, 0xfb]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Endbr32
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.ud2" {
+    let code: [u8] = [0x0f, 0x0b]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Ud2
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec sys.hlt" {
+    let code: [u8] = [0xf4]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 1
+            assert i.op is .Hlt
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.rex.nop" {
+    let code: [u8] = [0x40, 0x90]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 2
+            assert i.op is .Nop
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.66.add16" {
+    let code: [u8] = [0x66, 0x01, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.66.rexw.add16" {
+    let code: [u8] = [0x66, 0x48, 0x01, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.rex.order" {
+    let code: [u8] = [0x48, 0x66, 0x01, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.lock.bad.reg" {
+    let code: [u8] = [0xf0, 0x01, 0xd8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Add
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.lock.xadd" {
+    let code: [u8] = [0xf0, 0x0f, 0xc1, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 4
+            assert i.op is .Xadd
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.lock.btr.mem" {
+    let code: [u8] = [0xf0, 0x0f, 0xba, 0x37, 0x03]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 5
+            assert i.op is .Btr
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.seg.ds" {
+    let code: [u8] = [0x3e, 0x8b, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.seg.cs.jz" {
+    let code: [u8] = [0x2e, 0x74, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Jcc
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.addrsize32" {
+    let code: [u8] = [0x67, 0x8b, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 3
+            assert i.op is .Mov
+            
+        }
+        .Err(e) => assert false
+    }
+}
+test "vec pf.opsize32.insn-trunc" {
+    let code: [u8] = [0x0f, 0x58]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert true
+    }
+}
+test "vec pf.truncated.0f38" {
+    let code: [u8] = [0x66, 0x0f, 0x38]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert true
+    }
+}
+test "vec pf.invalid.push.es" {
+    let code: [u8] = [0x06]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert true
+    }
+}
+test "vec pf.invalid.string" {
+    let code: [u8] = [0xd6]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert true
+    }
+}
+test "vec pf.invalid.aam" {
+    let code: [u8] = [0xd4, 0x0a]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert true
+    }
+}
+
+test "extra movbe r32" {
+    let code: [u8] = [0x0F, 0x38, 0xF0, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => { assert i.op is .Movbe; assert i.len == 4; assert i.prefix.op_size == 4 }
+        .Err(e) => assert false
+    }
+}
+test "extra movbe store" {
+    let code: [u8] = [0x48, 0x0F, 0x38, 0xF1, 0x07]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => { assert i.op is .Movbe; assert i.len == 5; assert i.prefix.op_size == 8 }
+        .Err(e) => assert false
+    }
+}
+test "extra crc32" {
+    let code: [u8] = [0xF2, 0x48, 0x0F, 0x38, 0xF1, 0xC3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => { assert i.op is .Crc32; assert i.len == 6; assert i.src_size == 8 }
+        .Err(e) => assert false
+    }
+}
+test "extra xlat and 16-bit add" {
+    let code: [u8] = [0xD7]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => { assert i.op is .Xlat; assert i.len == 1 }
+        .Err(e) => assert false
+    }
+    let c2: [u8] = [0x66, 0x01, 0xD8]
+    match lysis.decode.decode_one(c2, 0x1000) {
+        .Ok(i) => { assert i.op is .Add; assert i.len == 3; assert i.prefix.op_size == 2 }
+        .Err(e) => assert false
+    }
+}
+test "extra rex ordering and op width" {
+    let code: [u8] = [0x48, 0x66, 0x01, 0xD8]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => { assert i.op is .Add; assert i.len == 4; assert i.prefix.op_size == 2 }
+        .Err(e) => assert false
+    }
+    let c2: [u8] = [0x66, 0x48, 0x01, 0xD8]
+    match lysis.decode.decode_one(c2, 0x1000) {
+        .Ok(i) => { assert i.op is .Add; assert i.len == 4; assert i.prefix.op_size == 8 }
+        .Err(e) => assert false
+    }
+}
+test "extra sib no-base absolute and rip-rel" {
+    let abs: [u8] = [0x8B, 0x04, 0x25, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(abs, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 7
+            match i.ops[1] {
+                .Mem(m) => { assert !m.rip_rel; assert m.disp == 0x12345678; assert !m.has_index }
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+    let rip: [u8] = [0x48, 0x8B, 0x05, 0x10, 0x00, 0x00, 0x00]
+    match lysis.decode.decode_one(rip, 0x1000) {
+        .Ok(i) => {
+            assert i.len == 7
+            match i.ops[1] {
+                .Mem(m) => { assert m.rip_rel; assert m.disp == 16 }
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+}
+test "extra too long" {
+    let code: [u8] = [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x90]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert e.kind is .TooLong
+    }
+}
+test "extra invalid in 64-bit" {
+    let code: [u8] = [0x06]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert e.kind is .InvalidOpcode
+    }
+}
+test "vec mov.imm64" {
+    let code: [u8] = [0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Mov
+            assert i.len == 10
+            assert i.prefix.op_size == 8
+            match i.ops[1] {
+                .Imm(v) => assert v == 0x1122334455667788
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+}
+test "extra lea sib operand fields" {
+    let code: [u8] = [0x8D, 0x44, 0xB7, 0x08]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Lea
+            assert i.len == 4
+            match i.ops[1] {
+                .Mem(m) => {
+                    assert lysis.isa.x86.XReg.code(m.base) == 7
+                    assert lysis.isa.x86.XReg.code(m.index) == 6
+                    assert m.has_index
+                    assert m.scale == 2
+                    assert m.disp == 8
+                }
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+}
+test "extra push r8 and xchg 64" {
+    let code: [u8] = [0x41, 0x50]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Push
+            assert i.len == 2
+            match i.ops[0] {
+                .Reg(r) => assert lysis.isa.x86.XReg.code(r) == 8
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+    let c2: [u8] = [0x48, 0x91]
+    match lysis.decode.decode_one(c2, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Xchg
+            assert i.prefix.op_size == 8
+            match i.ops[1] {
+                .Reg(r) => assert lysis.isa.x86.XReg.code(r) == 1
+                _ => assert false
+            }
+        }
+        .Err(e) => assert false
+    }
+}
+test "extra ret imm and imul imm" {
+    let code: [u8] = [0xC2, 0x08, 0x00]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Ret
+            assert i.len == 3
+            match i.ops[0] { .Imm(v) => assert v == 8, _ => assert false }
+        }
+        .Err(e) => assert false
+    }
+    let c2: [u8] = [0x69, 0xC3, 0x78, 0x56, 0x34, 0x12]
+    match lysis.decode.decode_one(c2, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Imul
+            assert i.len == 6
+            assert i.imm == 0x12345678
+            assert i.nops == 3
+        }
+        .Err(e) => assert false
+    }
+}
+test "extra jcc rel32 fields and prefixes" {
+    let code: [u8] = [0x0F, 0x85, 0xFC, 0xFF, 0xFF, 0xFF]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Jcc
+            assert i.len == 6
+            assert i.cc is .Ne
+            assert i.imm == -4
+            match i.ops[0] { .Rel(r) => assert r == -4, _ => assert false }
+        }
+        .Err(e) => assert false
+    }
+    let c2: [u8] = [0xF3, 0x90]
+    match lysis.decode.decode_one(c2, 0x1000) {
+        .Ok(i) => { assert i.op is .Pause; assert i.len == 2; assert i.prefix.rep == 0xF3 }
+        .Err(e) => assert false
+    }
+}
+test "extra string reps and segment" {
+    let a: [u8] = [0xF3, 0x48, 0xA5]
+    match lysis.decode.decode_one(a, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Movs
+            assert i.len == 3
+            assert i.prefix.rep == 0xF3
+            assert i.prefix.op_size == 8
+        }
+        .Err(e) => assert false
+    }
+    let b: [u8] = [0x64, 0xA4]
+    match lysis.decode.decode_one(b, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Movs
+            assert i.len == 2
+            assert i.prefix.seg is .Fs
+        }
+        .Err(e) => assert false
+    }
+}
