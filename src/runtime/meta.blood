@@ -186,6 +186,7 @@ pub fn Meta.find_slot(m: Meta, rip: u64) -> Option<u64> needs { std.Unsafe } {
     let keep = first_mask(start & 7)
     let lo_v = std.simd.u32x8.splat(lo)
     let hi_v = std.simd.u32x8.splat(hi)
+    let zero_v = std.simd.u32x8.splat(0u32)
     let group = group0
     let probed: u64 = 0
     while probed < m.cap {
@@ -200,6 +201,10 @@ pub fn Meta.find_slot(m: Meta, rip: u64) -> Option<u64> needs { std.Unsafe } {
                 let lane = std.u64.trailing_zeros(hits.to_u64())
                 return .Some(group + lane)
             }
+            let el = std.simd.boolx8.bitmask(vl == zero_v)
+            let eh = std.simd.boolx8.bitmask(vh == zero_v)
+            let empties = if probed == 0 { mask_below(el & eh, keep) } else { el & eh }
+            if empties != 0 { return .None }
             group = (group + 8) & mask
             probed += 8
             step += 1
