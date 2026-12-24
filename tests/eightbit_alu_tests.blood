@@ -1,0 +1,203 @@
+namespace lysis.tests.eightbit
+
+priv fn run(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
+}
+
+test "8-bit ALU REX low-byte forms" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // add r15b, r11b
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(15, 0x1000_0000_0000_007F)
+            cpu.set_gpr(11, 0x02)
+            let r = run([0x45, 0x00, 0xDF, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert (cpu.gpr(15) & 0xFF) == 0x81
+            assert (cpu.gpr(15) >> 8) == 0x1000_0000_0000_00
+
+            // sub r15b, r11b (82 is 0x80 form below); use 2A r8, r/m8: sub r15b = r15b - r11b
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(15, 0xAB)
+            cpu2.set_gpr(11, 0x0B)
+            let r2 = run([0x45, 0x2A, 0xFB, 0xC3], mut cpu2, 32)
+            assert r2.ok
+            assert (cpu2.gpr(15) & 0xFF) == 0xA0
+
+            // mov r/m8, r8: mov r15b, r11b
+            let cpu3 = lysis.runtime.Cpu.new()
+            cpu3.set_gpr(15, 0x1122_3344_5566_7788)
+            cpu3.set_gpr(11, 0x5A)
+            let r3 = run([0x45, 0x88, 0xDF, 0xC3], mut cpu3, 32)
+            assert r3.ok
+            assert cpu3.gpr(15) == 0x1122_3344_5566_775A
+
+            // mov r8, r/m8: mov r15b, r11b
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(15, 0x1122_3344_5566_7788)
+            cpu4.set_gpr(11, 0xA5)
+            let r4 = run([0x45, 0x8A, 0xFB, 0xC3], mut cpu4, 32)
+            assert r4.ok
+            assert cpu4.gpr(15) == 0x1122_3344_5566_77A5
+        }
+    }
+}
+
+test "8-bit ALU high-byte AH/CH/DH/BH forms" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // add ah, ch
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0xAB00)
+            cpu.set_gpr(1, 0xCD00)
+            let r = run([0x00, 0xEC, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == 0x7800
+
+            // sub ah, ch
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(0, 0xAB00)
+            cpu2.set_gpr(1, 0xCD00)
+            let r2 = run([0x28, 0xEC, 0xC3], mut cpu2, 32)
+            assert r2.ok
+            assert cpu2.gpr(0) == 0xDE00
+
+            // and ah, ch
+            let cpu3 = lysis.runtime.Cpu.new()
+            cpu3.set_gpr(0, 0xAB00)
+            cpu3.set_gpr(1, 0xCD00)
+            let r3 = run([0x20, 0xEC, 0xC3], mut cpu3, 32)
+            assert r3.ok
+            assert cpu3.gpr(0) == 0x8900
+
+            // or ah, ch
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(0, 0xAB00)
+            cpu4.set_gpr(1, 0xCD00)
+            let r4 = run([0x08, 0xEC, 0xC3], mut cpu4, 32)
+            assert r4.ok
+            assert cpu4.gpr(0) == 0xEF00
+
+            // xor ah, ch
+            let cpu5 = lysis.runtime.Cpu.new()
+            cpu5.set_gpr(0, 0xAB00)
+            cpu5.set_gpr(1, 0xCD00)
+            let r5 = run([0x30, 0xEC, 0xC3], mut cpu5, 32)
+            assert r5.ok
+            assert cpu5.gpr(0) == 0x6600
+
+            // mov ah, ch
+            let cpu6 = lysis.runtime.Cpu.new()
+            cpu6.set_gpr(0, 0x1100_0000_0000_AA55)
+            cpu6.set_gpr(1, 0xCD00)
+            let r6 = run([0x88, 0xEC, 0xC3], mut cpu6, 32)
+            assert r6.ok
+            assert cpu6.gpr(0) == 0x1100_0000_0000_CD55
+
+            // mov ah, imm8
+            let cpu7 = lysis.runtime.Cpu.new()
+            cpu7.set_gpr(0, 0x55)
+            let r7 = run([0xB4, 0x7E, 0xC3], mut cpu7, 32)
+            assert r7.ok
+            assert cpu7.gpr(0) == 0x7E55
+        }
+    }
+}
+
+test "8-bit ALU immediate forms and flags" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // cmp r15b, 0xAB ; sete al
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(15, 0x1000_0000_0000_00AB)
+            let r = run([0x41, 0x80, 0xFF, 0xAB, 0x0F, 0x94, 0xC0, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert (cpu.gpr(0) & 0xFF) == 1
+
+            // test r15b, 0x0F ; sete al (0xF0 & 0x0F == 0)
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(15, 0xF0)
+            let r2 = run([0x41, 0xF6, 0xC7, 0x0F, 0x0F, 0x94, 0xC0, 0xC3], mut cpu2, 32)
+            assert r2.ok
+            assert (cpu2.gpr(0) & 0xFF) == 1
+
+            // test r15b, r11b ; sete al
+            let cpu3 = lysis.runtime.Cpu.new()
+            cpu3.set_gpr(15, 0xF0)
+            cpu3.set_gpr(11, 0x0F)
+            let r3 = run([0x45, 0x84, 0xDF, 0x0F, 0x94, 0xC0, 0xC3], mut cpu3, 32)
+            assert r3.ok
+            assert (cpu3.gpr(0) & 0xFF) == 1
+
+            // cmp ah, ch (0xAB < 0xCD) ; setb al
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(0, 0xAB00)
+            cpu4.set_gpr(1, 0xCD00)
+            let r4 = run([0x38, 0xEC, 0x0F, 0x92, 0xC0, 0xC3], mut cpu4, 32)
+            assert r4.ok
+            assert (cpu4.gpr(0) & 0xFF) == 1
+
+            // and r15b, 0xF0 ; or r15b, 0x0F ; xor r15b, 0xFF ; sub r15b, 1
+            let cpu5 = lysis.runtime.Cpu.new()
+            cpu5.set_gpr(15, 0xAB)
+            let code: [u8] = [
+                0x41, 0x80, 0xE7, 0xF0,
+                0x41, 0x80, 0xCF, 0x0F,
+                0x41, 0x80, 0xF7, 0xFF,
+                0x41, 0x80, 0xEF, 0x01,
+                0xC3,
+            ]
+            let r5 = run(code, mut cpu5, 64)
+            assert r5.ok
+            assert (cpu5.gpr(15) & 0xFF) == 0x4F
+        }
+    }
+}
+
+test "8-bit cmp r15b, [r11+rax] (sqlite3 opcode)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0x40, 0x5A)
+            // cmp r15b, [r11+rax] ; sete al ; ret
+            let code: [u8] = [0x45, 0x38, 0x3C, 0x03, 0x0F, 0x94, 0xC0, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(11, d.base)
+            cpu.set_gpr(10, 0)
+            cpu.set_gpr(0, 0x40)
+            cpu.set_gpr(15, 0x5A)
+            let r = run(code, mut cpu, 32)
+            assert r.ok
+            assert (cpu.gpr(0) & 0xFF) == 1
+
+            // unequal: cmp r15b,[r11+rax] with rax=0x40 and r15=0x5B -> ZF=0
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(11, d.base)
+            cpu2.set_gpr(0, 0x40)
+            cpu2.set_gpr(15, 0x5B)
+            let r2 = run(code, mut cpu2, 32)
+            assert r2.ok
+            assert (cpu2.gpr(0) & 0xFF) == 0
+
+            // mov r15b, [r11+rax] with same addressing
+            lysis.runtime.write_u64(d, 0x48, 0x77)
+            let mcode: [u8] = [0x45, 0x8A, 0x3C, 0x03, 0xC3]
+            let cpu3 = lysis.runtime.Cpu.new()
+            cpu3.set_gpr(11, d.base)
+            cpu3.set_gpr(0, 0x40)
+            let r3 = run(mcode, mut cpu3, 32)
+            assert r3.ok
+            assert (cpu3.gpr(15) & 0xFF) == 0x5A
+            // [r11+rax+8] needs disp8 form; use add rax,8 then load
+            let mcode2: [u8] = [0x45, 0x8A, 0x3C, 0x03, 0xC3]
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(11, d.base)
+            cpu4.set_gpr(0, 0x40)
+            let r4 = run(mcode2, mut cpu4, 32)
+            assert r4.ok
+            assert (cpu4.gpr(15) & 0xFF) == 0x5A
+        }
+    }
+}

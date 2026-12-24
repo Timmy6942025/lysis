@@ -542,3 +542,219 @@ test "eval_cond with kind NONE reads NZCV and RFLAGS" {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// W3-1: Tier-1 fast-path ALU lowering flag checks
+// ---------------------------------------------------------------------------
+
+priv fn put32(mut v: Vec<u8>, x: u32) {
+    v.push((x & 0xFF).to_u8())
+    v.push(((x >> 8) & 0xFF).to_u8())
+    v.push(((x >> 16) & 0xFF).to_u8())
+    v.push(((x >> 24) & 0xFF).to_u8())
+}
+
+priv fn put64(mut v: Vec<u8>, x: u64) {
+    put32(mut v, (x & 0xFFFF_FFFF).to_u32())
+    put32(mut v, (x >> 32).to_u32())
+}
+
+@overflow(wrap)
+priv fn calc_res(op: u8, lhs: u64, rhs: u64, width: u8) -> u64 {
+    let m = if width == 8 { 0xFFFF_FFFF_FFFF_FFFF } else { 0xFFFF_FFFF }
+    if op == 0 {
+        (lhs + rhs) & m
+    } else if op == 1 || op == 5 {
+        (lhs - rhs) & m
+    } else if op == 2 || op == 6 {
+        (lhs & rhs) & m
+    } else if op == 3 {
+        (lhs | rhs) & m
+    } else {
+        (lhs ^ rhs) & m
+    }
+}
+
+priv fn op_kind_code(op: u8) -> u8 {
+    if op == 0 { 1 } else if op == 1 { 2 } else if op == 2 { 3 } else if op == 3 { 3 } else if op == 4 { 3 } else if op == 5 { 6 } else { 7 }
+}
+
+priv fn alu_snippet(op: u8, w: u8, imm_form: bool, lhs: u64, rhs: u64) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    if w == 8 { v.push(0x48) }
+    if imm_form {
+        v.push(0xB8)
+        if w == 8 { put64(mut v, lhs) } else { put32(mut v, lhs.to_u32()) }
+    } else {
+        v.push(0xB8)
+        if w == 8 { put64(mut v, lhs) } else { put32(mut v, lhs.to_u32()) }
+        if w == 8 { v.push(0x48) }
+        v.push(0xB9)
+        if w == 8 { put64(mut v, rhs) } else { put32(mut v, rhs.to_u32()) }
+    }
+    if imm_form {
+        if op == 6 {
+            // test r/m, imm32
+            if w == 8 { v.push(0x48) }
+            v.push(0xF7)
+            v.push(0xC0)
+            put32(mut v, rhs.to_u32())
+        } else {
+            let sub: u8 = if op == 0 { 0 } else if op == 1 { 5 } else if op == 2 { 4 } else if op == 3 { 1 } else if op == 4 { 6 } else if op == 5 { 7 } else { 0 }
+            if w == 8 { v.push(0x48) }
+            v.push(0x81)
+            v.push(0xC0 | (sub << 3))
+            put32(mut v, rhs.to_u32())
+        }
+    } else {
+        let opc: u8 = if op == 0 { 0x01 } else if op == 1 { 0x29 } else if op == 2 { 0x21 } else if op == 3 { 0x09 } else if op == 4 { 0x31 } else if op == 5 { 0x39 } else { 0x85 }
+        if w == 8 { v.push(0x48) }
+        v.push(opc)
+        v.push(0xC8)
+    }
+    v.push(0x9C)
+    v.push(0x5B)
+    v.push(0xC3)
+    v
+}
+
+test "w31 fast alu flags reg and imm" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let ok = true
+            for w in 0..2 {
+                let width: u8 = if w == 0 { 4 } else { 8 }
+                for op in 0..7 {
+                    for imm_form in 0..2 {
+                        let pairs: [u64; 4] = if w == 0 {
+                            [0xFFFF_FFFF, 0x7FFF_FFFF, 0x8000_0000, 1]
+                        } else {
+                            [0xFFFF_FFFF_FFFF_FFFF, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, 1]
+                        }
+                        let muti = imm_form == 1
+                        let rhs_list: [u64; 4] = if muti {
+                            [1, 0x7FFF_FFFE, 0xFFFF_FFFF, 2]
+                        } else {
+                            pairs
+                        }
+                        for i in 0..4 {
+                            let lhs = pairs[i]
+                            let raw_rhs = rhs_list[i]
+                            let rhs = if muti && width == 8 && (raw_rhs & 0x8000_0000) != 0 {
+                                raw_rhs | 0xFFFF_FFFF_0000_0000
+                            } else {
+                                raw_rhs
+                            }
+                            let code = alu_snippet(op.to_u8(), width, muti, lhs, raw_rhs)
+                            let cpu = lysis.runtime.Cpu.new()
+                            let r = lysis.runtime.run_snippet(code.view_of(), 0x1000, mut cpu, 100)
+                            if !r.ok { ok = false; continue }
+                            let kind = op_kind_code(op.to_u8())
+                            let res = calc_res(op.to_u8(), lhs, rhs, width)
+                            let af_mask: u64 = if op == 2 || op == 3 || op == 4 || op == 6 { 0xFFFF_FFFF_FFFF_FFEF } else { 0xFFFF_FFFF_FFFF_FFFF }
+                            let want = (ref_flags(kind, res, lhs, rhs, width, false) & af_mask) | 0x202
+                            if (cpu.gpr(3) & af_mask) != want {
+                                dbg("w=${width} op=${op} imm=${imm_form} lhs=${lhs} rhs=${rhs} got=${cpu.gpr(3)} want=${want}")
+                                ok = false
+                            }
+                            if op != 5 && op != 6 {
+                                if cpu.gpr(0) != res {
+                                    dbg("res w=${width} op=${op} imm=${imm_form} got=${cpu.gpr(0)} want=${res}")
+                                    ok = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert ok
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn un_res(op: u8, l: u64, m: u64) -> u64 {
+    if op == 0 { (l + 1) & m } else if op == 1 { (l - 1) & m } else if op == 2 { (0 - l) & m } else { (l ^ m) & m }
+}
+
+priv fn unary_snippet(op: u8, width: u8, cin: bool, val: u64) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    if cin { v.push(0xF9) } else { v.push(0xF8) }
+    v.push(0x48)
+    v.push(0xB8)
+    put64(mut v, val)
+    if width == 1 {
+        v.push(if op == 0 { 0xFE } else if op == 1 { 0xFE } else if op == 2 { 0xF6 } else { 0xF6 })
+        v.push(if op == 0 { 0xC0 } else if op == 1 { 0xC8 } else if op == 2 { 0xD8 } else { 0xD0 })
+    } else if width == 2 {
+        v.push(0x66)
+        if op == 0 || op == 1 {
+            v.push(0xFF)
+            v.push(if op == 0 { 0xC0 } else { 0xC8 })
+        } else {
+            v.push(0xF7)
+            v.push(if op == 2 { 0xD8 } else { 0xD0 })
+        }
+    } else {
+        if width == 8 { v.push(0x48) }
+        if op == 0 || op == 1 {
+            v.push(0xFF)
+            v.push(if op == 0 { 0xC0 } else { 0xC8 })
+        } else {
+            v.push(0xF7)
+            v.push(if op == 2 { 0xD8 } else { 0xD0 })
+        }
+    }
+    v.push(0x9C)
+    v.push(0x5B)
+    v.push(0xC3)
+    v
+}
+
+test "w31 unary flags all widths" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let ok = true
+            let widths: [u8; 4] = [1, 2, 4, 8]
+            for width in widths {
+                let m = mask_for(width)
+                let signb = (m >> 1) + 1
+                let vals: [u64; 5] = [0, 1, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF]
+                for op in 0..4 {
+                    for cin in 0..2 {
+                        for val in vals {
+                            let code = unary_snippet(op.to_u8(), width, cin == 1, val)
+                            let cpu = lysis.runtime.Cpu.new()
+                            let r = lysis.runtime.run_snippet(code.view_of(), 0x1000, mut cpu, 100)
+                            if !r.ok { ok = false; continue }
+                            let l = val & m
+                            let resm = un_res(op.to_u8(), l, m)
+                            let resfull = if width == 4 { resm } else { (val & ~m) | resm }
+                            let saved_cf = cin == 1
+                            let wantres = if op == 2 || op == 3 { resfull } else { resfull }
+                            if cpu.gpr(0) != wantres {
+                                dbg("ures w=${width} op=${op} cin=${cin} val=${val} got=${cpu.gpr(0)} want=${wantres}")
+                                ok = false
+                            }
+                            let got = cpu.gpr(3)
+                            let want = if op == 3 {
+                                if saved_cf { 0x203 } else { 0x202 }
+                            } else {
+                                let kind: u8 = if op == 0 { 4 } else if op == 1 { 5 } else { 2 }
+                                let lhs_eff: u64 = if op == 2 { 0 } else { l }
+                                let rhs_eff: u64 = if op == 2 { l } else { 1 }
+                                (ref_flags(kind, resm, lhs_eff, rhs_eff, width, saved_cf) | 0x202) & 0xFFFF_FFFF_FFFF_FFFF
+                            }
+                            let _ = signb
+                            if got != want {
+                                dbg("uflags w=${width} op=${op} cin=${cin} val=${val} got=${got} want=${want}")
+                                ok = false
+                            }
+                        }
+                    }
+                }
+            }
+            assert ok
+        }
+    }
+}

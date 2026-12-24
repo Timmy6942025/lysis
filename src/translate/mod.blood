@@ -35,6 +35,17 @@ pub struct TrState {
     pub slow_b: u64
     pub chain_fall: bool
     pub fall_rip: u64
+    // W3-1 deferred flags: a flag writer leaves NZCV live and parks the operands here;
+    // the record is only emitted when a consumer, block exit, or unknown op needs it.
+    pub fl_pending: bool = false
+    pub fl_op: u8 = 0
+    pub fl_w: u8 = 0
+    pub fl_dst: u64 = 0
+    pub fl_rhs_reg: u64 = 255
+    pub fl_rhs_imm: u64 = 0
+    pub fl_pos: bool = false
+    pub nzcv_valid: bool = false
+    pub cf_pos: bool = false
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -73,22 +84,41 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
             if count == 0 {
                 return BlockResult.Err(.NoTerminator)
             }
+            lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else if off > 0 && buf.remaining() < 1536 {
+            lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else {
         let sub = code[off..code.len()]
         match lysis.decode.decode_one(sub, rip + off) {
             .Ok(insn) => {
+                let kill = match insn.op {
+                    .Add | .Sub | .And | .Or | .Xor | .Cmp | .Test => !insn.prefix.lock
+                    .Inc | .Dec => st.nzcv_valid && !insn.prefix.lock
+                    _ => false
+                }
+                if st.fl_pending {
+                    if kill {
+                        st.fl_pending = false
+                    } else if insn.op == .Jcc && !lysis.translate.int.can_fast_jcc(insn.cc, st) {
+                        lysis.translate.int.flush_pending_lazy(mut buf, mut st)
+                    } else {
+                        lysis.translate.int.flush_pending(mut buf, mut st)
+                    }
+                }
                 let handled = lysis.translate.syscall.translate_syscall(insn, mut buf, mut st)
                 if !handled {
                     handled = lysis.translate.x87.translate_x87(insn, mut buf)
+                }
+                if !handled && insn.op == .Jcc {
+                    handled = lysis.translate.int.fast_jcc(insn, mut buf, mut st)
                 }
                 if !handled {
                     handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
                 }
                 if !handled {
-                    handled = lysis.translate.int.translate_int(insn, mut buf)
+                    handled = lysis.translate.int.translate_int_ex(insn, mut buf, mut st)
                 }
                 if !handled {
                     handled = lysis.translate.mem.translate_mem(insn, mut buf)
@@ -100,6 +130,18 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
                     match emit_insn(mut buf, insn, mut st) {
                         .Ok(()) => {}
                         .Err(e) => { return BlockResult.Err(e) }
+                    }
+                }
+                if !st.fl_pending {
+                    let preserves = match insn.op {
+                        .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Jmp | .Jcc
+                        | .Call | .Ret | .Nop | .Endbr64 | .Pause | .Xchg | .Jrcxz | .Jecxz
+                        | .Loop | .Loope | .Loopne => true
+                        _ => false
+                    }
+                    if !preserves {
+                        st.nzcv_valid = false
+                        st.cf_pos = false
                     }
                 }
                 off += insn.len.to_u64()
@@ -119,6 +161,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
         }
         }
     }
+    lysis.translate.int.flush_pending(mut buf, mut st)
     let epi = buf.len()
     lysis.translate.sse.emit_v_epilogue(mut buf)
     for i in 0..16 {
