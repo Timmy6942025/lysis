@@ -33,6 +33,8 @@ pub const META_DEFAULT_SLOTS: u64 = 65536
 pub const HOT_THRESHOLD: u32 = 1000
 /// Flag bit: block exceeded `HOT_THRESHOLD` executions.
 pub const FLAG_HOT: u32 = 1
+/// W2-9: block body already redirected to a Tier-2 compiled region.
+pub const FLAG_T2: u32 = 2
 /// Groups of 8 slots probed per SIMD window step (32 slots).
 pub const PROBE_WINDOW_GROUPS: u64 = 4
 
@@ -131,6 +133,17 @@ pub fn Meta.generation_of(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
 
 pub fn Meta.is_hot(m: Meta, slot: u64) -> bool needs { std.Unsafe } {
     (Meta.flags_of(m, slot) & FLAG_HOT) != 0
+}
+
+pub fn Meta.is_t2(m: Meta, slot: u64) -> bool needs { std.Unsafe } {
+    (Meta.flags_of(m, slot) & FLAG_T2) != 0
+}
+
+pub fn Meta.mark_t2(mut m: Meta, slot: u64) needs { std.Unsafe } {
+    if slot < m.cap {
+        let f = get_cell(m, COL_FLAGS, slot) | FLAG_T2
+        set_cell(m, COL_FLAGS, slot, f)
+    }
 }
 
 pub fn Meta.set_host(mut m: Meta, slot: u64, host_pc: u64) needs { std.Unsafe } {

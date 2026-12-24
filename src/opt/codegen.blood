@@ -616,11 +616,11 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
     let stats = lysis.opt.pass.run_all(mut cfg)
     let boff: [u64; 8] = [0; 8]
     let pon: u64 = 0
-    let pat_at: [u64; 32] = [0; 32]
-    let pat_blk: [u64; 32] = [0; 32]
-    let pat_cond: [u64; 32] = [255; 32]
+    let pat_at: [u64; 64] = [0; 64]
+    let pat_blk: [u64; 64] = [0; 64]
+    let pat_cond: [u64; 64] = [255; 64]
     let epon: u64 = 0
-    let epi_patch: [u64; 32] = [0; 32]
+    let epi_patch: [u64; 64] = [0; 64]
     let x28 = rx(28)
     let x17 = rx(17)
     let x16 = rx(16)

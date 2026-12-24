@@ -25,6 +25,8 @@ pub const FAULT_SLOTS_FULL: u8 = 6
 pub const CHAIN_BUDGET: u64 = 1024
 /// W2-9: capacity of the pending chain-edge table (3 u64 words per entry).
 pub const PENDING_CAP: u64 = 1024
+/// W2-9: capacity of the backward-edge (loop header) candidate table.
+pub const LOOP_CAND_CAP: u64 = 64
 /// W2-9: Tier-2 compiled region layout (prologue: mov x28,x0 + 16 ldr + ldr nzcv + msr).
 pub const T2_BODY_OFF: u64 = 76
 
@@ -93,6 +95,8 @@ pub struct Runtime {
     pub ibtc_stub_pc: u64
     // W2-9: pending chain edges waiting for their target block to be translated.
     pub pending: Region
+    // W2-9: observed backward-edge targets (candidate loop headers) for Tier-2 promotion.
+    pub loops: Region
 }
 
 pub fn Runtime.open() -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
@@ -117,6 +121,13 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
         Cache.close(cache)
         return .None
     }
+    let .Some(loops) = alloc_data(LOOP_CAND_CAP * 8) else {
+        free_region(pending)
+        Ibtc.close(ibtc)
+        Meta.close(meta)
+        Cache.close(cache)
+        return .None
+    }
     match install_stubs(mut cache, ibtc) {
         .Some(stubs) => .Some(Runtime {
             cache: cache
@@ -130,8 +141,10 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
             ret_stub_pc: stubs.ret_pc
             ibtc_stub_pc: stubs.ibtc_pc
             pending: pending
+            loops: loops
         })
         .None => {
+            free_region(loops)
             free_region(pending)
             Ibtc.close(ibtc)
             Meta.close(meta)
@@ -274,6 +287,36 @@ priv fn patch_for_rip(rt: Runtime, slot: u64, off: u64, rip: u64) -> bool needs 
     patch_slot_to(rt, slot, off, block_body(rt, rip))
 }
 
+/// W2-9: record a backward branch target as a candidate loop header.
+priv fn loop_add(rt: Runtime, target: u64) needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < LOOP_CAND_CAP {
+        let v = read_u64(rt.loops, i * 8)
+        if v == target {
+            return
+        }
+        if v == 0 {
+            write_u64(rt.loops, i * 8, target)
+            return
+        }
+        i += 1
+    }
+}
+
+/// W2-9: innermost candidate loop header at or below `rip` (0 when none).
+priv fn loop_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
+    let best: u64 = 0
+    let i: u64 = 0
+    while i < LOOP_CAND_CAP {
+        let v = read_u64(rt.loops, i * 8)
+        if v != 0 && v <= rip && v > best {
+            best = v
+        }
+        i += 1
+    }
+    best
+}
+
 /// W2-9: remember an edge that could not be patched yet (target not translated).
 priv fn pending_add(rt: Runtime, target_rip: u64, slot: u64, off: u64) needs { std.Unsafe } {
     let i: u64 = 0
@@ -332,6 +375,9 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
         .Call(t, _) => t
         _ => 0
     }
+    if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < blk.guest_rip {
+        loop_add(rt, tgt)
+    }
     let fall: u64 = match blk.end {
         .Branch(_, f) => f
         .Call(_, f) => f
@@ -365,64 +411,55 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
 /// body entry to it (runtime entries keep the Tier-1 prologue frame; chained entries land
 /// on the same body). The compiled region's final `ret` is redirected to the shared exit
 /// stub so it returns to the runtime with the frame popped. Returns bytes added (0 = none).
-priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf) -> u64
-    needs { lysis.ffi.Libc, std.Unsafe } {
-    // Prefer compiling from the loop header when this block ends on a backward edge.
-    let cslot = slot
-    let crisp = rip
-    let ek = rt.meta.end_kind(slot)
-    let tgt = rt.meta.tgt(slot)
-    if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < rip {
-        match rt.meta.find_slot(tgt) {
-            .Some(hs) => {
-                if rt.meta.host_pc(hs) != 0 {
-                    cslot = hs
-                    crisp = tgt
-                }
-            }
-            .None => {}
-        }
-    }
-    // Window past the hot address (bounded to 512 bytes), then try growing region lengths
-    // so the CFG covers a whole loop without dragging in unrelated blocks past it.
+@derive(Copy)
+priv struct T2Pick {
+    pick: u64
+    has_loop: bool
+    code_len: u64
+}
+
+/// W2-9: probe growing guest windows at `at` for a compilable Tier-2 region, preferring
+/// one that contains a loop. The final CodeBuf is left holding the last compile.
+priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf: lysis.emit.CodeBuf) -> T2Pick needs { lysis.ffi.Libc, std.Unsafe } {
     let raw: [u8; 512] = [0; 512]
     let got: u64 = 0
     let src: [u8] = raw[0..0]
     if has_code {
-        if crisp < base_rip || crisp >= base_rip + code.len() {
-            return 0
+        if at < base_rip || at >= base_rip + code.len() {
+            return T2Pick { pick: 0, has_loop: false, code_len: 0 }
         }
-        src = code[crisp - base_rip..code.len()]
+        src = code[at - base_rip..code.len()]
         got = std.num.min(src.len(), 512u64)
     } else {
-        let page_left = 4096 - (crisp & 4095)
+        let page_left = 4096 - (at & 4095)
         let n = std.num.min(page_left, 512u64)
         if n < 4 {
-            return 0
+            return T2Pick { pick: 0, has_loop: false, code_len: 0 }
         }
-        got = read_bytes_upto(crisp, mut raw, n)
+        got = read_bytes_upto(at, mut raw, n)
         src = raw[0..got]
     }
     if got < 4 {
-        return 0
+        return T2Pick { pick: 0, has_loop: false, code_len: 0 }
     }
-    // Pass 1: find a length whose CFG has a loop (preferred).
     let pick: u64 = 0
     let pick_loop = false
     let pick_any: u64 = 0
+    let any_len: u64 = 0
     let sizes: [u64; 3] = [128, 256, 512]
     let si: u64 = 0
     while si < 3 && pick == 0 {
         let l = std.num.min(sizes[si], got)
         if l >= 4 {
             let sub = src[0..l]
-            let info = lysis.opt.codegen.compile(sub, crisp, mut buf)
+            let info = lysis.opt.codegen.compile(sub, at, mut buf)
             if info.ok && info.code_len >= 4 {
                 if info.has_loop {
                     pick = l
                     pick_loop = true
                 } else if pick_any == 0 {
                     pick_any = l
+                    any_len = info.code_len
                 }
             }
         }
@@ -432,14 +469,53 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         pick = pick_any
     }
     if pick == 0 {
-        return 0
+        return T2Pick { pick: 0, has_loop: false, code_len: 0 }
     }
     let final_sub = src[0..pick]
-    let finfo = lysis.opt.codegen.compile(final_sub, crisp, mut buf)
+    let finfo = lysis.opt.codegen.compile(final_sub, at, mut buf)
     if !finfo.ok || finfo.code_len < 4 {
-        return 0
+        return T2Pick { pick: 0, has_loop: false, code_len: 0 }
     }
-    install_tier2(mut rt, cslot, finfo.code_len, buf)
+    T2Pick { pick: pick, has_loop: pick_loop, code_len: finfo.code_len }
+}
+
+priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf) -> u64
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    // First try the block itself; if that yields a loop region, promote it.
+    let p1 = scan_region(rip, has_code, code, base_rip, mut buf)
+    if p1.pick != 0 && p1.has_loop {
+        return install_tier2(mut rt, slot, p1.code_len, buf)
+    }
+    // Otherwise retry from the innermost backward-edge target (the enclosing loop header).
+    let ek = rt.meta.end_kind(slot)
+    let tgt = rt.meta.tgt(slot)
+    let cand: u64 = 0
+    if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < rip {
+        cand = tgt
+    } else {
+        cand = loop_pick(rt, rip)
+    }
+    if cand != 0 && cand != rip {
+        match rt.meta.find_slot(cand) {
+            .Some(hs) => {
+                if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
+                    let p2 = scan_region(cand, has_code, code, base_rip, mut buf)
+                    if p2.pick != 0 && p2.has_loop {
+                        return install_tier2(mut rt, hs, p2.code_len, buf)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    if p1.pick != 0 {
+        // Re-compile at the original address: the candidate scan above reused `buf`.
+        let p1b = scan_region(rip, has_code, code, base_rip, mut buf)
+        if p1b.pick != 0 {
+            return install_tier2(mut rt, slot, p1b.code_len, buf)
+        }
+    }
+    0
 }
 
 priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.CodeBuf) -> u64
@@ -460,6 +536,7 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
             let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - 8, al.host_pc + clen - 4)
             let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - 4, rt.ibtc_stub_pc)
             Cache.patch_b_force(rt.cache, (old_host - rt.cache.mem.base) + body_off, al.host_pc + T2_BODY_OFF)
+            rt.meta.mark_t2(slot)
             clen
         }
         .None => 0
@@ -467,6 +544,7 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
 }
 
 pub fn Runtime.close(rt: Runtime) needs { lysis.ffi.Libc } {
+    free_region(rt.loops)
     free_region(rt.pending)
     Ibtc.close(rt.ibtc)
     Meta.close(rt.meta)
@@ -599,6 +677,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
     let chain_rip: u64 = 0
     let chain_host: u64 = 0
     let chain_slot: u64 = 0
+    let rot: u64 = 0
     while running {
         let rip = cpu.rip()
         if steps >= max_steps {
@@ -682,10 +761,12 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 }
             }
             if running && have {
-                cpu.words[W_CHAIN_BUDGET] = CHAIN_BUDGET
+                let bud = CHAIN_BUDGET - rot
+                rot = (rot + 17) % 61
+                cpu.words[W_CHAIN_BUDGET] = bud
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 let rem = cpu.words[W_CHAIN_BUDGET]
-                let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
+                let elapsed = if rem < bud { bud - rem } else { 1 }
                 steps += elapsed
                 cpu.set_rip(next)
                 let h_old = rt.meta.hotness(slot)
@@ -844,6 +925,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
     let chain_rip: u64 = 0
     let chain_host: u64 = 0
     let chain_slot: u64 = 0
+    let rot: u64 = 0
     while running {
         let rip = cpu.rip()
         if steps >= max_steps {
@@ -941,10 +1023,12 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                 if trace {
                     trace_line(true, "CALL rip=$rip host_off=${host - rt.cache.mem.base}\n")
                 }
-                cpu.words[W_CHAIN_BUDGET] = CHAIN_BUDGET
+                let bud = CHAIN_BUDGET - rot
+                rot = (rot + 17) % 61
+                cpu.words[W_CHAIN_BUDGET] = bud
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 let rem = cpu.words[W_CHAIN_BUDGET]
-                let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
+                let elapsed = if rem < bud { bud - rem } else { 1 }
                 steps += elapsed
                 cpu.set_rip(next)
                 if cpu.syscall_pending() != 0 {
