@@ -694,36 +694,45 @@ priv fn emit_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
     let mask = small_mask(w)
     let x16 = rx(16)
     let x17 = rx(17)
+    let allow_zx = !is_cmp || simple
     match n.ops[0] {
         .Reg(rd) => {
             match n.ops[1] {
                 .Reg(rs) => {
                     if lysis.isa.x86.XReg.code(rs) == lysis.isa.x86.XReg.code(rd) {
-                        if (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) {
-                            if !small_bin(mut b, op, w, arm(rd), arm(rd), dead, is_cmp, simple) { return false }
+                        if allow_zx && (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) {
+                            if op is .Cmp && simple {
+                                lysis.emit.arm64.subs_reg_w(mut b, x16, arm(rd), arm(rd))
+                            } else if !small_bin(mut b, op, w, arm(rd), arm(rd), dead, is_cmp, simple) { return false }
                         } else {
                             read_xreg(mut b, rd, x16, w)
                             if !small_bin(mut b, op, w, x16, x16, dead, is_cmp, simple) { return false }
                         }
                     } else {
-                        let ra = if (zx & 2) != 0 && !lysis.isa.x86.XReg.high_byte(rs) { arm(rs) } else { read_xreg(mut b, rs, x17, w); x17 }
-                        let rb = if (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
-                        if !small_bin(mut b, op, w, rb, ra, dead, is_cmp, simple) { return false }
+                        let ra = if allow_zx && (zx & 2) != 0 && !lysis.isa.x86.XReg.high_byte(rs) { arm(rs) } else { read_xreg(mut b, rs, x17, w); x17 }
+                        let rb = if allow_zx && (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
+                        if op is .Cmp && simple {
+                            lysis.emit.arm64.subs_reg_w(mut b, x16, rb, ra)
+                        } else if !small_bin(mut b, op, w, rb, ra, dead, is_cmp, simple) { return false }
                     }
                     if !is_cmp { write_xreg(mut b, rd, x16, w) }
                     true
                 }
                 .Imm(v) => {
                     lysis.emit.arm64.mov_imm_w(mut b, x17, (v.to_u64() & mask).to_u32())
-                    let rb = if (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
-                    if !small_bin(mut b, op, w, rb, x17, dead, is_cmp, simple) { return false }
+                    let rb = if allow_zx && (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
+                    if op is .Cmp && simple {
+                        lysis.emit.arm64.subs_reg_w(mut b, x16, rb, x17)
+                    } else if !small_bin(mut b, op, w, rb, x17, dead, is_cmp, simple) { return false }
                     if !is_cmp { write_xreg(mut b, rd, x16, w) }
                     true
                 }
                 .Mem(m) => {
                     emit_ld(mut b, m, n.rip, n.len, x17, w, false)
-                    let rb = if (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
-                    if !small_bin(mut b, op, w, rb, x17, dead, is_cmp, simple) { return false }
+                    let rb = if allow_zx && (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
+                    if op is .Cmp && simple {
+                        lysis.emit.arm64.subs_reg_w(mut b, x16, rb, x17)
+                    } else if !small_bin(mut b, op, w, rb, x17, dead, is_cmp, simple) { return false }
                     if !is_cmp { write_xreg(mut b, rd, x16, w) }
                     true
                 }
@@ -1156,6 +1165,7 @@ pub fn emit_ir_cp(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, pool: Cons
 pub fn emit_ir_ea(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, eaf: u64) -> bool {
     emit_ir_h(mut b, ir, hint, eaf, cp_empty())
 }
+
 
 /// Region-level vector register use mask and a free V register hint for the SSE/AVX
 /// lowering (a register unused anywhere in the compiled region is scratch without spill).
