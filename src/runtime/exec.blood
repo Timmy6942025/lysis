@@ -548,7 +548,7 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
 /// emitted code length (0 when the function does not fit the fixed CFG limits).
 priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
-    let raw: [u8; 1024] = [0; 1024]
+    let raw: [u8; 4096] = [0; 4096]
     let got: u64 = 0
     let src: [u8] = raw[0..0]
     if has_code {
@@ -556,10 +556,10 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
             return 0
         }
         src = code[fstart - base_rip..code.len()]
-        got = std.num.min(src.len(), 1024u64)
+        got = std.num.min(src.len(), 4096u64)
     } else {
         let page_left = 4096 - (fstart & 4095)
-        let n = std.num.min(page_left, 1024u64)
+        let n = std.num.min(page_left, 4096u64)
         if n < 4 {
             return 0
         }

@@ -15,7 +15,7 @@ priv fn find_block(c: lysis.opt.ir.Cfg, rip: u64) -> u64 {
     lysis.opt.ir.NO_BLOCK
 }
 
-priv fn add_start(mut starts: [u64; 32], mut n: u64, rip: u64, lo: u64, hi: u64) {
+priv fn add_start(mut starts: [u64; 128], mut n: u64, rip: u64, lo: u64, hi: u64) {
     if rip < lo || rip >= hi {
         return
     }
@@ -26,7 +26,7 @@ priv fn add_start(mut starts: [u64; 32], mut n: u64, rip: u64, lo: u64, hi: u64)
         }
         i += 1
     }
-    if n >= 32 {
+    if n >= 128 {
         return
     }
     starts[n] = rip
@@ -44,7 +44,7 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     out.header = 0
     out.fail_at = 0
     let end_rip = start_rip + code.len()
-    let starts: [u64; 32] = [0; 32]
+    let starts: [u64; 128] = [0; 128]
     let ns: u64 = 1
     starts[0] = start_rip
     // Pass 1: linear sweep to discover block starts. Undecodable trailing bytes end the
@@ -286,7 +286,7 @@ priv fn insn_end_jump(insn: lysis.ir.Insn, next: u64) -> lysis.ir.EndKind {
     }
 }
 
-priv fn add_fn_start(mut starts: [u64; 16], mut n: u64, rip: u64, lo: u64, hi: u64) {
+priv fn add_fn_start(mut starts: [u64; 128], mut n: u64, rip: u64, lo: u64, hi: u64) {
     if rip < lo || rip >= hi {
         return
     }
@@ -319,7 +319,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     out.header = 0
     out.fail_at = 0
     let end_rip = start_rip + code.len()
-    let starts: [u64; 16] = [0; 16]
+    let starts: [u64; 128] = [0; 128]
     let ns: u64 = 1
     starts[0] = start_rip
     let wi: u64 = 0
@@ -399,6 +399,11 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                             b.nsucc = 0
                             done = true
                         }
+                        .Syscall => {
+                            b.end = .Halt
+                            b.nsucc = 0
+                            done = true
+                        }
                         _ => {}
                     }
                 }
@@ -412,6 +417,18 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         out.blocks[out.nblocks] = b
         out.nblocks += 1
         wi += 1
+    }
+    // Order blocks by guest address so fallthrough paths stay adjacent in emitted code.
+    let si: u64 = 1
+    while si < out.nblocks {
+        let v = out.blocks[si]
+        let sj = si
+        while sj > 0 && out.blocks[sj - 1].guest_rip > v.guest_rip {
+            out.blocks[sj] = out.blocks[sj - 1]
+            sj -= 1
+        }
+        out.blocks[sj] = v
+        si += 1
     }
     let bi: u64 = 0
     while bi < out.nblocks {

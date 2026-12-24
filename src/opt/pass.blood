@@ -905,6 +905,133 @@ pub fn avx2_fusion(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
     stats
 }
 
+
+/// Mark narrow (8/16-bit) flag writers whose only consumer is an unsigned/equality
+/// condition, so codegen can use direct 32-bit flag results without the shift trick.
+pub fn small_simple(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            let op = cfg.blocks[b].insns[i].insn.op
+            let w = cfg.blocks[b].insns[i].insn.prefix.op_size
+            if (op is .Cmp || op is .Test) && (w == 1 || w == 2) && !cfg.blocks[b].insns[i].removed {
+                if i + 1 < cnt && !cfg.blocks[b].insns[i + 1].removed && cfg.blocks[b].insns[i + 1].insn.op is .Jcc {
+                    let c = lysis.isa.x86.CondCode.code(cfg.blocks[b].insns[i + 1].insn.cc)
+                    if c == 2 || c == 3 || c == 4 || c == 5 || c == 6 || c == 7 {
+                        cfg.blocks[b].insns[i].simple_flags = true
+                    }
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+
+/// Fuse `mov d, s` into a following immediate shift of `d` by storing the source in ops[2].
+pub fn fuse_mov_shift(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 1
+        while i < cnt {
+            let ins = cfg.blocks[b].insns[i].insn
+            if (ins.op is .Shl || ins.op is .Shr || ins.op is .Sar) && ins.nops >= 2 && !cfg.blocks[b].insns[i].removed {
+                match ins.ops[1] {
+                    .Imm(v) => {
+                        if v >= 0 && ins.ops[0] is .Reg(rd) {
+                            let j = i - 1
+                            if !cfg.blocks[b].insns[j].removed && cfg.blocks[b].insns[j].insn.op is .Mov
+                                && cfg.blocks[b].insns[j].insn.prefix.op_size == ins.prefix.op_size {
+                                match cfg.blocks[b].insns[j].insn.ops[0] {
+                                    .Reg(md) => {
+                                        if lysis.isa.x86.XReg.code(md) == lysis.isa.x86.XReg.code(rd) {
+                                            match cfg.blocks[b].insns[j].insn.ops[1] {
+                                                .Reg(rs) => {
+                                                    if !(ins.prefix.op_size == 4 && lysis.isa.x86.XReg.code(rd) == lysis.isa.x86.XReg.code(rs)) {
+                                                        cfg.blocks[b].insns[i].insn.ops[2] = .Reg(rs)
+                                                        cfg.blocks[b].insns[i].insn.nops = 3
+                                                        cfg.blocks[b].insns[j].removed = true
+                                                        stats.coalesced += 1
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+
+/// Fuse `mov d, s` into a following in-place ALU/CMP on `d` by storing the source in ops[2].
+pub fn fuse_mov_alu(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 1
+        while i < cnt {
+            let ins = cfg.blocks[b].insns[i].insn
+            if (ins.op is .Add || ins.op is .Sub || ins.op is .And || ins.op is .Or || ins.op is .Xor || ins.op is .Cmp || ins.op is .Test)
+                && !cfg.blocks[b].insns[i].removed && ins.prefix.op_size >= 4 {
+                let j = i - 1
+                if !cfg.blocks[b].insns[j].removed && cfg.blocks[b].insns[j].insn.op is .Mov
+                    && cfg.blocks[b].insns[j].insn.prefix.op_size == ins.prefix.op_size && ins.ops[0] is .Reg(rd) {
+                    match cfg.blocks[b].insns[j].insn.ops[0] {
+                        .Reg(md) => {
+                            if lysis.isa.x86.XReg.code(md) == lysis.isa.x86.XReg.code(rd) {
+                                match cfg.blocks[b].insns[j].insn.ops[1] {
+                                    .Reg(rs) => {
+                                        let rhs_ok = true
+                                        match ins.ops[1] {
+                                            .Reg(rr) => {
+                                                if lysis.isa.x86.XReg.code(rr) == lysis.isa.x86.XReg.code(rd) {
+                                                    cfg.blocks[b].insns[i].insn.ops[1] = .Reg(rs)
+                                                }
+                                            }
+                                            .Imm(_) => {}
+                                            _ => { rhs_ok = false }
+                                        }
+                                        if rhs_ok && !(ins.prefix.op_size == 4 && lysis.isa.x86.XReg.code(rd) == lysis.isa.x86.XReg.code(rs)) {
+                                            cfg.blocks[b].insns[i].insn.ops[2] = .Reg(rs)
+                                            cfg.blocks[b].insns[i].insn.nops = 3
+                                            cfg.blocks[b].insns[j].removed = true
+                                            stats.coalesced += 1
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
 pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
     stats = dead_flags(mut cfg, mut stats)
@@ -914,5 +1041,8 @@ pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     stats = coalesce(mut cfg, mut stats)
     stats = licm(mut cfg, mut stats)
     stats = dead_flags(mut cfg, mut stats)
+    let extra = small_simple(mut cfg)
+    let extra2 = fuse_mov_shift(mut cfg)
+    let extra3 = fuse_mov_alu(mut cfg)
     stats
 }
