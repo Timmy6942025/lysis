@@ -2,8 +2,8 @@
 /// optimizer and Tier-2 codegen never allocate on the heap.
 namespace lysis.opt.ir
 
-pub const MAX_BLOCK_INSNS: u64 = 64
-pub const MAX_CFG_BLOCKS: u64 = 16
+pub const MAX_BLOCK_INSNS: u64 = 128
+pub const MAX_CFG_BLOCKS: u64 = 64
 pub const MAX_PREHOIST: u64 = 16
 pub const NO_BLOCK: u64 = 999
 
@@ -30,6 +30,8 @@ pub struct IrInsn {
     flags_dead: bool
     removed: bool
     hoisted: bool
+    simple_flags: bool
+    paired: bool
     fusion: PairKind
 }
 
@@ -39,6 +41,8 @@ pub fn IrInsn.from(insn: lysis.ir.Insn) -> IrInsn {
         flags_dead: false
         removed: false
         hoisted: false
+        simple_flags: false
+        paired: false
         fusion: .None
     }
 }
@@ -67,7 +71,7 @@ pub fn IrInsn.blank() -> IrInsn {
 pub struct BlockIr {
     guest_rip: u64
     count: u64
-    insns: [IrInsn; 64]
+    insns: [IrInsn; 128]
     succ: [u64; 2]
     nsucc: u8
     end: lysis.ir.EndKind
@@ -81,7 +85,7 @@ pub fn BlockIr.blank() -> BlockIr {
     BlockIr {
         guest_rip: 0
         count: 0
-        insns: [IrInsn.blank(); 64]
+        insns: [IrInsn.blank(); 128]
         succ: [NO_BLOCK, NO_BLOCK]
         nsucc: 0
         end: .Fallthrough
@@ -97,7 +101,7 @@ pub fn BlockIr.blank() -> BlockIr {
 /// once before the loop header.
 @derive(Copy)
 pub struct Cfg {
-    blocks: [BlockIr; 16]
+    blocks: [BlockIr; 64]
     nblocks: u64
     pre: [IrInsn; 16]
     pre_n: u64
@@ -109,7 +113,7 @@ pub struct Cfg {
 
 pub fn Cfg.new() -> Cfg {
     Cfg {
-        blocks: [BlockIr.blank(); 16]
+        blocks: [BlockIr.blank(); 64]
         nblocks: 0
         pre: [IrInsn.blank(); 16]
         pre_n: 0
