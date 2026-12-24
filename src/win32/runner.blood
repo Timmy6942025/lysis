@@ -64,13 +64,14 @@ pub fn add_vulkan_bindings(mut r: lysis.loader.pe.Resolver, tramp_base: u64) {
 
 /// Invoke one Vulkan entry point (test/debug entry for the trampoline path).
 pub fn vk_route_invoke(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
-    dispatch_vulkan(vk, id, args, 0)
+    let a16: [u64; 16] = [args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], 0, 0, 0, 0, 0, 0, 0, 0]
+    dispatch_vulkan(vk, id, a16, 0)
 }
 
 /// Route one Vulkan entry point through the thunk layer (`lysis.gfx.vulkan.dispatch`), which
 /// intercepts proc-address queries, instance/surface rewrites and event pumping before
 /// forwarding to MoltenVK through the emitted host-call thunk.
-priv fn dispatch_vulkan(vk: VkRoute, id: u64, args: [u64; 8], vk_base: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
+priv fn dispatch_vulkan(vk: VkRoute, id: u64, args: [u64; 16], vk_base: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     if !vk.ready || id >= VK_SLOTS { return 0 }
     let lib = lysis.gfx.vulkan.Library { handle: vk.handle }
     lysis.gfx.vulkan.dispatch(lib, vk.thunk, id.to_u16(), args, vk_base)
@@ -121,6 +122,24 @@ priv fn read_ms_args(cpu: lysis.runtime.Cpu) -> [u64; 8] needs { std.Unsafe } {
     let rsp = cpu.gpr(4)
     let sbase = lysis.thunk.abi.guest_stack_base(.MS)
     while i < 8 {
+        a[i] = lysis.runtime.read_mem_u64(rsp + sbase + (i - 4) * 8)
+        i += 1
+    }
+    a
+}
+
+/// Marshal up to 16 MS x64 arguments (4 register + 12 stack slots) for Vulkan entry points
+/// that take more than 8 parameters (`vkCmdPipelineBarrier` has 10).
+priv fn read_ms_args16(cpu: lysis.runtime.Cpu) -> [u64; 16] needs { std.Unsafe } {
+    let a: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        a[i] = cpu.words[lysis.thunk.abi.guest_int_word(.MS, i)]
+        i += 1
+    }
+    let rsp = cpu.gpr(4)
+    let sbase = lysis.thunk.abi.guest_stack_base(.MS)
+    while i < 16 {
         a[i] = lysis.runtime.read_mem_u64(rsp + sbase + (i - 4) * 8)
         i += 1
     }
@@ -228,7 +247,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             running = false
         } else if rip >= vk_base && rip < tramp_end {
             let id = (rip - vk_base) / API_STRIDE
-            let args = read_ms_args(cpu)
+            let args = read_ms_args16(cpu)
             let ret = dispatch_vulkan(vk, id, args, vk_base)
             api_calls += 1
             if trace {

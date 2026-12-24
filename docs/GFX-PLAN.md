@@ -258,6 +258,15 @@ blindly:
 (fake HWND `0x10001`; the real window is the shim's), and `GetProcAddress` now falls back to
 the Vulkan export table so `GetProcAddress(vulkan-1.dll, "vk…")` returns the right slot.
 
+### 9.2.1 More than 8 arguments
+
+Vulkan calls with >8 parameters (`vkCmdPipelineBarrier` takes 10) are marshalled in full: the PE
+runner's `read_ms_args16` collects the 4 register args plus 12 stack slots from the guest MS x64
+frame, `dispatch`/`call_host` carry `[u64; 16]` state words, and the emitted AAPCS64 host thunk
+places args 8..15 at `[sp+0..sp+56]` (80-byte frame, 16-byte aligned, LR saved at `[sp+64]`),
+calls the target with `blr`, restores LR/SP and returns. Previously only x0-x7 were passed, so
+`vkCmdPipelineBarrier` reached MoltenVK with garbage stack args and crashed with SIGBUS.
+
 ### 9.3 Sample ladder
 
 `tools/gfx/vk_clear.c` + `tools/gfx/build_samples.sh` (no Windows SDK; clang

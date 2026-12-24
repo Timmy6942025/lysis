@@ -1233,6 +1233,18 @@ pub fn plan_win32_surface(hwnd: u64, metal_layer: u64) -> MetalSurfacePlan {
 pub fn emit_host_thunk(mut b: lysis.emit.CodeBuf) {
     let s = lysis.emit.arm64.reg(0)
     let t = lysis.emit.arm64.reg(9)
+    let tmp = lysis.emit.arm64.reg(10)
+    let sp = lysis.isa.arm64.sp()
+    // AAPCS64 stack arguments: args 8..15 live in state words 9..16 (offsets 72..128) and go
+    // onto the callee stack at [sp+0..sp+56]; keep SP 16-byte aligned.
+    lysis.emit.arm64.sub_imm_x(mut b, sp, sp, 80)
+    lysis.emit.arm64.str_x(mut b, lysis.emit.arm64.reg(30), sp, 64)
+    let k: u64 = 0
+    while k < 8 {
+        lysis.emit.arm64.ldr_x(mut b, tmp, s, 72 + k * 8)
+        lysis.emit.arm64.str_x(mut b, tmp, sp, k * 8)
+        k += 1
+    }
     lysis.emit.arm64.ldr_x(mut b, t, s, 0)
     lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(1), s, 16)
     lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(2), s, 24)
@@ -1242,7 +1254,10 @@ pub fn emit_host_thunk(mut b: lysis.emit.CodeBuf) {
     lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(6), s, 56)
     lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(7), s, 64)
     lysis.emit.arm64.ldr_x(mut b, s, s, 8)
-    lysis.emit.arm64.br(mut b, t)
+    lysis.emit.arm64.blr(mut b, t)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(30), sp, 64)
+    lysis.emit.arm64.add_imm_x(mut b, sp, sp, 80)
+    lysis.emit.arm64.ret_default(mut b)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1253,13 +1268,13 @@ pub fn emit_host_thunk(mut b: lysis.emit.CodeBuf) {
 /// Trampoline slot stride in the PE runner's slot table (must match `lysis.win32.API_STRIDE`).
 pub const TRAMP_STRIDE: u64 = 16
 
-priv fn call_host(lib: Library, thunk: lysis.runtime.Region, target: u64, args: [u64; 8]) -> u64
+priv fn call_host(lib: Library, thunk: lysis.runtime.Region, target: u64, args: [u64; 16]) -> u64
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     let _ = lib
     let c = lysis.runtime.Cpu.new()
     c.words[0] = target
     let i: u64 = 0
-    while i < 8 {
+    while i < 16 {
         c.words[i + 1] = args[i]
         i += 1
     }
@@ -1289,7 +1304,7 @@ priv fn host_ext_count(lib: Library, thunk: lysis.runtime.Region, target: u64) -
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     let scratch = lysis.gfx.metal.scratch()
     lysis.runtime.write_mem_u32(scratch, 0)
-    let a: [u64; 8] = [0, scratch, 0, 0, 0, 0, 0, 0]
+    let a: [u64; 16] = [0, scratch, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let rc = call_host(lib, thunk, target, a).to_i32()
     if rc != VK_SUCCESS && rc != VK_INCOMPLETE { return 0 }
     lysis.runtime.read_mem_u32(scratch)
@@ -1308,7 +1323,7 @@ priv fn write_ext_props(p: u64, name: str, version: u32) needs { std.Unsafe } {
 /// `vkEnumerateInstanceExtensionProperties` with the synthetic `VK_KHR_win32_surface` entry
 /// appended so Windows-built DXVK/VKD3D see the WSI they expect (its create call is rewritten
 /// to the Metal surface by `dispatch`).
-priv fn enumerate_instance_ext(lib: Library, thunk: lysis.runtime.Region, target: u64, args: [u64; 8]) -> u64
+priv fn enumerate_instance_ext(lib: Library, thunk: lysis.runtime.Region, target: u64, args: [u64; 16]) -> u64
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     let count_ptr = args[1]
     let props = args[2]
@@ -1323,7 +1338,7 @@ priv fn enumerate_instance_ext(lib: Library, thunk: lysis.runtime.Region, target
     let scratch = lysis.gfx.metal.scratch()
     let want = if cap > 1 { cap - 1 } else { 0 }
     lysis.runtime.write_mem_u32(scratch, want)
-    let a: [u64; 8] = [args[0], scratch, if want > 0 { props } else { 0 }, args[3], 0, 0, 0, 0]
+    let a: [u64; 16] = [args[0], scratch, if want > 0 { props } else { 0 }, args[3], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let rc = call_host(lib, thunk, target, a).to_i32()
     let got = lysis.runtime.read_mem_u32(scratch)
     let total = if cap > 1 { got } else { 0 }
@@ -1339,7 +1354,7 @@ priv fn enumerate_instance_ext(lib: Library, thunk: lysis.runtime.Region, target
 /// Dispatch one guest Vulkan call: intercepts proc-address queries, instance creation,
 /// Win32 presentation support, the Win32 surface rewrite (NSWindow/CAMetalLayer), and pumps
 /// AppKit events around acquire/present. Everything else forwards straight to MoltenVK.
-pub fn dispatch(lib: Library, thunk: lysis.runtime.Region, id: u16, args: [u64; 8], vk_base: u64) -> u64
+pub fn dispatch(lib: Library, thunk: lysis.runtime.Region, id: u16, args: [u64; 16], vk_base: u64) -> u64
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     let name = name_of(id)
     if name == "vkGetInstanceProcAddr" { return proc_addr_slot(.Any, args[1], vk_base) }
@@ -1361,7 +1376,7 @@ pub fn dispatch(lib: Library, thunk: lysis.runtime.Region, id: u16, args: [u64; 
         let hwnd = if ci != 0 { lysis.runtime.read_mem_u64(ci + 32) } else { 0 }
         let layer_ci = lysis.gfx.metal.metal_surface_ci(hwnd, 0, 0)
         if layer_ci == 0 { return VK_ERROR_INITIALIZATION_FAILED.to_i64().to_u64() }
-        let a: [u64; 8] = [args[0], layer_ci, args[2], args[3], 0, 0, 0, 0]
+        let a: [u64; 16] = [args[0], layer_ci, args[2], args[3], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         return call_host(lib, thunk, target, a)
     }
     if name == "vkAcquireNextImageKHR" || name == "vkQueuePresentKHR" {
