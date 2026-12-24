@@ -102,7 +102,10 @@ priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
     let start: u64 = if i.op is .Cmp || i.op is .Test || i.op is .Push || i.op is .Jcc || i.op is .Jmp || i.op is .Call {
         0
     } else if i.op is .Mov || i.op is .Movzx || i.op is .Movsx || i.op is .Movsxd || i.op is .Lea {
-        1
+        match i.ops[0] {
+            .Reg(_) => 1
+            _ => 0
+        }
     } else {
         0
     }
@@ -776,10 +779,6 @@ pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
     let mem_write = false
     let b: u64 = 0
     while b < cfg.nblocks {
-        if !cfg.blocks[b].in_loop {
-            b += 1
-            continue
-        }
         let cnt = cfg.blocks[b].count
         let i: u64 = 0
         while i < cnt {
@@ -875,7 +874,7 @@ pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
             }
             let ob: u64 = 0
             while ob < cfg.nblocks {
-                if ob != h && cfg.blocks[ob].in_loop {
+                if ob != h {
                     let oi: u64 = 0
                     let ocount = cfg.blocks[ob].count
                     while oi < ocount {
