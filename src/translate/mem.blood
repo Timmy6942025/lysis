@@ -1,84 +1,1080 @@
 /// Memory lowering seam (W1-8): effective address, loads/stores, TSO ordering, push/pop,
-/// FS/GS. `translate_mem` returns true when this seam handled the instruction; the Tier-0
-/// memory helpers below are working and used by the spine fallback translator.
+/// leave, xchg/cmpxchg/xadd, locked RMW, string ops, FS/GS segment bases.
+///
+/// TSO scheme (see docs/decisions/0005-tso.md):
+///   - Every guest load is emitted as LDAR (LDARB/LDARH/LDAR W/LDAR X), every guest store as
+///     STLR (STLRB/STLRH/STLR W/STLR X). That gives x86 TSO's Load-Load, Load-Store and
+///     Store-Store ordering without any explicit fence.
+///   - Atomic read-modify-write (xchg with memory, cmpxchg, xadd, lock-prefixed ALU and
+///     inc/dec/neg/not) uses ARMv8.1 LSE acquire-release atomics (SWPAL, CASAL, LDADDAL,
+///     LDSETAL, LDCLRAL, LDEORAL) with the same byte/half/word/doubleword size suffix. The
+///     rare locked neg/not use an LDAXR/STLXR loop.
+///
+/// The Tier-0 helpers `emit_ea`, `emit_load`, `emit_store` keep their frozen signatures and
+/// are TSO-ordered; `emit_ea_ex`, `emit_load_ex`, `emit_store_ex` add the address-size
+/// override flag for callers that have the full instruction prefix.
 namespace lysis.translate.mem
 
-pub fn translate_mem(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
-    let _ = insn
-    let _ = b
-    false
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.ArmReg(lysis.isa.x86.XReg.code(r))
 }
 
-/// Compute an x86 memory operand's effective address into `out`.
-pub fn emit_ea(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg) -> () {
-    let x17 = lysis.isa.arm64.r(17)
-    if m.rip_rel {
-        let target: i64 = rip.to_i64() + len.to_i64() + m.disp
-        lysis.emit.arm64.mov_imm_x(mut b, out, target.to_u64())
+priv fn rb(rg: lysis.isa.arm64.ArmReg) -> u32 {
+    let v: u64 = rg
+    v.to_u32() & 31
+}
+
+priv fn r(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(n)
+}
+
+// ---------------------------------------------------------------------------
+// TSO primitives (raw encodings verified against Apple clang 21)
+// ---------------------------------------------------------------------------
+
+/// LDAR of width `size` (1/2/4/8) into `rt` from [rn].
+@overflow(wrap)
+priv fn e_ldar(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xC8DF_FC00
+    } else if size == 4 {
+        0x88DF_FC00
+    } else if size == 2 {
+        0x48DF_FC00
     } else {
-        let base = lysis.isa.arm64.r(lysis.isa.x86.XReg.code(m.base))
-        if m.has_index {
-            let idx = lysis.isa.arm64.r(lysis.isa.x86.XReg.code(m.index))
-            lysis.emit.arm64.add_reg_lsl_x(mut b, out, base, idx, m.scale.to_u64())
+        0x08DF_FC00
+    }
+    b.emit32(base | (rb(rn) << 5) | rb(rt))
+}
+
+/// STLR of width `size` (1/2/4/8) from `rt` to [rn].
+@overflow(wrap)
+priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xC89F_FC00
+    } else if size == 4 {
+        0x889F_FC00
+    } else if size == 2 {
+        0x489F_FC00
+    } else {
+        0x089F_FC00
+    }
+    b.emit32(base | (rb(rn) << 5) | rb(rt))
+}
+
+/// SWPAL: old = [rn]; [rn] = rs_new; result in rt_old.
+@overflow(wrap)
+priv fn e_swpal(mut b: lysis.emit.CodeBuf, rs_new: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF8E0_8000
+    } else if size == 4 {
+        0xB8E0_8000
+    } else if size == 2 {
+        0x78E0_8000
+    } else {
+        0x38E0_8000
+    }
+    b.emit32(base | (rb(rs_new) << 16) | (rb(rn) << 5) | rb(rt_old))
+}
+
+/// CASAL: compare rs_exp with [rn]; if equal store rt_new; old value returned in rs_exp.
+@overflow(wrap)
+priv fn e_casal(mut b: lysis.emit.CodeBuf, rs_exp: lysis.isa.arm64.ArmReg, rt_new: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xC8E0_FC00
+    } else if size == 4 {
+        0x88E0_FC00
+    } else if size == 2 {
+        0x48E0_FC00
+    } else {
+        0x08E0_FC00
+    }
+    b.emit32(base | (rb(rs_exp) << 16) | (rb(rn) << 5) | rb(rt_new))
+}
+
+/// LDADDAL: old = [rn]; [rn] = old + rs_val; result in rt_old.
+@overflow(wrap)
+priv fn e_ldaddal(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF8E0_0000
+    } else if size == 4 {
+        0xB8E0_0000
+    } else if size == 2 {
+        0x78E0_0000
+    } else {
+        0x38E0_0000
+    }
+    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+}
+
+/// LDSETAL: old = [rn]; [rn] = old | rs_val; result in rt_old.
+@overflow(wrap)
+priv fn e_ldsetal(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF8E0_3000
+    } else if size == 4 {
+        0xB8E0_3000
+    } else if size == 2 {
+        0x78E0_3000
+    } else {
+        0x38E0_3000
+    }
+    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+}
+
+/// LDCLRAL: old = [rn]; [rn] = old & ~rs_val; result in rt_old.
+@overflow(wrap)
+priv fn e_ldclral(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF8E0_1000
+    } else if size == 4 {
+        0xB8E0_1000
+    } else if size == 2 {
+        0x78E0_1000
+    } else {
+        0x38E0_1000
+    }
+    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+}
+
+/// LDEORAL: old = [rn]; [rn] = old ^ rs_val; result in rt_old.
+@overflow(wrap)
+priv fn e_ldeoral(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF8E0_2000
+    } else if size == 4 {
+        0xB8E0_2000
+    } else if size == 2 {
+        0x78E0_2000
+    } else {
+        0x38E0_2000
+    }
+    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+}
+
+/// LDAXR (load-acquire exclusive) of width `size`.
+@overflow(wrap)
+priv fn e_ldaxr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xC85F_FC00
+    } else if size == 4 {
+        0x885F_FC00
+    } else if size == 2 {
+        0x485F_FC00
+    } else {
+        0x085F_FC00
+    }
+    b.emit32(base | (rb(rn) << 5) | rb(rt))
+}
+
+/// STLXR (store-release exclusive) of width `size`; status (0/1) in Ws.
+@overflow(wrap)
+priv fn e_stlxr(mut b: lysis.emit.CodeBuf, status: lysis.isa.arm64.ArmReg, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xC80F_FC00
+    } else if size == 4 {
+        0x880F_FC00
+    } else if size == 2 {
+        0x480F_FC00
+    } else {
+        0x080F_FC00
+    }
+    b.emit32(base | (rb(status) << 16) | (rb(rn) << 5) | rb(rt))
+}
+
+// ---------------------------------------------------------------------------
+// Branch placeholder patching
+// ---------------------------------------------------------------------------
+
+priv fn emit_cbz_at(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg) -> u64 {
+    let at = b.len()
+    lysis.emit.arm64.cbz_x_here(mut b, rt, 0)
+    at
+}
+
+@overflow(wrap)
+priv fn patch_cbz(mut b: lysis.emit.CodeBuf, at: u64, rt: lysis.isa.arm64.ArmReg, target: u64) {
+    let delta = target.to_i64() - at.to_i64()
+    let imm19 = ((delta >> 2) & 0x7FFFF).to_u32()
+    b.set_word(at, 0xB400_0000 | (imm19 << 5) | rb(rt))
+}
+
+priv fn emit_cbnz_at(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg) -> u64 {
+    let at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, rt, 0)
+    at
+}
+
+@overflow(wrap)
+priv fn patch_cbnz(mut b: lysis.emit.CodeBuf, at: u64, rt: lysis.isa.arm64.ArmReg, target: u64) {
+    let delta = target.to_i64() - at.to_i64()
+    let imm19 = ((delta >> 2) & 0x7FFFF).to_u32()
+    b.set_word(at, 0xB500_0000 | (imm19 << 5) | rb(rt))
+}
+
+// ---------------------------------------------------------------------------
+// Effective address
+// ---------------------------------------------------------------------------
+
+/// Compute an x86 memory operand's effective address into `out` (64-bit address size,
+/// FS/GS base applied). Keeps the frozen Tier-0 signature.
+pub fn emit_ea(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg) -> () {
+    emit_ea_full(mut b, m, rip, len, out, false, true)
+}
+
+/// Effective address with the 0x67 address-size override (`addr32` truncates the offset
+/// computation to 32 bits) and FS/GS segment base applied.
+pub fn emit_ea_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, addr32: bool) -> () {
+    emit_ea_full(mut b, m, rip, len, out, addr32, true)
+}
+
+priv fn emit_ea_full(
+    mut b: lysis.emit.CodeBuf,
+    m: lysis.isa.x86.MemOperand,
+    rip: u64,
+    len: u8,
+    out: lysis.isa.arm64.ArmReg,
+    addr32: bool,
+    use_seg: bool,
+) -> () {
+    let x16 = r(16)
+    let x17 = r(17)
+    let scr = if rb(out) == 17 { x16 } else { x17 }
+    if m.rip_rel {
+        // RIP-relative: displacement is relative to the end of the instruction.
+        let target: i64 = rip.to_i64() + len.to_i64() + m.disp
+        let tv = if addr32 { target.to_u64() & 0xFFFF_FFFF } else { target.to_u64() }
+        lysis.emit.arm64.mov_imm_x(mut b, out, tv)
+    } else {
+        let base = r(lysis.isa.x86.XReg.code(m.base))
+        if addr32 {
+            // 32-bit address size: compute base + index<<scale + disp modulo 2^32.
+            lysis.emit.arm64.mov_reg_w(mut b, out, base)
+            if m.has_index {
+                let idx = r(lysis.isa.x86.XReg.code(m.index))
+                lysis.emit.arm64.lsl_imm_w(mut b, scr, idx, m.scale.to_u64())
+                lysis.emit.arm64.add_reg_w(mut b, out, out, scr)
+            }
+            if m.disp != 0 {
+                lysis.emit.arm64.mov_imm_w(mut b, scr, m.disp.to_u32())
+                lysis.emit.arm64.add_reg_w(mut b, out, out, scr)
+            }
         } else {
-            lysis.emit.arm64.mov_reg_x(mut b, out, base)
+            if m.has_index {
+                let idx = r(lysis.isa.x86.XReg.code(m.index))
+                lysis.emit.arm64.add_reg_lsl_x(mut b, out, base, idx, m.scale.to_u64())
+            } else {
+                lysis.emit.arm64.mov_reg_x(mut b, out, base)
+            }
+            if m.disp > 0 {
+                if m.disp <= 4095 {
+                    lysis.emit.arm64.add_imm_x(mut b, out, out, m.disp.to_u64())
+                } else {
+                    lysis.emit.arm64.mov_imm_x(mut b, scr, m.disp.to_u64())
+                    lysis.emit.arm64.add_reg_x(mut b, out, out, scr)
+                }
+            } else if m.disp < 0 {
+                let d = - m.disp
+                if d <= 4095 {
+                    lysis.emit.arm64.sub_imm_x(mut b, out, out, d.to_u64())
+                } else {
+                    lysis.emit.arm64.mov_imm_x(mut b, scr, d.to_u64())
+                    lysis.emit.arm64.sub_reg_x(mut b, out, out, scr)
+                }
+            }
         }
-        if m.disp > 0 {
-            if m.disp <= 4095 {
-                lysis.emit.arm64.add_imm_x(mut b, out, out, m.disp.to_u64())
-            } else {
-                lysis.emit.arm64.mov_imm_x(mut b, x17, m.disp.to_u64())
-                lysis.emit.arm64.add_reg_x(mut b, out, out, x17)
-            }
-        } else if m.disp < 0 {
-            let d = - m.disp
-            if d <= 4095 {
-                lysis.emit.arm64.sub_imm_x(mut b, out, out, d.to_u64())
-            } else {
-                lysis.emit.arm64.mov_imm_x(mut b, x17, d.to_u64())
-                lysis.emit.arm64.sub_reg_x(mut b, out, out, x17)
-            }
+    }
+    if use_seg {
+        let seg = lysis.isa.x86.Segment.code(m.seg)
+        if seg == 5 {
+            lysis.emit.arm64.ldr_x(mut b, scr, r(28), lysis.runtime.OFF_FS_BASE)
+            lysis.emit.arm64.add_reg_x(mut b, out, out, scr)
+        } else if seg == 6 {
+            lysis.emit.arm64.ldr_x(mut b, scr, r(28), lysis.runtime.OFF_GS_BASE)
+            lysis.emit.arm64.add_reg_x(mut b, out, out, scr)
         }
     }
 }
 
-/// Load `size` bytes from the x86 memory operand into `out`.
+// ---------------------------------------------------------------------------
+// TSO loads and stores
+// ---------------------------------------------------------------------------
+
+/// Load `size` bytes from the x86 memory operand into `out` with LDAR ordering.
 /// `signed` sign-extends 8/16-bit loads into the 32-bit lane (`sxtb_w`/`sxth_w`); callers
 /// extending to 64 bits apply `sxtw_x` themselves.
 pub fn emit_load(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool) -> () {
-    emit_ea(mut b, m, rip, len, out)
+    emit_load_ex(mut b, m, rip, len, out, size, signed, false)
+}
+
+priv fn emit_load_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool, addr32: bool) -> () {
+    let x16 = r(16)
+    let x17 = r(17)
+    let tmp = if rb(out) == 16 { x17 } else { x16 }
+    emit_ea_full(mut b, m, rip, len, tmp, addr32, true)
+    e_ldar(mut b, out, tmp, size)
     if signed {
         if size <= 1 {
-            lysis.emit.arm64.ldrb_w(mut b, out, out, 0)
             lysis.emit.arm64.sxtb_w(mut b, out, out)
         } else if size == 2 {
-            lysis.emit.arm64.ldrh_w(mut b, out, out, 0)
             lysis.emit.arm64.sxth_w(mut b, out, out)
-        } else {
-            lysis.emit.arm64.ldr_w(mut b, out, out, 0)
         }
-    } else if size == 8 {
-        lysis.emit.arm64.ldr_x(mut b, out, out, 0)
-    } else if size == 4 {
-        lysis.emit.arm64.ldr_w(mut b, out, out, 0)
-    } else if size == 2 {
-        lysis.emit.arm64.ldrh_w(mut b, out, out, 0)
-    } else {
-        lysis.emit.arm64.ldrb_w(mut b, out, out, 0)
     }
 }
 
-/// Store `size` bytes from `src` to the x86 memory operand (plain store; W1-8 adds TSO).
+/// Store `size` bytes from `src` with STLR ordering.
 pub fn emit_store(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, size: u8) -> () {
-    let x16 = lysis.isa.arm64.r(16)
-    emit_ea(mut b, m, rip, len, x16)
-    if size == 8 {
-        lysis.emit.arm64.str_x(mut b, src, x16, 0)
-    } else if size == 4 {
-        lysis.emit.arm64.str_w(mut b, src, x16, 0)
-    } else if size == 2 {
-        lysis.emit.arm64.strh_w(mut b, src, x16, 0)
+    emit_store_ex(mut b, m, rip, len, src, size, false)
+}
+
+pub fn emit_store_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, size: u8, addr32: bool) -> () {
+    let x16 = r(16)
+    if rb(src) == 17 {
+        // The EA computation uses X17 as a scratch register; stash the value first.
+        lysis.emit.arm64.sub_imm_x(mut b, r(31), r(31), 16)
+        lysis.emit.arm64.str_x(mut b, src, r(31), 0)
+        emit_ea_full(mut b, m, rip, len, x16, addr32, true)
+        lysis.emit.arm64.ldr_x(mut b, src, r(31), 0)
+        lysis.emit.arm64.add_imm_x(mut b, r(31), r(31), 16)
     } else {
-        lysis.emit.arm64.strb_w(mut b, src, x16, 0)
+        emit_ea_full(mut b, m, rip, len, x16, addr32, true)
     }
+    e_stlr(mut b, src, x16, size)
+}
+
+/// Explicit fence helper for later seams: 0 = full (DMB ISH), 1 = load (DMB ISHLD),
+/// 2 = store (DMB ISHST).
+pub fn emit_fence(mut b: lysis.emit.CodeBuf, kind: u8) -> () {
+    if kind == 1 {
+        lysis.emit.arm64.dmb_ishld(mut b)
+    } else if kind == 2 {
+        lysis.emit.arm64.dmb_ishst(mut b)
+    } else {
+        lysis.emit.arm64.dmb_ish(mut b)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+// ---------------------------------------------------------------------------
+
+pub fn translate_mem(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+    if b.remaining() < 512 {
+        return false
+    }
+    let a32 = insn.prefix.addr_size == 4
+    match insn.op {
+        .Mov => tr_mov(insn, a32, mut b)
+        .Movzx => tr_mov_ext(insn, a32, false, mut b)
+        .Movsx => tr_mov_ext(insn, a32, true, mut b)
+        .Movsxd => tr_movsxd(insn, a32, mut b)
+        .Lea => tr_lea(insn, a32, mut b)
+        .Push => tr_push(insn, a32, mut b)
+        .Pop => tr_pop(insn, a32, mut b)
+        .Leave => tr_leave(insn, mut b)
+        .Xchg => tr_xchg(insn, a32, mut b)
+        .Cmpxchg => tr_cmpxchg(insn, a32, mut b)
+        .Xadd => tr_xadd(insn, a32, mut b)
+        .Movs => tr_string(insn, 0, mut b)
+        .Stos => tr_string(insn, 1, mut b)
+        .Lods => tr_string(insn, 2, mut b)
+        .Scas => tr_string(insn, 3, mut b)
+        .Cmps => tr_string(insn, 4, mut b)
+        .Add => if insn.prefix.lock { tr_locked(insn, a32, .Add, mut b) } else { false }
+        .Sub => if insn.prefix.lock { tr_locked(insn, a32, .Sub, mut b) } else { false }
+        .And => if insn.prefix.lock { tr_locked(insn, a32, .And, mut b) } else { false }
+        .Or => if insn.prefix.lock { tr_locked(insn, a32, .Or, mut b) } else { false }
+        .Xor => if insn.prefix.lock { tr_locked(insn, a32, .Xor, mut b) } else { false }
+        .Inc => if insn.prefix.lock { tr_locked(insn, a32, .Inc, mut b) } else { false }
+        .Dec => if insn.prefix.lock { tr_locked(insn, a32, .Dec, mut b) } else { false }
+        .Neg => if insn.prefix.lock { tr_locked(insn, a32, .Neg, mut b) } else { false }
+        .Not => if insn.prefix.lock { tr_locked(insn, a32, .Not, mut b) } else { false }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mov / Movzx / Movsx / Movsxd / Lea
+// ---------------------------------------------------------------------------
+
+/// Load a 1/2/4/8-byte value into a guest GPR respecting x86 width rules: 8/16-bit writes
+/// preserve the upper bits of the destination, 32-bit writes zero-extend.
+priv fn load_to_gpr(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, d: lysis.isa.arm64.ArmReg, w: u8, a32: bool) -> () {
+    let x16 = r(16)
+    let x17 = r(17)
+    if w == 1 || w == 2 {
+        emit_ea_full(mut b, m, rip, len, x16, a32, true)
+        e_ldar(mut b, x17, x16, w)
+        if w == 1 {
+            lysis.emit.arm64.lsr_imm_x(mut b, d, d, 8)
+            lysis.emit.arm64.lsl_imm_x(mut b, d, d, 8)
+        } else {
+            lysis.emit.arm64.lsr_imm_x(mut b, d, d, 16)
+            lysis.emit.arm64.lsl_imm_x(mut b, d, d, 16)
+        }
+        lysis.emit.arm64.orr_reg_x(mut b, d, d, x17)
+    } else {
+        emit_ea_full(mut b, m, rip, len, x16, a32, true)
+        e_ldar(mut b, d, x16, w)
+    }
+}
+
+priv fn store_imm(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, v: i64, w: u8, a32: bool) -> () {
+    let x16 = r(16)
+    let x17 = r(17)
+    emit_ea_full(mut b, m, rip, len, x16, a32, true)
+    if w == 8 {
+        lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
+    } else {
+        lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32())
+    }
+    e_stlr(mut b, x17, x16, w)
+}
+
+priv fn tr_mov(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let w = n.prefix.op_size
+    match n.ops[0] {
+        .Reg(rd) => {
+            match n.ops[1] {
+                .Mem(m) => {
+                    load_to_gpr(mut b, m, n.rip, n.len, arm(rd), w, a32)
+                    true
+                }
+                _ => false
+            }
+        }
+        .Mem(m) => {
+            match n.ops[1] {
+                .Reg(rs) => {
+                    emit_store_ex(mut b, m, n.rip, n.len, arm(rs), w, a32)
+                    true
+                }
+                .Imm(v) => {
+                    store_imm(mut b, m, n.rip, n.len, v, w, a32)
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+priv fn tr_mov_ext(n: lysis.ir.Insn, a32: bool, signed: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let w = n.prefix.op_size
+    let ssz = if n.src_size == 0 { n.prefix.op_size } else { n.src_size }
+    match n.ops[0] {
+        .Reg(rd) => {
+            let d = arm(rd)
+            match n.ops[1] {
+                .Mem(m) => {
+                    emit_load_ex(mut b, m, n.rip, n.len, d, ssz, signed, a32)
+                    if signed && w == 8 {
+                        lysis.emit.arm64.sxtw_x(mut b, d, d)
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+priv fn tr_movsxd(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let w: u8 = if n.prefix.rex_w() { 8 } else { 4 }
+    match n.ops[0] {
+        .Reg(rd) => {
+            let d = arm(rd)
+            match n.ops[1] {
+                .Mem(m) => {
+                    emit_load_ex(mut b, m, n.rip, n.len, d, 4, false, a32)
+                    if w == 8 {
+                        lysis.emit.arm64.sxtw_x(mut b, d, d)
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+priv fn tr_lea(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    match n.ops[0] {
+        .Reg(rd) => {
+            match n.ops[1] {
+                .Mem(m) => {
+                    // LEA ignores segment overrides.
+                    emit_ea_full(mut b, m, n.rip, n.len, r(16), a32, false)
+                    if n.prefix.op_size == 8 {
+                        lysis.emit.arm64.mov_reg_x(mut b, arm(rd), r(16))
+                    } else {
+                        lysis.emit.arm64.mov_reg_w(mut b, arm(rd), r(16))
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stack: push / pop / leave
+// ---------------------------------------------------------------------------
+
+priv fn tr_push(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let x4 = r(4)
+    let x16 = r(16)
+    let x17 = r(17)
+    match n.ops[0] {
+        .Reg(rs) => {
+            let s = arm(rs)
+            if rb(s) == 4 {
+                // push rsp stores the pre-decrement stack pointer.
+                lysis.emit.arm64.mov_reg_x(mut b, x16, x4)
+                lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
+                e_stlr(mut b, x16, x4, 8)
+            } else {
+                lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
+                e_stlr(mut b, s, x4, 8)
+            }
+            true
+        }
+        .Imm(v) => {
+            lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
+            lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
+            e_stlr(mut b, x17, x4, 8)
+            true
+        }
+        .Mem(m) => {
+            // Operand is fetched from the original stack pointer before the decrement.
+            emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+            e_ldar(mut b, x17, x16, 8)
+            lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
+            e_stlr(mut b, x17, x4, 8)
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn tr_pop(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let x4 = r(4)
+    let x16 = r(16)
+    let x17 = r(17)
+    match n.ops[0] {
+        .Reg(rd) => {
+            let d = arm(rd)
+            if rb(d) == 4 {
+                // pop rsp: the loaded value becomes RSP (no increment survives).
+                e_ldar(mut b, x16, x4, 8)
+                lysis.emit.arm64.mov_reg_x(mut b, x4, x16)
+            } else {
+                e_ldar(mut b, x16, x4, 8)
+                lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
+                lysis.emit.arm64.mov_reg_x(mut b, d, x16)
+            }
+            true
+        }
+        .Mem(m) => {
+            e_ldar(mut b, x16, x4, 8)
+            lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
+            // Destination address is computed after the increment; stash the value so the
+            // EA scratch registers are free.
+            lysis.emit.arm64.sub_imm_x(mut b, r(31), r(31), 16)
+            lysis.emit.arm64.str_x(mut b, x16, r(31), 0)
+            emit_ea_full(mut b, m, n.rip, n.len, x17, a32, true)
+            lysis.emit.arm64.ldr_x(mut b, x16, r(31), 0)
+            lysis.emit.arm64.add_imm_x(mut b, r(31), r(31), 16)
+            e_stlr(mut b, x16, x17, 8)
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn tr_leave(n: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+    let _ = n
+    let x4 = r(4)
+    let x5 = r(5)
+    lysis.emit.arm64.mov_reg_x(mut b, x4, x5)
+    e_ldar(mut b, x5, x4, 8)
+    lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
+    true
+}
+
+
+// ---------------------------------------------------------------------------
+// Xchg with memory
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct MemReg {
+    m: lysis.isa.x86.MemOperand
+    reg: lysis.isa.x86.XReg
+    ok: bool
+}
+
+priv fn blank_mem() -> lysis.isa.x86.MemOperand {
+    lysis.isa.x86.MemOperand {
+        base: lysis.isa.x86.XReg.Rax
+        index: lysis.isa.x86.XReg.Rax
+        has_index: false
+        scale: 0
+        disp: 0
+        seg: lysis.isa.x86.Segment.None
+        size: 1
+        rip_rel: false
+    }
+}
+
+/// Extract the memory operand and register operand of a two-operand instruction.
+priv fn pick_mem_reg(n: lysis.ir.Insn) -> MemReg {
+    match n.ops[0] {
+        .Mem(m) => {
+            match n.ops[1] {
+                .Reg(rs) => MemReg { m: m, reg: rs, ok: true }
+                _ => MemReg { m: m, reg: lysis.isa.x86.XReg.Rax, ok: false }
+            }
+        }
+        .Reg(rs) => {
+            match n.ops[1] {
+                .Mem(m) => MemReg { m: m, reg: rs, ok: true }
+                _ => MemReg { m: blank_mem(), reg: rs, ok: false }
+            }
+        }
+        _ => MemReg { m: blank_mem(), reg: lysis.isa.x86.XReg.Rax, ok: false }
+    }
+}
+
+priv fn tr_xchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let mr = pick_mem_reg(n)
+    if !mr.ok {
+        return false
+    }
+    let m = mr.m
+    let w = n.prefix.op_size
+    let x16 = r(16)
+    let x17 = r(17)
+    let s = arm(mr.reg)
+    emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+    e_swpal(mut b, s, x17, x16, w)
+    if w == 1 || w == 2 {
+        let sh: u64 = if w == 1 { 8 } else { 16 }
+        lysis.emit.arm64.lsr_imm_x(mut b, s, s, sh)
+        lysis.emit.arm64.lsl_imm_x(mut b, s, s, sh)
+        lysis.emit.arm64.orr_reg_x(mut b, s, s, x17)
+    } else if w == 4 {
+        lysis.emit.arm64.mov_reg_w(mut b, s, x17)
+    } else {
+        lysis.emit.arm64.mov_reg_x(mut b, s, x17)
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Cmpxchg (always atomic on memory)
+// ---------------------------------------------------------------------------
+
+priv fn tr_cmpxchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let mr = pick_mem_reg(n)
+    if !mr.ok {
+        return false
+    }
+    let m = mr.m
+    let w: u8 = if m.size == 1 || m.size == 2 || m.size == 4 || m.size == 8 { m.size } else { n.prefix.op_size }
+    let x0 = r(0)
+    let x16 = r(16)
+    let x17 = r(17)
+    let xzr = lysis.isa.arm64.xzr()
+    let s = arm(mr.reg)
+    emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+    if w == 1 || w == 2 {
+        let sh: u64 = if w == 1 { 8 } else { 16 }
+        lysis.emit.arm64.mov_reg_x(mut b, x17, x0)
+        if w == 1 {
+            lysis.emit.arm64.uxtb_w(mut b, x17, x17)
+        } else {
+            lysis.emit.arm64.uxth_w(mut b, x17, x17)
+        }
+        e_casal(mut b, x17, s, x16, w)
+        // flags = AL/AX - old (ZF exact; SF/CF/OF approximate, see 0005-tso.md)
+        lysis.emit.arm64.mov_reg_x(mut b, x16, x0)
+        if w == 1 {
+            lysis.emit.arm64.uxtb_w(mut b, x16, x16)
+        } else {
+            lysis.emit.arm64.uxth_w(mut b, x16, x16)
+        }
+        lysis.emit.arm64.subs_reg_x(mut b, xzr, x16, x17)
+        lysis.emit.arm64.b_cond_here(mut b, .Eq, 12)
+        // mismatch: low byte/word of RAX = old value, upper bits preserved
+        lysis.emit.arm64.lsr_imm_x(mut b, x0, x0, sh)
+        lysis.emit.arm64.lsl_imm_x(mut b, x0, x0, sh)
+        lysis.emit.arm64.orr_reg_x(mut b, x0, x0, x17)
+    } else if w == 4 {
+        lysis.emit.arm64.mov_reg_w(mut b, x17, x0)
+        e_casal(mut b, x17, s, x16, 4)
+        lysis.emit.arm64.subs_reg_w(mut b, xzr, x0, x17)
+        lysis.emit.arm64.b_cond_here(mut b, .Eq, 4)
+        lysis.emit.arm64.mov_reg_w(mut b, x0, x17)
+    } else {
+        lysis.emit.arm64.mov_reg_x(mut b, x17, x0)
+        e_casal(mut b, x17, s, x16, 8)
+        lysis.emit.arm64.subs_reg_x(mut b, xzr, x0, x17)
+        lysis.emit.arm64.b_cond_here(mut b, .Eq, 4)
+        lysis.emit.arm64.mov_reg_x(mut b, x0, x17)
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Xadd (mem, reg)
+// ---------------------------------------------------------------------------
+
+priv fn tr_xadd(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+    let w = n.prefix.op_size
+    match n.ops[0] {
+        .Mem(m) => {
+            match n.ops[1] {
+                .Reg(rs) => {
+                    let s = arm(rs)
+                    let x16 = r(16)
+                    let x17 = r(17)
+                    emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+                    e_ldaddal(mut b, s, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.adds_reg_x(mut b, x16, x17, s)
+                        lysis.emit.arm64.mov_reg_x(mut b, s, x17)
+                    } else if w == 4 {
+                        lysis.emit.arm64.adds_reg_w(mut b, x16, x17, s)
+                        lysis.emit.arm64.mov_reg_w(mut b, s, x17)
+                    } else {
+                        let sh: u64 = if w == 1 { 8 } else { 16 }
+                        lysis.emit.arm64.lsr_imm_x(mut b, x16, x17, sh)
+                        lysis.emit.arm64.lsl_imm_x(mut b, x16, x16, sh)
+                        lysis.emit.arm64.orr_reg_x(mut b, x16, x16, s)
+                        lysis.emit.arm64.lsl_imm_x(mut b, x16, x16, 32)
+                        lysis.emit.arm64.lsr_imm_x(mut b, x16, x16, 32)
+                        lysis.emit.arm64.tst_reg_w(mut b, x16, x16)
+                        lysis.emit.arm64.lsr_imm_x(mut b, s, s, sh)
+                        lysis.emit.arm64.lsl_imm_x(mut b, s, s, sh)
+                        lysis.emit.arm64.orr_reg_x(mut b, s, s, x17)
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Locked read-modify-write ALU ops
+// ---------------------------------------------------------------------------
+
+priv fn tr_locked(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, mut b: lysis.emit.CodeBuf) -> bool {
+    let .Mem(m) = n.ops[0] else { return false }
+    let w = n.prefix.op_size
+    let x16 = r(16)
+    let x17 = r(17)
+    let xzr = lysis.isa.arm64.xzr()
+    emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+    match n.ops[1] {
+        .Reg(rs) => {
+            let s = arm(rs)
+            match op {
+                .Add => {
+                    e_ldaddal(mut b, s, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.adds_reg_x(mut b, x17, x17, s)
+                    } else {
+                        lysis.emit.arm64.adds_reg_w(mut b, x17, x17, s)
+                    }
+                    true
+                }
+                .Sub => {
+                    if w == 8 { lysis.emit.arm64.sub_reg_x(mut b, x17, xzr, s) } else { lysis.emit.arm64.sub_reg_w(mut b, x17, xzr, s) }
+                    e_ldaddal(mut b, x17, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.subs_reg_x(mut b, xzr, x17, s)
+                    } else {
+                        lysis.emit.arm64.subs_reg_w(mut b, xzr, x17, s)
+                    }
+                    true
+                }
+                .And => {
+                    if w == 8 { lysis.emit.arm64.mvn_x(mut b, x17, s) } else { lysis.emit.arm64.mvn_w(mut b, x17, s) }
+                    e_ldclral(mut b, x17, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.ands_reg_x(mut b, x17, x17, s)
+                    } else {
+                        lysis.emit.arm64.ands_reg_w(mut b, x17, x17, s)
+                    }
+                    true
+                }
+                .Or => {
+                    e_ldsetal(mut b, s, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.orr_reg_x(mut b, x17, x17, s)
+                        lysis.emit.arm64.tst_reg_x(mut b, x17, x17)
+                    } else {
+                        lysis.emit.arm64.orr_reg_w(mut b, x17, x17, s)
+                        lysis.emit.arm64.tst_reg_w(mut b, x17, x17)
+                    }
+                    true
+                }
+                .Xor => {
+                    e_ldeoral(mut b, s, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.eor_reg_x(mut b, x17, x17, s)
+                        lysis.emit.arm64.tst_reg_x(mut b, x17, x17)
+                    } else {
+                        lysis.emit.arm64.eor_reg_w(mut b, x17, x17, s)
+                        lysis.emit.arm64.tst_reg_w(mut b, x17, x17)
+                    }
+                    true
+                }
+                _ => tr_locked_loop(n, a32, op, m, w, mut b)
+            }
+        }
+        .Imm(v) => {
+            match op {
+                .Add => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
+                    e_ldaddal(mut b, x17, x17, x16, w)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, v.to_u64())
+                    if w == 8 {
+                        lysis.emit.arm64.adds_reg_x(mut b, x17, x17, x16)
+                    } else {
+                        lysis.emit.arm64.adds_reg_w(mut b, x17, x17, x16)
+                    }
+                    true
+                }
+                .Sub => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, (- v).to_u64())
+                    e_ldaddal(mut b, x17, x17, x16, w)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, v.to_u64())
+                    if w == 8 {
+                        lysis.emit.arm64.subs_reg_x(mut b, xzr, x17, x16)
+                    } else {
+                        lysis.emit.arm64.subs_reg_w(mut b, xzr, x17, x16)
+                    }
+                    true
+                }
+                .And => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, (~ v).to_u64())
+                    e_ldclral(mut b, x17, x17, x16, w)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, v.to_u64())
+                    if w == 8 {
+                        lysis.emit.arm64.ands_reg_x(mut b, x17, x17, x16)
+                    } else {
+                        lysis.emit.arm64.ands_reg_w(mut b, x17, x17, x16)
+                    }
+                    true
+                }
+                .Or => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
+                    e_ldsetal(mut b, x17, x17, x16, w)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, v.to_u64())
+                    if w == 8 {
+                        lysis.emit.arm64.orr_reg_x(mut b, x17, x17, x16)
+                        lysis.emit.arm64.tst_reg_x(mut b, x17, x17)
+                    } else {
+                        lysis.emit.arm64.orr_reg_w(mut b, x17, x17, x16)
+                        lysis.emit.arm64.tst_reg_w(mut b, x17, x17)
+                    }
+                    true
+                }
+                .Xor => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
+                    e_ldeoral(mut b, x17, x17, x16, w)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, v.to_u64())
+                    if w == 8 {
+                        lysis.emit.arm64.eor_reg_x(mut b, x17, x17, x16)
+                        lysis.emit.arm64.tst_reg_x(mut b, x17, x17)
+                    } else {
+                        lysis.emit.arm64.eor_reg_w(mut b, x17, x17, x16)
+                        lysis.emit.arm64.tst_reg_w(mut b, x17, x17)
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        .None => {
+            match op {
+                .Inc => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, 1)
+                    e_ldaddal(mut b, x17, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.adds_imm_x(mut b, x17, x17, 1)
+                    } else {
+                        lysis.emit.arm64.adds_imm_w(mut b, x17, x17, 1)
+                    }
+                    true
+                }
+                .Dec => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, 0xFFFF_FFFF_FFFF_FFFF)
+                    e_ldaddal(mut b, x17, x17, x16, w)
+                    if w == 8 {
+                        lysis.emit.arm64.subs_imm_x(mut b, x17, x17, 1)
+                    } else {
+                        lysis.emit.arm64.subs_imm_w(mut b, x17, x17, 1)
+                    }
+                    true
+                }
+                _ => tr_locked_loop(n, a32, op, m, w, mut b)
+            }
+        }
+        _ => false
+    }
+}
+
+/// Locked neg/not (and other unary forms): LDAXR/STLXR retry loop using a spare guest
+/// register saved on the host stack as the exclusive status register.
+priv fn tr_locked_loop(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, m: lysis.isa.x86.MemOperand, w: u8, mut b: lysis.emit.CodeBuf) -> bool {
+    if op != .Neg && op != .Not {
+        return false
+    }
+    let x16 = r(16)
+    let x17 = r(17)
+    let xzr = lysis.isa.arm64.xzr()
+    let bcode = lysis.isa.x86.XReg.code(m.base)
+    let icode = lysis.isa.x86.XReg.code(m.index)
+    let spare_n: u64 = if bcode != 15 && (! m.has_index || icode != 15) { 15 } else { 14 }
+    let spare = r(spare_n)
+    lysis.emit.arm64.sub_imm_x(mut b, r(31), r(31), 16)
+    lysis.emit.arm64.str_x(mut b, spare, r(31), 0)
+    emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x17, x16, w)
+    if op == .Neg {
+        if w == 8 {
+            lysis.emit.arm64.subs_reg_x(mut b, x17, xzr, x17)
+        } else {
+            lysis.emit.arm64.subs_reg_w(mut b, x17, xzr, x17)
+        }
+    } else {
+        if w == 8 {
+            lysis.emit.arm64.mvn_x(mut b, x17, x17)
+        } else {
+            lysis.emit.arm64.mvn_w(mut b, x17, x17)
+        }
+    }
+    e_stlxr(mut b, spare, x17, x16, w)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, spare, loop_at.to_i64() - retry_at.to_i64())
+    lysis.emit.arm64.ldr_x(mut b, spare, r(31), 0)
+    lysis.emit.arm64.add_imm_x(mut b, r(31), r(31), 16)
+    true
+}
+
+// ---------------------------------------------------------------------------
+// String operations (movs/stos/lods/scas/cmps). DF is assumed clear: Tier-1 has no
+// CLD/STD support yet, and RFLAGS bit 10 is not tracked inside a block.
+// ---------------------------------------------------------------------------
+
+/// Emit one string-op iteration. kind: 0 movs, 1 stos, 2 lods, 3 scas, 4 cmps.
+priv fn emit_string_body(mut b: lysis.emit.CodeBuf, kind: u8, w: u8) -> () {
+    if kind == 0 {
+        e_ldar(mut b, r(17), r(6), w)
+        e_stlr(mut b, r(17), r(7), w)
+        lysis.emit.arm64.add_imm_x(mut b, r(6), r(6), w.to_u64())
+        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+    } else if kind == 1 {
+        e_stlr(mut b, r(0), r(7), w)
+        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+    } else if kind == 2 {
+        e_ldar(mut b, r(17), r(6), w)
+        if w == 8 {
+            lysis.emit.arm64.mov_reg_x(mut b, r(0), r(17))
+        } else if w == 4 {
+            lysis.emit.arm64.mov_reg_w(mut b, r(0), r(17))
+        } else {
+            let sh: u64 = if w == 1 { 8 } else { 16 }
+            lysis.emit.arm64.lsr_imm_x(mut b, r(0), r(0), sh)
+            lysis.emit.arm64.lsl_imm_x(mut b, r(0), r(0), sh)
+            lysis.emit.arm64.orr_reg_x(mut b, r(0), r(0), r(17))
+        }
+        lysis.emit.arm64.add_imm_x(mut b, r(6), r(6), w.to_u64())
+    } else if kind == 3 {
+        e_ldar(mut b, r(17), r(7), w)
+        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+        let xzr = lysis.isa.arm64.xzr()
+        if w == 8 {
+            lysis.emit.arm64.subs_reg_x(mut b, xzr, r(0), r(17))
+        } else if w == 4 {
+            lysis.emit.arm64.subs_reg_w(mut b, xzr, r(0), r(17))
+        } else {
+            lysis.emit.arm64.mov_reg_x(mut b, r(16), r(0))
+            if w == 1 {
+                lysis.emit.arm64.uxtb_w(mut b, r(16), r(16))
+            } else {
+                lysis.emit.arm64.uxth_w(mut b, r(16), r(16))
+            }
+            lysis.emit.arm64.subs_reg_x(mut b, xzr, r(16), r(17))
+        }
+    } else {
+        e_ldar(mut b, r(16), r(6), w)
+        e_ldar(mut b, r(17), r(7), w)
+        if w == 8 {
+            lysis.emit.arm64.subs_reg_x(mut b, lysis.isa.arm64.xzr(), r(16), r(17))
+        } else {
+            lysis.emit.arm64.subs_reg_w(mut b, lysis.isa.arm64.xzr(), r(16), r(17))
+        }
+        lysis.emit.arm64.add_imm_x(mut b, r(6), r(6), w.to_u64())
+        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+    }
+}
+
+/// Emit the REP counter loop wrapper. stop is None for plain REP, or Some(cond) where the
+/// loop stops when cond holds after an iteration (REPE/REPNE).
+priv fn emit_rep_loop(mut b: lysis.emit.CodeBuf, kind: u8, w: u8, stop: u8) -> () {
+    let x1 = r(1)
+    let at = emit_cbz_at(mut b, x1)
+    emit_string_body(mut b, kind, w)
+    lysis.emit.arm64.sub_imm_x(mut b, x1, x1, 1)
+    if stop != 0 {
+        let c: lysis.isa.arm64.Cond = if stop == 1 { .Ne } else { .Eq }
+        let skip_at = b.len()
+        lysis.emit.arm64.b_cond_here(mut b, c, 0)
+        lysis.emit.arm64.b_here(mut b, at.to_i64() - b.len().to_i64())
+        let after = b.len()
+        patch_cbz(mut b, at, x1, after)
+        lysis.emit.arm64.b_cond_patch(mut b, skip_at, c, after)
+    } else {
+        lysis.emit.arm64.b_here(mut b, at.to_i64() - b.len().to_i64())
+        let after = b.len()
+        patch_cbz(mut b, at, x1, after)
+    }
+}
+
+priv fn tr_string(n: lysis.ir.Insn, kind: u8, mut b: lysis.emit.CodeBuf) -> bool {
+    let w = n.prefix.op_size
+    if w != 1 && w != 2 && w != 4 && w != 8 {
+        return false
+    }
+    let rep = n.prefix.rep
+    let uses_cond = kind == 3 || kind == 4
+    if rep == 0xF3 {
+        if uses_cond {
+            emit_rep_loop(mut b, kind, w, 1)
+        } else {
+            emit_rep_loop(mut b, kind, w, 0)
+        }
+    } else if rep == 0xF2 && uses_cond {
+        emit_rep_loop(mut b, kind, w, 2)
+    } else {
+        emit_string_body(mut b, kind, w)
+    }
+    true
 }

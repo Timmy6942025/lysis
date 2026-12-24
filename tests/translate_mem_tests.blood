@@ -1,0 +1,856 @@
+/// W1-8 memory + TSO seam tests: effective address, TSO loads/stores, widths and
+/// extensions, FS/GS bases, address-size override, push/pop/leave, xchg/cmpxchg/locked RMW,
+/// and two-thread TSO litmus tests.
+namespace lysis.tests.mem
+
+priv fn run(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
+}
+
+priv fn fresh() -> lysis.runtime.Cpu {
+    lysis.runtime.Cpu.new()
+}
+
+test "mem: 64-bit mov store and load round-trip (TSO)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // movabs rax, 0x1122334455667788 ; mov [rdi], rax ; xor rax, rax ; mov rax, [rdi] ; ret
+            let code: [u8] = [0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x07, 0x48, 0x31, 0xC0, 0x48, 0x8B, 0x07, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1122334455667788
+            assert lysis.runtime.read_u64(d, 0) == 0x1122334455667788
+        }
+    }
+}
+
+test "mem: byte store, 8-bit load preserves upper bits, movzx and movsx" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // mov al, 0xAB ; mov [rdi], al ; mov eax, 0x1234 ; mov al, [rdi] ; ret
+            let code: [u8] = [0xB0, 0xAB, 0x88, 0x07, 0xB8, 0x34, 0x12, 0x00, 0x00, 0x8A, 0x07, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x12AB
+            // movzx eax, byte [rdi] ; ret
+            let zcode: [u8] = [0x0F, 0xB6, 0x07, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            let r2 = run(zcode, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0xAB
+            // movsx eax, byte [rdi] ; ret
+            let scode: [u8] = [0x0F, 0xBE, 0x07, 0xC3]
+            let c3 = fresh()
+            c3.set_gpr(7, d.base)
+            let r3 = run(scode, mut c3, 64)
+            assert r3.ok
+            assert c3.gpr(0) == 0xFFFFFFAB
+        }
+    }
+}
+
+test "mem: 16-bit and 32-bit store/load widths" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // mov word [rdi], 0x1234 ; movzx eax, word [rdi] ; ret
+            let wcode: [u8] = [0x66, 0xC7, 0x07, 0x34, 0x12, 0x0F, 0xB7, 0x07, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(wcode, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1234
+            assert lysis.runtime.read_u64(d, 0) == 0x1234
+            // mov dword [rdi], 0x89ABCDEF ; mov eax, [rdi] ; ret
+            let dcode: [u8] = [0xC7, 0x07, 0xEF, 0xCD, 0xAB, 0x89, 0x8B, 0x07, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            let r2 = run(dcode, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0x89ABCDEF
+            // movsxd rax, dword [rdi] ; ret  (0x89ABCDEF sign-extends)
+            let mcode: [u8] = [0x48, 0x63, 0x07, 0xC3]
+            let c3 = fresh()
+            c3.set_gpr(7, d.base)
+            let r3 = run(mcode, mut c3, 64)
+            assert r3.ok
+            assert c3.gpr(0) == 0xFFFFFFFF89ABCDEF
+        }
+    }
+}
+
+test "mem: SIB base + index*scale + disp" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 40, 0xCAFE_1234)
+            // mov rax, [rdi + rsi*8 + 16] ; ret
+            let code: [u8] = [0x48, 0x8B, 0x44, 0xF7, 0x10, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            cpu.set_gpr(6, 3)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0xCAFE_1234
+        }
+    }
+}
+
+test "mem: RIP-relative load" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0x108, 0xDEADBEEF)
+            // mov rax, [rip + 1] ; ret  at rip = d.base + 0x100
+            // target = rip + 7 + 1 = d.base + 0x108
+            let code: [u8] = [0x48, 0x8B, 0x05, 0x01, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = fresh()
+            let r = lysis.runtime.run_snippet(code, d.base + 0x100, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0xDEADBEEF
+        }
+    }
+}
+
+test "mem: FS and GS segment bases" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0x20, 0xF5F5)
+            lysis.runtime.write_u64(d, 0x30, 0x65E5)
+            // mov rax, fs:[rbx] ; ret
+            let fcode: [u8] = [0x64, 0x48, 0x8B, 0x03, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(3, 0x20)
+            cpu.set_fs_base(d.base)
+            let r = run(fcode, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0xF5F5
+            // mov rax, gs:[rbx] ; ret
+            let gcode: [u8] = [0x65, 0x48, 0x8B, 0x03, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(3, 0x30)
+            c2.set_gs_base(d.base)
+            let r2 = run(gcode, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0x65E5
+        }
+    }
+}
+
+test "mem: address-size override truncates offset to 32 bits" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0x20, 0x3232)
+            // mov rax, fs:[ebx] ; ret  with rbx = 0x1_0000_0020 -> offset 0x20
+            let code: [u8] = [0x64, 0x67, 0x48, 0x8B, 0x03, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(3, 0x1_0000_0020)
+            cpu.set_fs_base(d.base)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x3232
+        }
+    }
+}
+
+test "mem: push imm, push rsp, pop, pop mem with RSP" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0x800, 0)
+            // push 0x1234 ; pop rax ; ret
+            let code: [u8] = [0x68, 0x34, 0x12, 0x00, 0x00, 0x58, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(4, d.base + 0x800)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1234
+            assert cpu.gpr(4) == d.base + 0x808
+            assert lysis.runtime.read_u64(d, 0x7F8) == 0x1234
+            // push rsp ; pop rbx ; ret  (pushes pre-decrement RSP)
+            lysis.runtime.write_u64(d, 0x800, 0)
+            let code2: [u8] = [0x54, 0x5B, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(4, d.base + 0x800)
+            let r2 = run(code2, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(3) == d.base + 0x800
+            assert c2.gpr(4) == d.base + 0x808
+        }
+    }
+}
+
+test "mem: pop to memory and leave" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // pop rbx ; ret : initial rsp=d+0x7F8 holding 0xCAFEBABE, d+0x800 = 0
+            lysis.runtime.write_u64(d, 0x7F8, 0xCAFEBABE)
+            lysis.runtime.write_u64(d, 0x800, 0)
+            let code: [u8] = [0x5B, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(4, d.base + 0x7F8)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(3) == 0xCAFEBABE
+            assert cpu.gpr(4) == d.base + 0x808
+            // pop rsp ; pop rbx ; ret : loaded value becomes RSP, later pops use it
+            lysis.runtime.write_u64(d, 0x300, d.base + 0x400)
+            lysis.runtime.write_u64(d, 0x400, 0x5A5A)
+            lysis.runtime.write_u64(d, 0x408, 0)
+            let code2: [u8] = [0x5C, 0x5B, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(4, d.base + 0x300)
+            let r2 = run(code2, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(3) == 0x5A5A
+            assert c2.gpr(4) == d.base + 0x410
+            // leave ; ret : rbp -> d+0x100 holding 0xBEEF, sentinel 0 at d+0x108
+            lysis.runtime.write_u64(d, 0x100, 0xBEEF)
+            lysis.runtime.write_u64(d, 0x108, 0)
+            let code2: [u8] = [0xC9, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(5, d.base + 0x100)
+            c2.set_gpr(4, d.base + 0x200)
+            let r2 = run(code2, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(5) == 0xBEEF
+            assert c2.gpr(4) == d.base + 0x110
+        }
+    }
+}
+
+test "mem: xchg with memory is atomic and width-correct" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0, 0x1111)
+            // xchg [rdi], rax ; ret
+            let code: [u8] = [0x48, 0x87, 0x07, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            cpu.set_gpr(0, 0x2222)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1111
+            assert lysis.runtime.read_u64(d, 0) == 0x2222
+            // 32-bit xchg [rdi], eax (zero-extends the loaded value into RAX)
+            lysis.runtime.write_u64(d, 0, 0x0000_0000_0000_0042)
+            let code32: [u8] = [0x87, 0x07, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            c2.set_gpr(0, 0x1_0000_0099)
+            let r2 = run(code32, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0x42
+            assert lysis.runtime.read_u64(d, 0) == 0x99
+        }
+    }
+}
+
+test "mem: cmpxchg 64/32/8-bit equal and unequal" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // equal case: EAX=5, EBX=9, mem=5 -> mem=9, ZF=1
+            lysis.runtime.write_u64(d, 0, 5)
+            // cmpxchg [rdi], ebx ; ret
+            let code: [u8] = [0x0F, 0xB1, 0x1F, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            cpu.set_gpr(0, 5)
+            cpu.set_gpr(3, 9)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert lysis.runtime.read_u64(d, 0) == 9
+            assert ((cpu.nzcv() >> 30) & 1) == 1
+            // unequal case: EAX=5, EBX=9, mem=7 -> mem stays 7, EAX=7, ZF=0
+            lysis.runtime.write_u64(d, 0, 7)
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            c2.set_gpr(0, 5)
+            c2.set_gpr(3, 9)
+            let r2 = run(code, mut c2, 64)
+            assert r2.ok
+            assert lysis.runtime.read_u64(d, 0) == 7
+            assert c2.gpr(0) == 7
+            assert ((c2.nzcv() >> 30) & 1) == 0
+            // 32-bit equal: EAX=7, EBX=0xAB, mem=7 -> mem=0xAB
+            lysis.runtime.write_u64(d, 0, 7)
+            let code32: [u8] = [0x0F, 0xB1, 0x1F, 0xC3]
+            let c3 = fresh()
+            c3.set_gpr(7, d.base)
+            c3.set_gpr(0, 7)
+            c3.set_gpr(3, 0xAB)
+            let r3 = run(code32, mut c3, 64)
+            assert r3.ok
+            assert lysis.runtime.read_u64(d, 0) == 0xAB
+            assert c3.gpr(0) == 7
+            // 8-bit unequal: RAX=0x12345605, BL=9, mem=7 -> RAX=0x12345607 (upper bits kept)
+            lysis.runtime.write_u64(d, 0, 7)
+            let code8: [u8] = [0x0F, 0xB0, 0x1F, 0xC3]
+            let c4 = fresh()
+            c4.set_gpr(7, d.base)
+            c4.set_gpr(0, 0x12345605)
+            c4.set_gpr(3, 0x99)
+            let r4 = run(code8, mut c4, 64)
+            assert r4.ok
+            assert lysis.runtime.read_u64(d, 0) == 7
+            assert c4.gpr(0) == 0x12345607
+            assert ((c4.nzcv() >> 30) & 1) == 0
+            // 8-bit equal: RAX=0x12345605, BL=0x99, mem=5 -> mem=0x99, RAX unchanged
+            lysis.runtime.write_u64(d, 0, 5)
+            let c5 = fresh()
+            c5.set_gpr(7, d.base)
+            c5.set_gpr(0, 0x12345605)
+            c5.set_gpr(3, 0x99)
+            let r5 = run(code8, mut c5, 64)
+            assert r5.ok
+            assert lysis.runtime.read_u64(d, 0) == 0x99
+            assert c5.gpr(0) == 0x12345605
+            assert ((c5.nzcv() >> 30) & 1) == 1
+        }
+    }
+}
+
+test "mem: locked add/sub/and/or/xor/inc on memory" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // lock add [rdi], rax
+            lysis.runtime.write_u64(d, 0, 5)
+            let add_code: [u8] = [0xF0, 0x48, 0x01, 0x07, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            cpu.set_gpr(0, 10)
+            let r = run(add_code, mut cpu, 64)
+            assert r.ok
+            assert lysis.runtime.read_u64(d, 0) == 15
+            // lock add qword [rdi], 5
+            let addimm_code: [u8] = [0xF0, 0x48, 0x83, 0x07, 0x05, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            let r2 = run(addimm_code, mut c2, 64)
+            assert r2.ok
+            assert lysis.runtime.read_u64(d, 0) == 20
+            // lock sub [rdi], rax (rax=3)
+            let sub_code: [u8] = [0xF0, 0x48, 0x29, 0x07, 0xC3]
+            let c3 = fresh()
+            c3.set_gpr(7, d.base)
+            c3.set_gpr(0, 3)
+            let r3 = run(sub_code, mut c3, 64)
+            assert r3.ok
+            assert lysis.runtime.read_u64(d, 0) == 17
+            // lock and [rdi], rax (rax=0xF)
+            let and_code: [u8] = [0xF0, 0x48, 0x21, 0x07, 0xC3]
+            let c4 = fresh()
+            c4.set_gpr(7, d.base)
+            c4.set_gpr(0, 0xF)
+            let r4 = run(and_code, mut c4, 64)
+            assert r4.ok
+            assert lysis.runtime.read_u64(d, 0) == 1
+            // lock or [rdi], rax (rax=0x30)
+            let or_code: [u8] = [0xF0, 0x48, 0x09, 0x07, 0xC3]
+            let c5 = fresh()
+            c5.set_gpr(7, d.base)
+            c5.set_gpr(0, 0x30)
+            let r5 = run(or_code, mut c5, 64)
+            assert r5.ok
+            assert lysis.runtime.read_u64(d, 0) == 0x31
+            // lock xor [rdi], rax (rax=0x01)
+            let xor_code: [u8] = [0xF0, 0x48, 0x31, 0x07, 0xC3]
+            let c6 = fresh()
+            c6.set_gpr(7, d.base)
+            c6.set_gpr(0, 0x01)
+            let r6 = run(xor_code, mut c6, 64)
+            assert r6.ok
+            assert lysis.runtime.read_u64(d, 0) == 0x30
+            // lock inc qword [rdi]
+            let inc_code: [u8] = [0xF0, 0x48, 0xFF, 0x07, 0xC3]
+            let c7 = fresh()
+            c7.set_gpr(7, d.base)
+            let r7 = run(inc_code, mut c7, 64)
+            assert r7.ok
+            assert lysis.runtime.read_u64(d, 0) == 0x31
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Two-thread TSO litmus tests.
+//
+// The shared runtime services in src/ffi/libc.blood are not `shareable`, so a
+// worker thread cannot reach them. These tests declare their own shareable
+// equivalents and a small run loop so each guest thread really executes its
+// translated ARM64 on a separate OS thread.
+// ---------------------------------------------------------------------------
+
+shareable extern service MMem {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+    fn pthread_jit_write_protect_np(enabled: i32) = "pthread_jit_write_protect_np"
+    fn sys_icache_invalidate(start: u64, len: u64) = "sys_icache_invalidate"
+    @indirect fn call_indirect(target: u64, mut state: [u64]) -> u64
+}
+
+@derive(Copy)
+priv struct TSlot {
+    rip: u64
+    off: u64
+    used: bool
+}
+
+priv fn mm_unmap(addr: u64, len: u64) needs { MMem } {
+    let _ = MMem.munmap(addr, len)
+}
+
+priv fn mm_write_code(codebase: u64, off: u64, b: lysis.emit.CodeBuf) needs { MMem, std.Unsafe } {
+    let n = lysis.emit.CodeBuf.len(b)
+    MMem.pthread_jit_write_protect_np(0)
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(codebase)
+    for i in 0..n {
+        p.byte_add(off + i).write(lysis.emit.CodeBuf.byte_at(b, i))
+    }
+    MMem.pthread_jit_write_protect_np(1)
+    MMem.sys_icache_invalidate(codebase + off, n)
+}
+
+/// Translate and run a guest snippet on this thread. Returns guest RAX at halt, or
+/// 0xFFFF_FFFF_FFFF_FFFx on a fault.
+priv fn tso_run(code: [u8], base_rip: u64, gprs: [u64; 16], max_steps: u64) -> u64 needs { MMem, std.Unsafe } {
+    let codebase = MMem.mmap(0, 65536, 7, 0x1802, -1, 0)
+    if codebase == std.u64.MAX {
+        return 0xFFFF_FFFF_FFFF_FFF0
+    }
+    defer mm_unmap(codebase, 65536)
+    let stack = MMem.mmap(0, 8192, 3, 0x1002, -1, 0)
+    if stack == std.u64.MAX {
+        return 0xFFFF_FFFF_FFFF_FFF1
+    }
+    defer mm_unmap(stack, 8192)
+    let st: [u64; 96] = [0; 96]
+    for i in 0..16 {
+        st[i] = gprs[i]
+    }
+    if st[4] == 0 {
+        st[4] = stack + 4096
+        let sp: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(stack)
+        sp.byte_add(4096).write(0)
+    }
+    let slots: [TSlot; 32] = [TSlot { rip: 0, off: 0, used: false }; 32]
+    let nslots: u64 = 0
+    let steps: u64 = 0
+    let write_off: u64 = 0
+    let buf = lysis.emit.CodeBuf.new()
+    let rip = base_rip
+    let result: u64 = 0xFFFF_FFFF_FFFF_FFF2
+    let running = true
+    while running {
+        if steps >= max_steps {
+            result = 0xFFFF_FFFF_FFFF_FFF2
+            running = false
+        } else if rip == 0 {
+            result = st[0]
+            running = false
+        } else if rip < base_rip || rip >= base_rip + code.len() {
+            result = 0xFFFF_FFFF_FFFF_FFF3
+            running = false
+        } else {
+            let host_off: u64 = 0
+            let found = false
+            for i in 0..nslots {
+                if slots[i].used && slots[i].rip == rip {
+                    host_off = slots[i].off
+                    found = true
+                }
+            }
+            let failed = false
+            if !found {
+                if nslots >= 32 {
+                    result = 0xFFFF_FFFF_FFFF_FFF4
+                    failed = true
+                    running = false
+                } else {
+                    let src_off = rip - base_rip
+                    let sub = code[src_off..code.len()]
+                    match lysis.translate.translate_block(sub, rip, mut buf) {
+                        .Ok(blk) => {
+                            let clen = blk.code_len.to_u64()
+                            if write_off + clen > 65536 {
+                                result = 0xFFFF_FFFF_FFFF_FFF5
+                                failed = true
+                                running = false
+                            } else {
+                                mm_write_code(codebase, write_off, buf)
+                                slots[nslots] = TSlot { rip: rip, off: write_off, used: true }
+                                nslots += 1
+                                host_off = write_off
+                                write_off += clen
+                            }
+                        }
+                        .Err(e) => {
+                            result = 0xFFFF_FFFF_FFFF_FFF6
+                            failed = true
+                            running = false
+                        }
+                    }
+                }
+            }
+            if !failed {
+                let next = MMem.call_indirect(codebase + host_off, mut st)
+                steps += 1
+                rip = next
+            }
+        }
+    }
+    result
+}
+
+priv fn producer_code() -> [u8; 38] {
+    // mov r10,1
+    // loop: mov rax,[rdx]; mov r9,r10; sub r9,1; cmp rax,r9; jne loop
+    //       mov [rdi],r10; mov [rsi],r10; add r10,1; cmp r10,r8; jle loop; ret
+    [0x49, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x02, 0x4D, 0x89, 0xD1,
+     0x49, 0x83, 0xE9, 0x01, 0x4C, 0x39, 0xC8, 0x75, 0xF1, 0x4C, 0x89, 0x17, 0x4C,
+     0x89, 0x16, 0x49, 0x83, 0xC2, 0x01, 0x4D, 0x39, 0xC2, 0x7E, 0xE2, 0xC3]
+}
+
+priv fn consumer_code() -> [u8; 44] {
+    // mov r10,1
+    // loop: mov rax,[rsi]; cmp rax,r10; jne loop; mov rax,[rdi]; cmp rax,r10; jne fail
+    //       mov [rdx],r10; add r10,1; cmp r10,r8; jle loop; ret
+    // fail: mov qword [r9],1; ret
+    [0x49, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x06, 0x4C, 0x39, 0xD0,
+     0x75, 0xF8, 0x48, 0x8B, 0x07, 0x4C, 0x39, 0xD0, 0x75, 0x0D, 0x4C, 0x89, 0x12,
+     0x49, 0x83, 0xC2, 0x01, 0x4D, 0x39, 0xC2, 0x7E, 0xE4, 0xC3, 0x49, 0xC7, 0x01,
+     0x01, 0x00, 0x00, 0x00, 0xC3]
+}
+
+priv fn sb_a_code() -> [u8; 11] {
+    // mov qword [rdi], 1 ; mov rax, [rsi] ; ret
+    [0x48, 0xC7, 0x07, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x06, 0xC3]
+}
+
+priv fn sb_b_code() -> [u8; 11] {
+    // mov qword [rsi], 1 ; mov rax, [rdi] ; ret
+    [0x48, 0xC7, 0x06, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x07, 0xC3]
+}
+
+priv fn run_producer(gprs: [u64; 16], max_steps: u64) -> u64 needs { MMem, std.Unsafe } {
+    tso_run(producer_code(), 0x1000, gprs, max_steps)
+}
+
+priv fn run_consumer(gprs: [u64; 16], max_steps: u64) -> u64 needs { MMem, std.Unsafe } {
+    tso_run(consumer_code(), 0x1000, gprs, max_steps)
+}
+
+priv fn run_sb_a(gprs: [u64; 16]) -> u64 needs { MMem, std.Unsafe } {
+    tso_run(sb_a_code(), 0x1000, gprs, 64)
+}
+
+priv fn run_sb_b(gprs: [u64; 16]) -> u64 needs { MMem, std.Unsafe } {
+    tso_run(sb_b_code(), 0x1000, gprs, 64)
+}
+
+priv fn sh_read(addr: u64, off: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+    p.byte_add(off).read()
+}
+
+priv fn sh_write(addr: u64, off: u64, v: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+    p.byte_add(off).write(v)
+}
+
+test "TSO: message passing across two threads never sees stale data" {
+    provide { std.Unsafe } {
+        provide { MMem, std.tasks.PoolTasks } {
+            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            if sh == std.u64.MAX { assert false; return }
+            defer mm_unmap(sh, 4096)
+            sh_write(sh, 0x00, 0)
+            sh_write(sh, 0x08, 0)
+            sh_write(sh, 0x10, 0)
+            sh_write(sh, 0x18, 0)
+            let n: u64 = 2000
+            let pa: [u64; 16] = [0; 16]
+            pa[7] = sh
+            pa[6] = sh + 0x08
+            pa[2] = sh + 0x10
+            pa[8] = n
+            let pb: [u64; 16] = [0; 16]
+            pb[7] = sh
+            pb[6] = sh + 0x08
+            pb[2] = sh + 0x10
+            pb[8] = n
+            pb[9] = sh + 0x18
+            scope {
+                let ta = fork { run_producer(pa, 400000) }
+                let tb = fork { run_consumer(pb, 400000) }
+                let ra = std.tasks.Task.join_ok(move ta)
+                let rb = std.tasks.Task.join_ok(move tb)
+                assert ra >= n - 1
+                assert rb == n
+            }
+            assert sh_read(sh, 0x18) == 0
+            assert sh_read(sh, 0x00) == n
+            assert sh_read(sh, 0x08) == n
+            assert sh_read(sh, 0x10) == n
+        }
+    }
+}
+
+test "TSO: store buffering yields legal outcomes" {
+    provide { std.Unsafe } {
+        provide { MMem, std.tasks.PoolTasks } {
+            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            if sh == std.u64.MAX { assert false; return }
+            defer mm_unmap(sh, 4096)
+            let iters: u64 = 40
+            let saw_00 = false
+            for i in 0..iters {
+                sh_write(sh, 0x00, 0)
+                sh_write(sh, 0x08, 0)
+                let ga: [u64; 16] = [0; 16]
+                ga[7] = sh
+                ga[6] = sh + 8
+                let gb: [u64; 16] = [0; 16]
+                gb[7] = sh
+                gb[6] = sh + 8
+                let ra: u64 = 0
+                let rb: u64 = 0
+                scope {
+                    let ta = fork { run_sb_a(ga) }
+                    let tb = fork { run_sb_b(gb) }
+                    ra = std.tasks.Task.join_ok(move ta)
+                    rb = std.tasks.Task.join_ok(move tb)
+                }
+                assert ra <= 1 && rb <= 1
+                if ra == 0 && rb == 0 { saw_00 = true }
+                assert sh_read(sh, 0x00) == 1
+                assert sh_read(sh, 0x08) == 1
+            }
+            let _ = saw_00
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic single-instruction harness: some forms (pop to memory, string ops,
+// locked neg/not) are not produced by the current Tier-0 decoder, so build the
+// Insn directly, wrap it in the standard block prologue/epilogue, and run it.
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct SOut {
+    rax: u64
+    rsi: u64
+    rdi: u64
+    rsp: u64
+    nzcv: u64
+    handled: bool
+}
+
+priv fn mk_mem_rdi(disp: i64, size: u8) -> lysis.isa.x86.MemOperand {
+    lysis.isa.x86.MemOperand {
+        base: lysis.isa.x86.XReg.Rdi
+        index: lysis.isa.x86.XReg.Rax
+        has_index: false
+        scale: 0
+        disp: disp
+        seg: lysis.isa.x86.Segment.None
+        size: size
+        rip_rel: false
+    }
+}
+
+priv fn mk_insn(
+    op: lysis.ir.OpKind,
+    ops: [lysis.isa.x86.Operand; 4],
+    op_size: u8,
+    rep: u8,
+    lock: bool,
+    rip: u64,
+) -> lysis.ir.Insn {
+    let pfx = lysis.isa.x86.Prefix.none()
+    pfx.op_size = op_size
+    pfx.rep = rep
+    pfx.lock = lock
+    lysis.ir.Insn {
+        len: 1
+        nops: 0
+        src_size: 0
+        op: op
+        cc: lysis.isa.x86.CondCode.O
+        prefix: pfx
+        ops: ops
+        imm: 0
+        disp: 0
+        rip: rip
+    }
+}
+
+priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, std.Unsafe } {
+    let buf = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.mov_reg_x(mut buf, lysis.isa.arm64.r(28), lysis.isa.arm64.r(0))
+    for i in 0..16 {
+        lysis.emit.arm64.ldr_x(mut buf, lysis.isa.arm64.r(i), lysis.isa.arm64.r(28), i * 8)
+    }
+    lysis.emit.arm64.ldr_x(mut buf, lysis.isa.arm64.r(17), lysis.isa.arm64.r(28), lysis.runtime.OFF_NZCV)
+    lysis.emit.arm64.msr_nzcv(mut buf, lysis.isa.arm64.r(17))
+    let handled = lysis.translate.mem.translate_mem(insn, mut buf)
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(i), lysis.isa.arm64.r(28), i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut buf, lysis.isa.arm64.r(17))
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(17), lysis.isa.arm64.r(28), lysis.runtime.OFF_NZCV)
+    lysis.emit.arm64.mov_imm_x(mut buf, lysis.isa.arm64.r(16), 0)
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(16), lysis.isa.arm64.r(28), lysis.runtime.OFF_RIP)
+    lysis.emit.arm64.mov_reg_x(mut buf, lysis.isa.arm64.r(0), lysis.isa.arm64.r(16))
+    lysis.emit.arm64.ret_default(mut buf)
+    if !handled {
+        return SOut { rax: 0, rsi: 0, rdi: 0, rsp: 0, nzcv: 0, handled: false }
+    }
+    let codebase = MMem.mmap(0, 4096, 7, 0x1802, -1, 0)
+    if codebase == std.u64.MAX {
+        return SOut { rax: 0, rsi: 0, rdi: 0, rsp: 0, nzcv: 0, handled: false }
+    }
+    defer mm_unmap(codebase, 4096)
+    mm_write_code(codebase, 0, buf)
+    let st: [u64; 96] = [0; 96]
+    for i in 0..16 {
+        st[i] = gprs[i]
+    }
+    let _ = MMem.call_indirect(codebase, mut st)
+    SOut { rax: st[0], rsi: st[6], rdi: st[7], rsp: st[4], nzcv: st[18], handled: true }
+}
+
+test "menu: string ops movs/stos/lods/scas/cmps and REP (synthetic)" {
+    provide { std.Unsafe } {
+        provide { MMem } {
+            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            if sh == std.u64.MAX { assert false; return }
+            defer mm_unmap(sh, 4096)
+            let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(sh)
+            p.byte_add(0).write(0xAB)
+            p.byte_add(1).write(0xCD)
+            p.byte_add(2).write(0xEF)
+            // movs (byte): [rsi] -> [rdi]
+            let none: lysis.isa.x86.Operand = .None
+            let ops: [lysis.isa.x86.Operand; 4] = [none, none, none, none]
+            let g: [u64; 16] = [0; 16]
+            g[6] = sh
+            g[7] = sh + 0x10
+            let o = run_synth(mk_insn(.Movs, ops, 1, 0, false, 0x1000), g)
+            assert o.handled
+            assert o.rsi == sh + 1
+            assert o.rdi == sh + 0x11
+            let q = std.ffi.Ptr.from_raw<u8>(sh)
+            assert q.byte_add(0x10).read() == 0xAB
+            // rep movsb of 3 bytes
+            let g2: [u64; 16] = [0; 16]
+            g2[1] = 3
+            g2[6] = sh
+            g2[7] = sh + 0x40
+            let o2 = run_synth(mk_insn(.Movs, ops, 1, 0xF3, false, 0x1000), g2)
+            assert o2.handled
+            assert o2.rsi == sh + 3
+            assert o2.rdi == sh + 0x43
+            assert q.byte_add(0x40).read() == 0xAB
+            assert q.byte_add(0x41).read() == 0xCD
+            assert q.byte_add(0x42).read() == 0xEF
+            // stosb: al -> [rdi]
+            let g3: [u64; 16] = [0; 16]
+            g3[0] = 0x5A
+            g3[7] = sh + 0x80
+            let o3 = run_synth(mk_insn(.Stos, ops, 1, 0, false, 0x1000), g3)
+            assert o3.handled
+            assert o3.rdi == sh + 0x81
+            assert q.byte_add(0x80).read() == 0x5A
+            // lodsb: [rsi] -> al, upper bits of RAX preserved
+            let g4: [u64; 16] = [0; 16]
+            g4[0] = 0x123400
+            g4[6] = sh
+            let o4 = run_synth(mk_insn(.Lods, ops, 1, 0, false, 0x1000), g4)
+            assert o4.handled
+            assert o4.rax == 0x1234AB
+            assert o4.rsi == sh + 1
+            // scasb equal sets ZF (nzcv bit 30)
+            let g5: [u64; 16] = [0; 16]
+            g5[0] = 0xAB
+            g5[7] = sh
+            let o5 = run_synth(mk_insn(.Scas, ops, 1, 0, false, 0x1000), g5)
+            assert o5.handled
+            assert ((o5.nzcv >> 30) & 1) == 1
+            assert o5.rdi == sh + 1
+            // cmpsb equal
+            let g6: [u64; 16] = [0; 16]
+            g6[6] = sh
+            g6[7] = sh + 0x10
+            let o6 = run_synth(mk_insn(.Cmps, ops, 1, 0, false, 0x1000), g6)
+            assert o6.handled
+            assert ((o6.nzcv >> 30) & 1) == 1
+            assert o6.rsi == sh + 1
+            assert o6.rdi == sh + 0x11
+        }
+    }
+}
+
+test "menu: pop to memory and locked neg/not (synthetic)" {
+    provide { std.Unsafe } {
+        provide { MMem } {
+            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            if sh == std.u64.MAX { assert false; return }
+            defer mm_unmap(sh, 4096)
+            let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(sh)
+            p.byte_add(0x100).write(0xCAFEBABE)
+            let m = mk_mem_rdi(0, 8)
+            let ops: [lysis.isa.x86.Operand; 4] = [.Mem(m), .None, .None, .None]
+            let g: [u64; 16] = [0; 16]
+            g[7] = sh + 0x200
+            g[4] = sh + 0x100
+            let o = run_synth(mk_insn(.Pop, ops, 8, 0, false, 0x1000), g)
+            assert o.handled
+            assert o.rsp == sh + 0x108
+            let q = std.ffi.Ptr.from_raw<u64>(sh)
+            assert q.byte_add(0x200).read() == 0xCAFEBABE
+            // locked neg qword [rdi]
+            p.byte_add(0x300).write(1)
+            let m2 = mk_mem_rdi(0, 8)
+            let ops2: [lysis.isa.x86.Operand; 4] = [.Mem(m2), .None, .None, .None]
+            let g2: [u64; 16] = [0; 16]
+            g2[7] = sh + 0x300
+            let o2 = run_synth(mk_insn(.Neg, ops2, 8, 0, true, 0x1000), g2)
+            assert o2.handled
+            assert q.byte_add(0x300).read() == 0xFFFF_FFFF_FFFF_FFFF
+            // locked not qword [rdi]
+            let g3: [u64; 16] = [0; 16]
+            g3[7] = sh + 0x300
+            let o3 = run_synth(mk_insn(.Not, ops2, 8, 0, true, 0x1000), g3)
+            assert o3.handled
+            assert q.byte_add(0x300).read() == 0
+        }
+    }
+}
