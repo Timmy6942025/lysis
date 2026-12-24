@@ -345,33 +345,61 @@ priv fn copy_pair_key(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> u64 {
     pi.skey | (pi.dkey << 32)
 }
 
+priv fn key_uses_reg(key: u64, reg: u64) -> bool {
+    if key == 0 { return false }
+    let base = ((key >> 1) & 0xFF)
+    if base != 0 && base - 1 == reg { return true }
+    let idx = ((key >> 9) & 0xFF)
+    idx != 0 && idx - 1 == reg
+}
+
+priv fn written_reg(n: lysis.ir.Insn) -> u64 {
+    match n.op {
+        .Add | .Sub | .And | .Or | .Xor | .Neg | .Not | .Lea => {
+            if n.nops >= 1 {
+                match n.ops[0] {
+                    .Reg(r) => { return lysis.isa.x86.XReg.code(r) }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    64
+}
+
 priv fn copy_safe_keep(n: lysis.ir.Insn) -> bool {
     match n.op {
-        .Cmp => {
-            if n.nops != 2 { return false }
+        .Cmp | .Test | .Add | .Sub | .And | .Or | .Xor => {
+            if n.nops != 2 || (n.prefix.op_size != 4 && n.prefix.op_size != 8) { return false }
             match n.ops[0] {
                 .Reg(_) => {
                     match n.ops[1] {
                         .Reg(_) => true
-                        .Imm(v) => v >= 0 && v <= 4095
+                        .Imm(v) => v >= -4095 && v <= 4095
                         _ => false
                     }
                 }
                 _ => false
             }
         }
-        .Test => {
-            if n.nops != 2 { return false }
+        .Neg | .Not => {
+            if n.nops < 1 || (n.prefix.op_size != 4 && n.prefix.op_size != 8) { return false }
             match n.ops[0] {
-                .Reg(_) => {
-                    match n.ops[1] {
-                        .Reg(_) => true
-                        _ => false
-                    }
+                .Reg(_) => true
+                _ => false
+            }
+        }
+        .Lea => {
+            if n.nops != 2 || n.prefix.addr_size != 8 { return false }
+            match n.ops[1] {
+                .Mem(m) => {
+                    !m.rip_rel && m.disp >= -4095 && m.disp <= 4095 && lysis.isa.x86.Segment.code(m.seg) == 0
                 }
                 _ => false
             }
         }
+        .Pcmpeqb | .Pxor | .Punpcklbw | .Punpcklwd | .Punpckhwd | .Pshufd | .Pand | .Paddq | .Movdqa | .Movdqu => true,
         .Nop | .Pause => true,
         _ => false
     }
@@ -427,6 +455,12 @@ priv fn copy_cache_plan(cfg: lysis.opt.ir.Cfg) -> [u64; 64] {
                     if !copy_safe_keep(ir1.insn) {
                         cur16 = 0
                         cur17 = 0
+                    } else {
+                        let wr = written_reg(ir1.insn)
+                        if wr < 16 {
+                            if key_uses_reg(cur16, wr) { cur16 = 0 }
+                            if key_uses_reg(cur17, wr) { cur17 = 0 }
+                        }
                     }
                 }
                 i += 1
@@ -586,11 +620,19 @@ priv fn fast_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
         _ => { return false }
     }
     if immv == 0xD4 {
+        if b.has_pshuf_consts() {
+            lysis.emit.arm64.vtbl(mut b, true, lysis.emit.arm64.vreg(d), lysis.emit.arm64.vreg(src), lysis.emit.arm64.vreg(30), 1)
+            return true
+        }
         if d != src { b.emit32(shuf_w(0x4EA01C00, d, src)) }
         b.emit32(0x6E04_0400u32 | (2u32 << 19) | (1u32 << 13) | (src.to_u32() << 5) | d.to_u32())
         return true
     }
     if immv == 0xF6 {
+        if b.has_pshuf_consts() {
+            lysis.emit.arm64.vtbl(mut b, true, lysis.emit.arm64.vreg(d), lysis.emit.arm64.vreg(src), lysis.emit.arm64.vreg(31), 1)
+            return true
+        }
         if d != src { b.emit32(shuf_w(0x4EA01C00, d, src)) }
         b.emit32(0x6E04_0400u32 | (0u32 << 19) | (2u32 << 13) | (src.to_u32() << 5) | d.to_u32())
         b.emit32(0x6E04_0400u32 | (2u32 << 19) | (3u32 << 13) | (src.to_u32() << 5) | d.to_u32())
@@ -861,6 +903,35 @@ priv fn direct_addr_possible(m: lysis.isa.x86.MemOperand, size: u8, disp: i64) -
         return disp >= -256 && disp <= 255
     }
     false
+}
+
+priv fn emit_const_imm(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, val: u64, w64: bool) {
+    if val <= 0xFFFF {
+        if w64 { lysis.emit.arm64.mov_imm_x(mut b, rd, val) } else { lysis.emit.arm64.mov_imm_w(mut b, rd, val.to_u32()) }
+        return
+    }
+    let site = b.len()
+    if w64 { lysis.emit.arm64.ldr_literal_x(mut b, rd, 0) } else { lysis.emit.arm64.ldr_literal_w(mut b, rd, 0) }
+    b.clit_push(site, rd, w64, val)
+}
+
+priv fn flush_const_lits(mut b: lysis.emit.CodeBuf) {
+    let n = b.clit_n()
+    if n == 0 { return }
+    if b.len() % 8 != 0 {
+        b.emit32(0xD503_201Fu32)
+    }
+    let i: u64 = 0
+    while i < n {
+        let site = b.clit_site(i)
+        let off = b.len()
+        let delta = off.to_i64() - site.to_i64()
+        let imm19 = ((delta >> 2).to_u32()) & 0x7FFFF
+        let base: u32 = if b.clit_w64(i) { 0x5800_0000 } else { 0x1800_0000 }
+        b.set_word(site, base | (imm19 << 5) | b.clit_reg(i).to_u32())
+        b.emit64(b.clit_val(i))
+        i += 1
+    }
 }
 
 priv fn emit_ld(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool) {
@@ -1307,7 +1378,7 @@ priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
                                 if mut_lhs { alu_rr3(mut b, op, w64, d, a, creg, dead) } else { alu_rr(mut b, op, w64, d, creg, dead) }
                             }
                             .None => {
-                                if w64 { lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64()) } else { lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32()) }
+                                emit_const_imm(mut b, x17, cv, w64)
                                 if mut_lhs { alu_rr3(mut b, op, w64, d, a, x17, dead) } else { alu_rr(mut b, op, w64, d, x17, dead) }
                             }
                         }
@@ -1348,7 +1419,7 @@ priv fn emit_imm_x_small(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, 
 }
 
 @overflow(wrap)
-priv fn fast_movd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is64: bool) -> bool {
+priv fn fast_movd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is64: bool, eaf: u64) -> bool {
     let esize: u32 = if is64 { 64 } else { 32 }
     let byte_sz: u8 = if is64 { 8 } else { 4 }
     let imm5: u32 = if is64 { 8 } else { 4 }
@@ -1358,7 +1429,7 @@ priv fn fast_movd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is64: bool) -> bo
     match n.ops[0] {
         .Xmm(dv) => {
             let d: u32 = dv.to_u32() & 31
-            if lysis.translate.sse.emit_movd_mem_vec(mut b, n, d.to_u64(), is64) {
+            if lysis.translate.sse.emit_movd_mem_vec(mut b, n, d.to_u64(), is64, eaf) {
                 return true
             }
             b.emit32(0x6F00_E400u32 | d)
@@ -1680,7 +1751,7 @@ priv fn region_hint(cfg: lysis.opt.ir.Cfg) -> u64 {
     let second: u64 = 64
     while r < 32 {
         let c: u64 = 31 - r
-        if ((used >> c) & 1) == 0 {
+        if c < 30 && ((used >> c) & 1) == 0 {
             if first == 64 {
                 first = c
             } else if second == 64 {
@@ -1918,7 +1989,7 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
                                 let mv = match cp_find(pool, cv) {
                                     .Some(cr) => cr
                                     .None => {
-                                        if w64 { lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64()) } else { lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32()) }
+                                        emit_const_imm(mut b, x17, cv, w64)
                                         x17
                                     }
                                 }
@@ -1930,7 +2001,7 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
                                 let mv = match cp_find(pool, cv) {
                                     .Some(cr) => cr
                                     .None => {
-                                        if w64 { lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64()) } else { lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32()) }
+                                        emit_const_imm(mut b, x17, cv, w64)
                                         x17
                                     }
                                 }
@@ -1963,7 +2034,7 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
                                 let mv = match cp_find(pool, cv) {
                                     .Some(cr) => cr
                                     .None => {
-                                        if w64 { lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64()) } else { lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32()) }
+                                        emit_const_imm(mut b, x17, cv, w64)
                                         x17
                                     }
                                 }
@@ -2000,7 +2071,8 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
                             true
                         }
                         .Imm(v) => {
-                            if w64 { lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64()) } else { lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32()) }
+                            let val = if w64 { v.to_u64() } else { v.to_u64() & 0xFFFF_FFFF }
+                            emit_const_imm(mut b, x17, val, w64)
                             if w64 { lysis.emit.arm64.csel_x(mut b, d, x17, d, cond) } else { lysis.emit.arm64.csel_w(mut b, d, x17, d, cond) }
                             true
                         }
@@ -2055,8 +2127,8 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
         .Pshufd => {
             if fast_pshufd(mut b, n) { true } else { lysis.translate.sse.translate_sse(n, mut b) }
         },
-        .Movd => fast_movd(mut b, n, false),
-        .Movq => fast_movd(mut b, n, true),
+        .Movd => fast_movd(mut b, n, false, eaf),
+        .Movq => fast_movd(mut b, n, true, eaf),
         .Comiss | .Comisd | .Ucomiss | .Ucomisd => false,
         _ => lysis.translate.sse.translate_sse_h(n, mut b, hint, eaf)
     }
@@ -2648,9 +2720,11 @@ let cpool = build_pool(cfg, 6)
         }
         bi += 1
     }
+    flush_const_lits(mut buf)
     let epi = buf.len()
     if cfg_has_vec(cfg) {
-        lysis.translate.sse.emit_v_epilogue(mut buf)
+        let vm = cfg_v_write_mask(cfg)
+        lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm & 0xFFFF_FFFF, vm >> 32)
     }
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
@@ -2804,6 +2878,104 @@ priv fn fn_ret_imm(n: lysis.ir.Insn) -> u64 {
 /// base/limit are materialized into X21/X20/X19 at region entry. `ret` pops the guest
 /// return address, verifies it against the shadow entry and branches straight to the host
 /// continuation; an empty/mismatched shadow entry exits through the shared IBTC fallback.
+priv fn cfg_pshuf_consts(cfg: lysis.opt.ir.Cfg) -> bool {
+    let found = false
+    let i: u64 = 0
+    while i < cfg.pre_n {
+        if !cfg_pshuf_const_check(cfg.pre[i].insn, mut found) { return false }
+        i += 1
+    }
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let j: u64 = 0
+        while j < cnt {
+            if !cfg_pshuf_const_check(cfg.blocks[b].insns[j].insn, mut found) { return false }
+            j += 1
+        }
+        b += 1
+    }
+    found
+}
+
+priv fn cfg_pshuf_const_check(n: lysis.ir.Insn, mut found: bool) -> bool {
+    if n.prefix.vex != 0 || n.prefix.l != 0 { return false }
+    let k: u64 = 0
+    while k < n.nops.to_u64() {
+        match n.ops[k] {
+            .Ymm(_) => { return false }
+            _ => {}
+        }
+        k += 1
+    }
+    if n.op is .Pshufd && n.nops >= 3 {
+        match n.ops[0] {
+            .Xmm(_) => {
+                match n.ops[1] {
+                    .Xmm(_) => {
+                        match n.ops[2] {
+                            .Imm(v) => {
+                                let im = v.to_u64() & 0xFF
+                                if im == 0xD4 || im == 0xF6 { found = true }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+priv fn zip_copy_pair(mut b: lysis.emit.CodeBuf, n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> bool {
+    if n1.prefix.vex != 0 || n2.prefix.vex != 0 || n1.prefix.l != 0 || n2.prefix.l != 0 { return false }
+    if !(n1.op is .Movdqa) || n1.nops != 2 { return false }
+    let a: u64 = match n1.ops[0] { .Xmm(r) => r, _ => { return false } }
+    let bb: u64 = match n1.ops[1] { .Xmm(r) => r, _ => { return false } }
+    let high: bool = if n2.op is .Punpcklwd { false } else if n2.op is .Punpckhwd { true } else { return false }
+    if n2.nops != 2 { return false }
+    match n2.ops[0] {
+        .Xmm(r) => { if r != a { return false } }
+        _ => { return false }
+    }
+    match n2.ops[1] {
+        .Xmm(r) => { if r != a { return false } }
+        _ => { return false }
+    }
+    lysis.translate.sse.emit_zip_same(mut b, high, 1, a, bb)
+    true
+}
+
+priv fn cfg_v_write_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            let n = cfg.blocks[b].insns[i].insn
+            match n.ops[0] {
+                .Xmm(r) => {
+                    lo |= 1u64 << (r & 15)
+                    if n.prefix.vex != 0 { hi |= 1u64 << (r & 15) }
+                }
+                .Ymm(r) => {
+                    lo |= 1u64 << (r & 15)
+                    hi |= 1u64 << (r & 15)
+                }
+                _ => {}
+            }
+            i += 1
+        }
+        b += 1
+    }
+    lo | (hi << 32)
+}
+
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
@@ -2898,6 +3070,19 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
+    let pshuf_use = cfg_pshuf_consts(cfg)
+    if pshuf_use {
+        lysis.emit.arm64.stp_q_pre(mut buf, lysis.emit.arm64.vreg(30), lysis.emit.arm64.vreg(31), lysis.isa.arm64.sp(), -32)
+        lysis.emit.arm64.mov_imm_x(mut buf, x16, 0x0706050403020100)
+        lysis.emit.arm64.vins_gen(mut buf, 64, 0, lysis.emit.arm64.vreg(30), x16)
+        lysis.emit.arm64.mov_imm_x(mut buf, x16, 0x0F0E0D0C07060504)
+        lysis.emit.arm64.vins_gen(mut buf, 64, 1, lysis.emit.arm64.vreg(30), x16)
+        lysis.emit.arm64.mov_imm_x(mut buf, x16, 0x070605040B0A0908)
+        lysis.emit.arm64.vins_gen(mut buf, 64, 0, lysis.emit.arm64.vreg(31), x16)
+        lysis.emit.arm64.mov_imm_x(mut buf, x16, 0x0F0E0D0C0F0E0D0C)
+        lysis.emit.arm64.vins_gen(mut buf, 64, 1, lysis.emit.arm64.vreg(31), x16)
+        buf.set_pshuf_consts(true)
+    }
     let cpi: u64 = 0
     while cpi < cpool.n {
         lysis.emit.arm64.mov_imm_x(mut buf, cp_reg(cpi), cpool.vals[cpi])
@@ -2923,8 +3108,43 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         hi += 1
     }
     let in_cache = copy_cache_plan(cfg)
-    let bi: u64 = 0
-    while bi < cfg.nblocks {
+    let ord: [u64; 64] = [0; 64]
+    let seen: [bool; 64] = [false; 64]
+    let stack: [u64; 64] = [0; 64]
+    let sp: u64 = 1
+    stack[0] = 0
+    let on: u64 = 0
+    while sp > 0 {
+        sp -= 1
+        let b = stack[sp]
+        if !seen[b] {
+            seen[b] = true
+            ord[on] = b
+            on += 1
+            let nsucc = cfg.blocks[b].nsucc.to_u64()
+            if nsucc == 2 {
+                let s0 = cfg.blocks[b].succ[0]
+                let s1 = cfg.blocks[b].succ[1]
+                if s0 != lysis.opt.ir.NO_BLOCK && s0 < cfg.nblocks && sp < 64 { stack[sp] = s0; sp += 1 }
+                if s1 != lysis.opt.ir.NO_BLOCK && s1 < cfg.nblocks && sp < 64 { stack[sp] = s1; sp += 1 }
+            } else if nsucc == 1 {
+                let s0 = cfg.blocks[b].succ[0]
+                if s0 != lysis.opt.ir.NO_BLOCK && s0 < cfg.nblocks && sp < 64 { stack[sp] = s0; sp += 1 }
+            }
+        }
+    }
+    let ob: u64 = 0
+    while ob < cfg.nblocks {
+        if !seen[ob] {
+            ord[on] = ob
+            on += 1
+        }
+        ob += 1
+    }
+    let oi: u64 = 0
+    while oi < on {
+        let bi = ord[oi]
+        let next_ord: u64 = if oi + 1 < on { ord[oi + 1] } else { 999 }
         boff[bi] = buf.len()
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
@@ -2969,6 +3189,8 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                     && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
                     if lysis.translate.sse.emit_mov16_pair(mut buf, ir1.insn, ir2.insn, vhint, 0) {
                         fused_pair = true
+                    } else if zip_copy_pair(mut buf, ir1.insn, ir2.insn) {
+                        fused_pair = true
                     }
                 }
             }
@@ -2984,9 +3206,17 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 }
                 if qk != 0 {
                     c16 = qk
-                } else if !ir1.removed && !ir1.hoisted && !copy_safe_keep(ir1.insn) {
-                    c16 = 0
-                    c17 = 0
+                } else if !ir1.removed && !ir1.hoisted {
+                    if !copy_safe_keep(ir1.insn) {
+                        c16 = 0
+                        c17 = 0
+                    } else {
+                        let wr = written_reg(ir1.insn)
+                        if wr < 16 {
+                            if key_uses_reg(c16, wr) { c16 = 0 }
+                            if key_uses_reg(c17, wr) { c17 = 0 }
+                        }
+                    }
                 }
                 ii += 1
             }
@@ -3044,7 +3274,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 }
                 match find_block(cfg, fall) {
                     .Some(k) => {
-                        if k != bi + 1 {
+                        if k != next_ord {
                             pat_at[pon] = buf.len()
                             pat_blk[pon] = k
                             pat_cond[pon] = 255
@@ -3204,25 +3434,26 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
             }
         }
         if !handled {
-            let next_idx = bi + 1
-            if next_idx < cfg.nblocks && cfg.blocks[next_idx].guest_rip == cfg.blocks[bi].insns[cnt - 1].insn.rip + cfg.blocks[bi].insns[cnt - 1].insn.len.to_u64() {
-                // natural fallthrough
-            } else if next_idx < cfg.nblocks {
-                pat_at[pon] = buf.len()
-                pat_blk[pon] = next_idx
-                pat_cond[pon] = 255
-                lysis.emit.arm64.b_here(mut buf, 0)
-                pon += 1
-            } else {
-                let lastn = cfg.blocks[bi].insns[cnt - 1].insn
-                let exit_rip = lastn.rip + lastn.len.to_u64()
-                lit_n = emit_lit_x(mut buf, x16, exit_rip, mut lit_at, mut lit_val, mut lit_rd, lit_n)
-                epi_patch[epon] = buf.len()
-                lysis.emit.arm64.b_here(mut buf, 0)
-                epon += 1
+            let next_rip = cfg.blocks[bi].insns[cnt - 1].insn.rip + cfg.blocks[bi].insns[cnt - 1].insn.len.to_u64()
+            match find_block(cfg, next_rip) {
+                .Some(k) => {
+                    if k != next_ord {
+                        pat_at[pon] = buf.len()
+                        pat_blk[pon] = k
+                        pat_cond[pon] = 255
+                        lysis.emit.arm64.b_here(mut buf, 0)
+                        pon += 1
+                    }
+                }
+                .None => {
+                    lit_n = emit_lit_x(mut buf, x16, next_rip, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                    epi_patch[epon] = buf.len()
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    epon += 1
+                }
             }
         }
-        bi += 1
+        oi += 1
     }
     if lit_n != 0 {
         if buf.len() % 8 != 0 {
@@ -3239,9 +3470,14 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
             lj += 1
         }
     }
+    flush_const_lits(mut buf)
     let epi = buf.len()
+    if pshuf_use {
+        lysis.emit.arm64.ldp_q_post(mut buf, lysis.emit.arm64.vreg(30), lysis.emit.arm64.vreg(31), lysis.isa.arm64.sp(), 32)
+    }
     if cfg_has_vec(cfg) {
-        lysis.translate.sse.emit_v_epilogue(mut buf)
+        let vm = cfg_v_write_mask(cfg)
+        lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm & 0xFFFF_FFFF, vm >> 32)
     }
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)

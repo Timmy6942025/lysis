@@ -391,6 +391,18 @@ pub fn emit_v_epilogue(mut b: lysis.emit.CodeBuf) {
     }
 }
 
+pub fn emit_v_epilogue_mask(mut b: lysis.emit.CodeBuf, lo: u64, hi: u64) {
+    let x28 = 28
+    for i in 0..16 {
+        if ((lo >> i) & 1) != 0 {
+            e_str_q(mut b, i, x28, 192 + i * 16)
+        }
+        if ((hi >> i) & 1) != 0 {
+            e_str_q(mut b, i + 16, x28, 448 + i * 16)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Operand / scratch helpers
 // ---------------------------------------------------------------------------
@@ -475,6 +487,10 @@ priv fn pick_scratch(ex: [u64; 6], start: u64) -> u64 {
     let done = false
     while !done && k < 32 {
         let c: u64 = (start + 32 - k) & 31
+        if c >= 30 {
+            k += 1
+            continue
+        }
         let bad = false
         for i in 0..6 {
             if ex[i] == c { bad = true }
@@ -493,7 +509,7 @@ priv fn pick_scratch(ex: [u64; 6], start: u64) -> u64 {
 /// register unused anywhere in the compiled region; when it is not an operand here it
 /// needs no spill/restore).
 priv fn scratch_h(ex: [u64; 6], start: u64, hint: u64) -> u64 {
-    if hint < 32 {
+    if hint < 30 {
         let bad = false
         for i in 0..6 {
             if ex[i] == hint { bad = true }
@@ -504,7 +520,7 @@ priv fn scratch_h(ex: [u64; 6], start: u64, hint: u64) -> u64 {
 }
 
 priv fn hint_free(ex: [u64; 6], hint: u64) -> bool {
-    if hint >= 32 { return false }
+    if hint >= 30 { return false }
     for i in 0..6 {
         if ex[i] == hint { return false }
     }
@@ -617,6 +633,8 @@ pub fn ea_cache_key(n: lysis.ir.Insn) -> u64 {
         .Mulpd => true
         .Pavgb => true
         .Pavgw => true
+        .Movq => true
+        .Movd => true
         _ => false
     }
     let is_s = match cop {
@@ -828,6 +846,10 @@ priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bo
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
+
+pub fn emit_zip_same(mut b: lysis.emit.CodeBuf, high: bool, size: u32, d: u64, s: u64) {
+    e_vzip(mut b, true, high, size, d, s, s)
+}
 
 pub fn translate_sse(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
     translate_sse_h(insn, mut b, 16448, 0)
@@ -1223,11 +1245,18 @@ priv fn pair_mem_same_base(m1: lysis.isa.x86.MemOperand, m2: lysis.isa.x86.MemOp
 
 /// Emit two adjacent 128-bit vector moves sharing base+index as an LDP/STP pair.
 /// Load a 32/64-bit memory operand directly into a vector register (zeroing upper lanes).
-pub fn emit_movd_mem_vec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, vt: u64, is64: bool) -> bool {
+pub fn emit_movd_mem_vec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, vt: u64, is64: bool, eaf: u64) -> bool {
     match n.ops[1] {
         .Mem(m) => {
-            ea16(mut b, n, m)
-            if is64 { e_ldr_d(mut b, vt, 16, 0) } else { e_ldr_s(mut b, vt, 16, 0) }
+            let step: u64 = if is64 { 8 } else { 4 }
+            let max_off: u64 = if is64 { 32760 } else { 16380 }
+            let ea = simple_ea_impl(mut b, m, eaf, step, max_off)
+            if ea.ok {
+                if is64 { e_ldr_d(mut b, vt, ea.rn, ea.off) } else { e_ldr_s(mut b, vt, ea.rn, ea.off) }
+            } else {
+                ea16(mut b, n, m)
+                if is64 { e_ldr_d(mut b, vt, 16, 0) } else { e_ldr_s(mut b, vt, 16, 0) }
+            }
             true
         }
         _ => false

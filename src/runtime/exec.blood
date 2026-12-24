@@ -666,39 +666,46 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
     }
     // W4-1: try enclosing loop headers observed on backward edges (outermost first among
     // those below `rip`) so a hot inner loop also gets its outer loop promoted.
-    let best_loop: u64 = 0
-    let best_slot: u64 = 0
-    let best_len: u64 = 0
-    let best_buf = lysis.emit.CodeBuf.new()
-    let lc: u64 = 0
-    while lc < LOOP_CAND_CAP {
-        let v = read_u64(rt.loops, lc * 8)
-        if v != 0 && v < rip {
-            match rt.meta.find_slot(v) {
-                .Some(hs) => {
-                    if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
-                        let cl = scan_fn_region(v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
-                        if cl > best_len {
-                            best_len = cl
-                            best_loop = v
-                            best_slot = hs
-                            best_buf = buf
+    let t2len: u64 = 0
+    let last_v: u64 = 0
+    let try_more = true
+    while try_more {
+        let next_v: u64 = 0
+        let next_slot: u64 = 0
+        let lc: u64 = 0
+        while lc < LOOP_CAND_CAP {
+            let v = read_u64(rt.loops, lc * 8)
+            if v != 0 && v < rip && v > last_v && (next_v == 0 || v < next_v) {
+                match rt.meta.find_slot(v) {
+                    .Some(hs) => {
+                        if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
+                            next_v = v
+                            next_slot = hs
                         }
                     }
+                    .None => {}
                 }
-                .None => {}
+            }
+            lc += 1
+        }
+        if next_v == 0 {
+            try_more = false
+        } else {
+            let cl = scan_fn_region(next_v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+            if cl != 0 {
+                t2len = install_tier2(mut rt, next_slot, cl, buf, trace)
+                if t2len != 0 { try_more = false } else { last_v = next_v }
+            } else {
+                last_v = next_v
             }
         }
-        lc += 1
-    }
-    let t2len: u64 = 0
-    if best_len != 0 {
-        let _ = best_loop
-        t2len = install_tier2(mut rt, best_slot, best_len, best_buf, trace)
     }
     // W3-2: also try compiling the reachable region rooted at the hot block itself
     // (covers the loop plus its straight-line post-loop blocks in one region).
-    let rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+    let rlen: u64 = 0
+    if t2len == 0 {
+        rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+    }
     if rlen != 0 {
         let got = install_tier2(mut rt, slot, rlen, buf, trace)
         if t2len == 0 { t2len = got }
