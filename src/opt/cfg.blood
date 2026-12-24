@@ -64,6 +64,11 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                             .Rel(rel) => {
                                 let t = (next.to_i64() + rel).to_u64()
                                 add_start(mut starts, mut ns, t, start_rip, end_rip)
+                                if t <= start_rip {
+                                    lim = next - start_rip
+                                    off = code.len()
+                                    continue
+                                }
                             }
                             _ => {}
                         }
@@ -74,6 +79,11 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                             .Rel(rel) => {
                                 let t = (next.to_i64() + rel).to_u64()
                                 add_start(mut starts, mut ns, t, start_rip, end_rip)
+                                if t <= start_rip {
+                                    lim = next - start_rip
+                                    off = code.len()
+                                    continue
+                                }
                             }
                             _ => {}
                         }

@@ -32,3 +32,7 @@ target/
 
 # Gate 2 expected outputs (oracle captures)
 !tools/rootfs/expected/*.out
+
+# Gate 2.2/2.3 build outputs
+/tests/litmus/bin/
+/tools/bench/avx2/out/

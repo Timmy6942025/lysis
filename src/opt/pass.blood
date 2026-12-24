@@ -842,6 +842,40 @@ pub fn avx2_fusion(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                 continue
             }
             let ins = cfg.blocks[b].insns[i].insn
+            // Fuse VEX vbroadcastss + vmulps into a broadcast-by-element FMUL.
+            if ins.prefix.vex != 0 && ins.op is .Vbroadcastss && i + 1 < cnt {
+                let nxt = cfg.blocks[b].insns[i + 1]
+                let ok = ins.op is .Vbroadcastss && nxt.insn.prefix.vex != 0 && nxt.insn.op is .Vmulps && !nxt.removed && !nxt.hoisted
+                if ok {
+                    let d_ymm = match ins.ops[0] { .Ymm(_) => true, _ => false }
+                    let m_ymm = match nxt.insn.ops[0] { .Ymm(_) => true, _ => false }
+                    let t: u64 = match ins.ops[0] { .Ymm(r) => { let v: u64 = r; v }, _ => 64 }
+                    let o1 = nxt.insn.ops[1]
+                    let o2 = nxt.insn.ops[2]
+                    let is_t1 = match o1 { .Ymm(r) => { let v: u64 = r; v == t }, _ => false }
+                    let is_t2 = match o2 { .Ymm(r) => { let v: u64 = r; v == t }, _ => false }
+                    let other_ok = if is_t1 {
+                        match o2 { .Ymm(_) => true, _ => false }
+                    } else if is_t2 {
+                        match o1 { .Ymm(_) => true, _ => false }
+                    } else {
+                        false
+                    }
+                    if d_ymm && m_ymm && t < 16 && other_ok {
+                        if is_t1 {
+                            cfg.blocks[b].insns[i + 1].insn.ops[1] = o2
+                        } else {
+                            cfg.blocks[b].insns[i + 1].insn.ops[1] = o1
+                        }
+                        cfg.blocks[b].insns[i + 1].insn.ops[3] = ins.ops[1]
+                        cfg.blocks[b].insns[i + 1].fusion = lysis.opt.ir.PairKind.BcastMul4s
+                        cfg.blocks[b].insns[i].removed = true
+                        stats.fused += 1
+                        i += 2
+                        continue
+                    }
+                }
+            }
             if ins.prefix.vex != 0 {
                 let dest_ymm = match ins.ops[0] {
                     .Ymm(_) => true
