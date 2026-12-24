@@ -478,8 +478,20 @@ static int dyn_trace_on(void) {
   return v;
 }
 
+// SDL2 window focus: the guest runs with an unfocused/background host window, which makes
+// SDL_GetWindowFlags report no INPUT_FOCUS/MOUSE_FOCUS and causes apps (e.g. QuakeSpasm's
+// VID_HasMouseOrInputFocus) to sleep 16 ms per frame. Report the window as shown and focused.
+static uint32_t (*real_sdl_getwindowflags)(void *);
+static uint32_t lysis_dyn_sdl_getwindowflags_c(void *win) {
+  if (!real_sdl_getwindowflags)
+    real_sdl_getwindowflags = (uint32_t (*)(void *))(uintptr_t)dlsym_impl("SDL_GetWindowFlags");
+  uint32_t f = real_sdl_getwindowflags ? real_sdl_getwindowflags(win) : 0;
+  return f | 0x4u | 0x200u | 0x400u; // SDL_WINDOW_SHOWN | INPUT_FOCUS | MOUSE_FOCUS
+}
+
 uint64_t lysis_dyn_dlsym(const char *name) {
   if (!name) return 0;
+  if (!strcmp(name, "SDL_GetWindowFlags")) return (uint64_t)(uintptr_t)lysis_dyn_sdl_getwindowflags_c;
   if (dyn_trace_on()) fprintf(stderr, "[dyn sym] %s\n", name);
   uint64_t r = dlsym_impl(name);
   if (r && g_idx_next < 1000) g_idx_names[g_idx_next++] = name;
