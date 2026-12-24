@@ -601,6 +601,14 @@ test "movmskps, pmovmskb, ptest, pinsrb/pextrd, insertps" {
             assert run_insn(mk(.Pmovmskb, [regop(.Rax), xmm(0), xmm(0), xmm(0)], 2), mut cpu2)
             assert cpu2.gpr(0) == 0x15
 
+            // pmovmskb to a non-RAX register must not clobber RAX.
+            let cpu2b = lysis.runtime.Cpu.new()
+            cpu2b.set_gpr(0, 0x12345678)
+            set_xmm(mut cpu2b, 0, 0x0000008000800080, 0)
+            assert run_insn(mk(.Pmovmskb, [regop(.Rcx), xmm(0), xmm(0), xmm(0)], 2), mut cpu2b)
+            assert cpu2b.gpr(0) == 0x12345678
+            assert cpu2b.gpr(1) == 0x15
+
             // ptest: dst&src == 0, (~dst)&src != 0 → Z=1, CF=0 → nibble 6
             let cpu3 = lysis.runtime.Cpu.new()
             set_xmm(mut cpu3, 0, 0x0F, 0)

@@ -527,3 +527,15 @@ Limitations still blocking the timedemo print and screenshot, all outside this s
   `tools/gfx/out/dxvk_d3d11.dll` + `dxvk_dxgi.dll` from `DXVK_SRC` (default
   `~/.capy/work/lysis-gfx/dxvk-2.5.3/x64`); `bash tools/gfx/dxvk_report.sh` builds and runs
   `tools/gfx/out/d3d11_clear.exe`.
+
+### 11.6 D3D11 shader/draw sample (in progress)
+
+`tools/gfx/d3d11_tri.c` adds a vertex + pixel shader (precompiled DXBC bytecode from SDL2's
+zlib-licensed D3D11 shaders, in `d3d11_tri_shaders.h`), input layout, vertex/constant buffers
+and a triangle draw into the swapchain back buffer, with staging readback and frame timing.
+DXVK creates the shaders, input layout, pipeline and submits the first frame
+(`Present rc=0`). The second frame currently hangs in DXVK's 0x180-byte block comparison loop
+(vertex/index layout comparison) because a translator block that begins at
+`d3d11_base + 0xc26e3` (`nopw...; xor eax,eax; ... pcmpeqb` sequence) leaves RAX nonzero at
+the following `movdqa (%rdx,%rax)` loop entry (observed RAX=0x1001f instead of 0). Reported as
+a translator repro; see docs/GFX-PLAN.md and the W4-1 translator seam.

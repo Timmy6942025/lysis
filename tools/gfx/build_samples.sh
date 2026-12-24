@@ -127,4 +127,9 @@ else
   echo "DXVK 2.5.3 not found at $DXVK_SRC (set DXVK_SRC); skipping dxvk_d3d11.dll/dxvk_dxgi.dll" >&2
 fi
 
-ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe"
+"$CC" $CFLAGS -I. -c d3d11_tri.c -o "$OUT/d3d11_tri.obj"
+"$LLD_LINK" /entry:mainCRTStartup /subsystem:console /nodefaultlib /machine:x64 \
+  "/out:$OUT/d3d11_tri.exe" "$OUT/d3d11_tri.obj" \
+  "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
+
+ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe" "$OUT/d3d11_tri.exe"
