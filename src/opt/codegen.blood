@@ -1188,6 +1188,10 @@ pub fn emit_ir_cp(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, pool: Cons
     emit_ir_h(mut b, ir, 16448, 0, pool)
 }
 
+priv fn emit_ir_cp_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, pool: ConstPool, hint: u64) -> bool {
+    emit_ir_h(mut b, ir, hint, 0, pool)
+}
+
 /// Emit one instruction with the vector scratch hint and an optional precomputed
 /// base+index address already in X16 (eaf).
 pub fn emit_ir_ea(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, eaf: u64) -> bool {
@@ -2373,6 +2377,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         return CompileInfo.fail2(rip, 2, cfg.fail_at)
     }
     let stats = lysis.opt.pass.run_all(mut cfg)
+    let vhint = region_hint(cfg)
     let self_calls: u64 = 0
     let self_ret: u64 = 0
     let any_call = false
@@ -2475,7 +2480,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let entry_label = buf.len()
     let hi: u64 = 0
     while hi < cfg.pre_n {
-        if !emit_ir_cp(mut buf, cfg.pre[hi], cpool) {
+        if !emit_ir_cp_h(mut buf, cfg.pre[hi], cpool, vhint) {
             return CompileInfo.fail2(rip, 3, cfg.pre[hi].insn.rip)
         }
         hi += 1
@@ -2495,7 +2500,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 let ir2 = cfg.blocks[bi].insns[ii + 1]
                 if !ir1.removed && !ir1.hoisted && !ir2.removed && !ir2.hoisted
                     && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
-                    if lysis.translate.sse.emit_mov16_pair(mut buf, ir1.insn, ir2.insn, 16448, 0) {
+                    if lysis.translate.sse.emit_mov16_pair(mut buf, ir1.insn, ir2.insn, vhint, 0) {
                         fused_pair = true
                     }
                 }
@@ -2503,7 +2508,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
             if fused_pair {
                 ii += 2
             } else {
-                if !emit_ir_cp(mut buf, ir1, cpool) {
+                if !emit_ir_cp_h(mut buf, ir1, cpool, vhint) {
                     return CompileInfo.fail2(rip, 3, ir1.insn.rip)
                 }
                 ii += 1
