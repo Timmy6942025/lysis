@@ -148,7 +148,7 @@ priv fn read_ms_args16(cpu: lysis.runtime.Cpu) -> [u64; 16] needs { std.Unsafe }
 
 /// Call one Win32 export. `GetProcAddress` is resolved against the same registry so a
 /// dynamically fetched kernel32/ntdll symbol returns its trampoline rather than a stub.
-priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, std.Unsafe } {
+priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc, std.Unsafe } {
     if api_import_name(idx) == "GetProcAddress" {
         if a[1] >= 0x10000 {
             let name = lysis.ffi.raw_read_cstr(a[1], 256)

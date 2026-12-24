@@ -398,6 +398,64 @@ test "mem: locked add/sub/and/or/xor/inc on memory" {
     }
 }
 
+test "mem: locked alu clears a stale lazy flag kind from the previous block" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // test eax, eax ; je +0 ; lock sub dword [rdi], 1 ; je zero ; mov eax, 7 ; jmp done ; zero: mov eax, 9 ; done: ret
+            let code: [u8] = [0x85, 0xC0, 0x74, 0x00, 0xF0, 0x83, 0x2F, 0x01, 0x74, 0x07, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xEB, 0x05, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3]
+            lysis.runtime.write_u32(d, 0, 2)
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert lysis.runtime.read_u32(d, 0) == 1
+            assert cpu.gpr(0) == 7
+        }
+    }
+}
+
+test "mem: exact dxgi lock-sub-je sequence" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            let code: [u8] = [0xF0, 0x83, 0x2E, 0x01, 0x74, 0x3A, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3]
+            lysis.runtime.write_u32(d, 0, 2)
+            let cpu = fresh()
+            cpu.set_gpr(6, d.base)
+            cpu.set_nzcv(0x60000000)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert lysis.runtime.read_u32(d, 0) == 1
+            assert cpu.gpr(0) == 7
+        }
+    }
+}
+
+test "mem: locked sub 32-bit sets ZF for the following jcc" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // lock sub dword [rdi], 1 ; je zero ; mov eax, 7 ; jmp done ; zero: mov eax, 9 ; done: ret
+            let code: [u8] = [0xF0, 0x83, 0x2F, 0x01, 0x74, 0x07, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xEB, 0x05, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3]
+            lysis.runtime.write_u32(d, 0, 2)
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert lysis.runtime.read_u32(d, 0) == 1
+            assert cpu.gpr(0) == 7
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Two-thread TSO litmus tests.
 //

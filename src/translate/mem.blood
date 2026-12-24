@@ -894,7 +894,7 @@ priv fn tr_locked(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, mut b: lysis
     let x17 = r(17)
     let xzr = lysis.isa.arm64.xzr()
     emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
-    match n.ops[1] {
+    let ok = match n.ops[1] {
         .Reg(rs) => {
             let s = arm(rs)
             match op {
@@ -1043,10 +1043,10 @@ priv fn tr_locked(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, mut b: lysis
         }
         _ => false
     }
+    if ok && op != .Not { lysis.translate.int.clear_kind(mut b) }
+    ok
 }
 
-/// Locked neg/not (and other unary forms): LDAXR/STLXR retry loop using a spare guest
-/// register saved on the host stack as the exclusive status register.
 priv fn tr_locked_loop(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, m: lysis.isa.x86.MemOperand, w: u8, mut b: lysis.emit.CodeBuf) -> bool {
     if op != .Neg && op != .Not {
         return false
