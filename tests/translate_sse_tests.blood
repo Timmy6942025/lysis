@@ -189,6 +189,44 @@ test "movups [rdi], xmm0 stores 16 bytes" {
     }
 }
 
+test "movups [rdi+0xea58], xmm0 keeps a large unaligned displacement" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(65536) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0xa58, 0xCAFEBABE11223344)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base)
+            set_xmm(mut cpu, 0, 0x1122334455667788, 0x99AABBCCDDEEFF00)
+            let m = memop(.Rdi, 0xea58, 16)
+            let n = mk(.Movups, [m, xmm(0), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert lysis.runtime.read_u64(data, 0xa58) == 0xCAFEBABE11223344
+            assert lysis.runtime.read_u64(data, 0xea58) == 0x1122334455667788
+            assert lysis.runtime.read_u64(data, 0xea60) == 0x99AABBCCDDEEFF00
+        }
+    }
+}
+
+test "movups xmm0, [rdi+0xea58] loads a large unaligned displacement" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(65536) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0xa58, 0x3F80000000000000)
+            lysis.runtime.write_u64(data, 0xea58, 0x1122334455667788)
+            lysis.runtime.write_u64(data, 0xea60, 0x99AABBCCDDEEFF00)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base)
+            let m = memop(.Rdi, 0xea58, 16)
+            let n = mk(.Movups, [xmm(0), m, xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x1122334455667788
+            assert get_xmm_hi(cpu, 0) == 0x99AABBCCDDEEFF00
+        }
+    }
+}
+
 test "addss legacy preserves upper bits of dest" {
     provide { std.Unsafe } {
         provide { lysis.ffi.Libc, lysis.ffi.Jit } {

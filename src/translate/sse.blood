@@ -528,6 +528,7 @@ priv fn simple_ea_impl(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, r
             if aligned {
                 SimpleEa { ok: true, rn: 16, off: d.to_u64() }
             } else {
+                if d > 4095 { return none }
                 if d > 0 {
                     lysis.emit.arm64.add_imm_x(mut b, rx(17), rx(16), d.to_u64())
                 } else {
@@ -548,6 +549,7 @@ priv fn simple_ea_impl(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, r
             if aligned {
                 SimpleEa { ok: true, rn: 16, off: d.to_u64() }
             } else {
+                if d > 4095 { return none }
                 if d > 0 {
                     lysis.emit.arm64.add_imm_x(mut b, rx(17), rx(16), d.to_u64())
                 } else {
@@ -562,6 +564,7 @@ priv fn simple_ea_impl(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, r
         } else if step == 16 && d < 0 && d >= -256 && ((-d) % 16) == 0 {
             SimpleEa { ok: true, rn: lysis.isa.x86.XReg.code(m.base), off: d.to_u64() }
         } else {
+            if d > 4095 { return none }
             let base = lysis.isa.x86.XReg.code(m.base)
             if d > 0 {
                 lysis.emit.arm64.add_imm_x(mut b, rx(16), rx(base), d.to_u64())
