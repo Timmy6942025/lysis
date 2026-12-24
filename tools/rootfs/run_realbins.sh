@@ -10,6 +10,7 @@ BIN="$ROOTFS/usr/bin"
 EXP="$HERE/expected_realbins"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/lysis-realbin.XXXXXX")"
 printf 'hello\nworld\n' > "$TMP/in.txt"
+printf 'hello\nworld\n' > "$TMP/in2.txt"
 trap 'rm -rf "$TMP"' EXIT
 pass=0; total=0
 run_case() {
@@ -23,15 +24,42 @@ run_case() {
     echo "FAIL $name (rc=$rc expected $exp_rc)"; diff <(printf '%s\n' "$exp_out") <(printf '%s\n' "$out") | head -5
   fi
 }
+run_case_in() {
+  name="$1"; infile="$2"; bin="$3"; shift 3
+  total=$((total + 1))
+  out="$(timeout 10 "$LYSIS" run "$BIN/$bin" "$@" < "$infile" 2>/dev/null)"; rc=$?
+  exp_out="$(cat "$EXP/$name.out")"; exp_rc="$(cat "$EXP/$name.rc")"
+  if [ "$out" = "$exp_out" ] && [ "$rc" = "$exp_rc" ]; then
+    echo "PASS $name (rc=$rc)"; pass=$((pass + 1))
+  else
+    echo "FAIL $name (rc=$rc expected $exp_rc)"; diff <(printf '%s\n' "$exp_out") <(printf '%s\n' "$out") | head -5
+  fi
+}
 run_case echo_basic echo hello real
+run_case echo_n echo -n hi
 run_case printf_basic printf '%s %d\n' hello 42
+run_case printf_hex printf '%04x\n' 255
 run_case basename basename /a/b/c
+run_case basename_suffix basename /a/b/c.txt .txt
 run_case dirname dirname /a/b/c
+run_case dirname_multi dirname /a/b/c /x/y
 run_case head_first head -1 "$TMP/in.txt"
+run_case head_two head -2 "$TMP/in.txt"
 run_case tail_last tail -1 "$TMP/in.txt"
+run_case tail_two tail -2 "$TMP/in.txt"
+run_case cat_file cat "$TMP/in.txt"
+run_case cat_two cat "$TMP/in.txt" "$TMP/in2.txt"
+run_case_in tr_upper "$TMP/in.txt" tr a-z A-Z
+run_case_in tr_delete "$TMP/in.txt" tr -d e
+run_case seq_basic seq 1 5
+run_case seq_sep seq -s, 1 3
 run_case uname_s uname -s
+run_case uname_r uname -r
+run_case uname_m uname -m
 run_case uname_a uname -a
 run_case true true
 run_case false false
+run_case env_empty env -i
+run_case tty_not tty
 echo "realbin-pass: $pass/$total"
 [ "$pass" = "$total" ]
