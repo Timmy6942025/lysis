@@ -2673,7 +2673,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                     epi_patch[epon] = buf.len()
                     lysis.emit.arm64.b_here(mut buf, 0)
                     epon += 1
-                } else {
+                } else if any_call {
                 lysis.emit.arm64.cmp_reg_x(mut buf, x21, x19)
                 let miss_a = buf.len()
                 lysis.emit.arm64.b_cond_here(mut buf, lysis.isa.arm64.Cond.Ls, 0)
@@ -2687,6 +2687,10 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 let miss = buf.len()
                 lysis.emit.arm64.b_cond_patch(mut buf, miss_a, lysis.isa.arm64.Cond.Ls, miss)
                 lysis.emit.arm64.b_cond_patch(mut buf, miss_b, lysis.isa.arm64.Cond.Ne, miss)
+                epi_patch[epon] = buf.len()
+                lysis.emit.arm64.b_here(mut buf, 0)
+                epon += 1
+                } else {
                 epi_patch[epon] = buf.len()
                 lysis.emit.arm64.b_here(mut buf, 0)
                 epon += 1
