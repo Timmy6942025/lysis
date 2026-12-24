@@ -135,8 +135,12 @@ Package {
             "WinMainCRTStartup",
             "wWinMainCRTStartup",
             "DllMainCRTStartup",
+            // Gate 2 dynamic-ELF host glue (src/ffi/dyn_glue.c)
+            "lysis_dyn_*",
+            "lysis_guest_thread_start",
+            "lysis_mem_*",
         ]
-        common: Link { c_sources: ["src/ffi/win_mem.c"] }
+        common: Link { c_sources: ["src/ffi/win_mem.c", "src/ffi/dyn_glue.c"] }
     }
     // W1-17 addition: verify.spec model checking and let/verify.property for tests.
     test_deps: [Dep { name: "verify", source: .Blood }]

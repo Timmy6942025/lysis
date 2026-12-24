@@ -542,13 +542,14 @@ pub fn build_initial_stack(stack_base: u64, stack_len: u64, path: str, args: Vec
 pub fn load_elf_bytes(bytes: [u8], path: str, args: Vec<str>) -> LoadedImage needs { lysis.ffi.Libc, lysis.syscall.Host, std.sys.Fs, std.Unsafe } fails { LoadError } {
     let h = parse_header(bytes)?
     let phdrs = parse_phdrs(bytes, h)?
+    let dynamic_img = find_interp(bytes, phdrs).is_some()
     let bias: u64 = if h.e_type == ET_EXEC {
         match map_segments(bytes, phdrs, 0) {
             .Ok(()) => 0
             .Err(e) => {
                 if e == .MapFailed {
                     let b = map_exec_bias(bytes, phdrs)?
-                    relocate_exec_pointers(phdrs, b)
+                    if !dynamic_img { relocate_exec_pointers(phdrs, b) }
                     b
                 } else {
                     fail e
@@ -591,13 +592,10 @@ pub fn load_elf_bytes(bytes: [u8], path: str, args: Vec<str>) -> LoadedImage nee
     let has_interp = false
     match find_interp(bytes, phdrs) {
         .Some(interp_path) => {
-            let ibytes = try { std.sys.Fs.read(interp_path)? } catch { std.sys.IoError { .. } => { fail .Io } }
-            let ih = parse_header(ibytes)?
-            if ih.e_type != ET_DYN { fail .BadInterp }
-            let iphdrs = parse_phdrs(ibytes, ih)?
-            let ibias = map_pie(ibytes, iphdrs)?
-            entry = ibias + ih.e_entry
-            interp_base = ibias
+            let _ = interp_path
+            // Gate 2: a dynamic binary is run directly from its own entry with its libc
+            // imports thunked to the host (see dyn_setup); ld.so is not mapped.
+            let _ = dyn_setup(bias, phdrs.view_of())
             has_interp = true
         }
         .None => {}
@@ -656,4 +654,274 @@ pub fn init_cpu(img: LoadedImage) -> lysis.runtime.Cpu {
     cpu.set_rflags(0x202)
     cpu.set_gpr(2, 0)
     cpu
+}
+
+// -- Gate 2: dynamic ELF import thunking ------------------------------------------
+// A dynamically linked x86-64 binary is run without its ld.so: every undefined function
+// import gets a guest stub (`mov eax, THUNK_BASE + idx; syscall; ret`) written into the
+// GOT/PLT slots, and the syscall re-enters lysis, which calls the host symbol through a
+// JIT-emitted SysV -> AAPCS64 thunk (lysis.thunk.abi). Host glue: src/ffi/dyn_glue.c.
+
+pub const THUNK_BASE: u64 = 0x4C59_0000
+const DYN_CTX_MAGIC: u64 = 0x4C59_5953_5300
+const DC_MAGIC: u64 = 0
+const DC_NEXT: u64 = 8
+const DC_CODE_BASE: u64 = 16
+const DC_CODE_LEN: u64 = 24
+const DC_CODE_OFF: u64 = 32
+const DC_STUB_BASE: u64 = 40
+const DC_EXIT_STUB: u64 = 56
+const DC_START_STUB: u64 = 64
+const DC_THREAD_EXIT_STUB: u64 = 72
+const DC_TABLE: u64 = 256
+const DENT_STRIDE: u64 = 32
+const DENT_ARM: u64 = 8
+const DENT_STUB: u64 = 16
+const DENT_KIND: u64 = 24
+const DYN_FIRST_GENERIC: u64 = 32
+const DYN_MAX_ENTRIES: u64 = 1000
+const DYN_STUB_BYTES: u64 = 16
+const DYN_CTX_BYTES: u64 = 65536
+const DYN_STUB_BYTES_TOTAL: u64 = 16384
+const DYN_ARM_BYTES: u64 = 1024 * 1024
+
+pub fn dyn_ctx_get() -> u64 needs { lysis.syscall.Host } {
+    lysis.syscall.Host.lysis_dyn_get_ctx()
+}
+
+priv fn dyn_stub_addr(ctx: u64, idx: u64) -> u64 needs { std.Unsafe } {
+    lysis.ffi.raw_read_u64(ctx + DC_STUB_BASE) + idx * DYN_STUB_BYTES
+}
+
+priv fn write_guest_stub(ctx: u64, idx: u64) -> u64 needs { std.Unsafe } {
+    let base = lysis.ffi.raw_read_u64(ctx + DC_STUB_BASE) + idx * DYN_STUB_BYTES
+    let imm = THUNK_BASE + idx
+    let at = base
+    // Exit-return sentinels preserve the guest RAX across the magic syscall in R10.
+    if idx == 7 || idx == 27 {
+        lysis.ffi.raw_write_u8(at, 0x49)
+        lysis.ffi.raw_write_u8(at + 1, 0x89)
+        lysis.ffi.raw_write_u8(at + 2, 0xC2)
+        at += 3
+    }
+    lysis.ffi.raw_write_u8(at, 0xB8)
+    lysis.ffi.raw_write_u8(at + 1, (imm & 0xFF).to_u8())
+    lysis.ffi.raw_write_u8(at + 2, ((imm >> 8) & 0xFF).to_u8())
+    lysis.ffi.raw_write_u8(at + 3, ((imm >> 16) & 0xFF).to_u8())
+    lysis.ffi.raw_write_u8(at + 4, ((imm >> 24) & 0xFF).to_u8())
+    lysis.ffi.raw_write_u8(at + 5, 0x0F)
+    lysis.ffi.raw_write_u8(at + 6, 0x05)
+    lysis.ffi.raw_write_u8(at + 7, 0xC3)
+    base
+}
+
+priv fn emit_dyn_arm(ctx: u64, code: lysis.runtime.Region, target: u64, generic: bool) -> u64 needs { lysis.ffi.Libc, std.Unsafe } {
+    let off = lysis.ffi.raw_read_u64(ctx + DC_CODE_OFF)
+    let b = lysis.emit.CodeBuf.new()
+    if generic {
+        lysis.thunk.abi.emit_thunk(mut b, .SysV, target, 6, 8, .IntFloat, false)
+    } else {
+        lysis.thunk.abi.emit_thunk(mut b, .SysV, target, 0, 0, .Int, false)
+    }
+    let len = lysis.emit.CodeBuf.len(b)
+    lysis.runtime.write_code_buf(code, off, b)
+    lysis.ffi.raw_write_u64(ctx + DC_CODE_OFF, off + ((len + 15) / 16) * 16)
+    code.base + off
+}
+
+priv fn dyn_special_setup(ctx: u64, code: lysis.runtime.Region, sp: u64) -> u64 needs { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+    let e = ctx + DC_TABLE + sp * DENT_STRIDE
+    if lysis.ffi.raw_read_u64(e + DENT_KIND) != 0 { return sp }
+    let stub = write_guest_stub(ctx, sp)
+    lysis.ffi.raw_write_u64(e + DENT_STUB, stub)
+    if sp == 1 || sp == 6 || sp == 7 {
+        lysis.ffi.raw_write_u64(e + DENT_KIND, sp)
+    } else {
+        let helper = lysis.syscall.Host.lysis_dyn_helper(sp)
+        if helper != 0 {
+            let arm = emit_dyn_arm(ctx, code, helper, false)
+            lysis.ffi.raw_write_u64(e + DENT_ARM, arm)
+            lysis.ffi.raw_write_u64(e + DENT_KIND, 0x100 + sp)
+        } else {
+            lysis.ffi.raw_write_u64(e + DENT_KIND, sp)
+        }
+    }
+    sp
+}
+
+priv fn dyn_resolve_func(ctx: u64, code: lysis.runtime.Region, name: u64, quiet: bool) -> u64 needs { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+    let sp = lysis.syscall.Host.lysis_dyn_special(name)
+    if sp != 0 {
+        if sp == 19 || sp == 20 || sp == 21 { return 0 }
+        return dyn_special_setup(ctx, code, sp)
+    }
+    let target = lysis.syscall.Host.lysis_dyn_dlsym(name)
+    if target == 0 {
+        if !quiet { lysis.syscall.Host.lysis_dyn_warn(name) }
+        return 0
+    }
+    let idx = lysis.ffi.raw_read_u64(ctx + DC_NEXT)
+    if idx >= DYN_MAX_ENTRIES { return 0 }
+    lysis.ffi.raw_write_u64(ctx + DC_NEXT, idx + 1)
+    let e = ctx + DC_TABLE + idx * DENT_STRIDE
+    let stub = write_guest_stub(ctx, idx)
+    let arm = emit_dyn_arm(ctx, code, target, true)
+    lysis.ffi.raw_write_u64(e + 0, target)
+    lysis.ffi.raw_write_u64(e + DENT_ARM, arm)
+    lysis.ffi.raw_write_u64(e + DENT_STUB, stub)
+    lysis.ffi.raw_write_u64(e + DENT_KIND, 0)
+    idx
+}
+
+priv fn dyn_resolve_data(name: u64) -> u64 needs { lysis.syscall.Host } {
+    let sp = lysis.syscall.Host.lysis_dyn_special(name)
+    if sp == 19 || sp == 20 || sp == 21 {
+        return lysis.syscall.Host.lysis_dyn_helper(sp)
+    }
+    let v = lysis.syscall.Host.lysis_dyn_data_value(name)
+    if v != 0 { return v }
+    let p = lysis.syscall.Host.lysis_dyn_dlsym(name)
+    if p == 0 { lysis.syscall.Host.lysis_dyn_warn(name) }
+    p
+}
+
+priv fn dyn_apply_rela(ctx: u64, code: lysis.runtime.Region, bias: u64, symtab: u64, strtab: u64, rela: u64, relasz: u64, ent: u64) -> ()
+    needs { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+    let stride: u64 = if ent < 24 { 24 } else { ent }
+    let i: u64 = 0
+    while i + 24 <= relasz {
+        let e = rela + i
+        let r_offset = lysis.ffi.raw_read_u64(e)
+        let r_info = lysis.ffi.raw_read_u64(e + 8)
+        let r_addend = lysis.ffi.raw_read_u64(e + 16)
+        let rtype = r_info & 0xFFFF_FFFF
+        let rsym = r_info >> 32
+        let dst = bias + r_offset
+        if rtype == 8 {
+            if bias != 0 { lysis.ffi.raw_write_u64(dst, bias + r_addend) }
+        } else if rtype == 1 || rtype == 6 || rtype == 7 {
+            let val: u64 = 0
+            if rsym != 0 {
+                let sym = symtab + rsym * 24
+                let st_name = lysis.ffi.raw_read_u32(sym).to_u64()
+                let st_info = lysis.ffi.raw_read_u8(sym + 4)
+                let stype = st_info & 0xF
+                let bind = st_info >> 4
+                let st_shndx = lysis.ffi.raw_read_u16(sym + 6).to_u64()
+                let st_value = lysis.ffi.raw_read_u64(sym + 8)
+                let name = strtab + st_name
+                if st_shndx != 0 {
+                    val = bias + st_value
+                } else if rtype == 7 || stype == 2 || stype == 10 || stype == 0 {
+                    let idx = dyn_resolve_func(ctx, code, name, bind == 2)
+                    if idx != 0 { val = dyn_stub_addr(ctx, idx) }
+                } else if stype == 1 {
+                    val = dyn_resolve_data(name)
+                } else {
+                    let idx = dyn_resolve_func(ctx, code, name, bind == 2)
+                    if idx != 0 { val = dyn_stub_addr(ctx, idx) }
+                }
+            }
+            if rtype == 1 {
+                lysis.ffi.raw_write_u64(dst, val + r_addend)
+            } else {
+                lysis.ffi.raw_write_u64(dst, val)
+            }
+        } else if rtype == 5 {
+            if rsym != 0 {
+                let sym = symtab + rsym * 24
+                let st_name = lysis.ffi.raw_read_u32(sym).to_u64()
+                let st_size = lysis.ffi.raw_read_u64(sym + 16)
+                let name = strtab + st_name
+                let v = dyn_resolve_data(name)
+                let n: u64 = if st_size > 8 { 8 } else { st_size }
+                let k: u64 = 0
+                while k < n {
+                    lysis.ffi.raw_write_u8(dst + k, ((v >> (k * 8)) & 0xFF).to_u8())
+                    k += 1
+                }
+            }
+        } else if rtype == 16 {
+            lysis.ffi.raw_write_u64(dst, 1)
+        }
+        i += stride
+    }
+}
+
+/// Set up the Gate 2 thunk context for a dynamically linked image and resolve its
+/// imports against the host libc/libm/pthread. Returns true when the image is dynamic.
+pub fn dyn_setup(bias: u64, phdrs: [Phdr]) -> bool needs { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+    let .Some(code) = lysis.runtime.alloc_code(DYN_ARM_BYTES) else { return false }
+    let ctx = lysis.ffi.Libc.mmap(0, DYN_CTX_BYTES, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    if ctx == lysis.runtime.MAP_FAILED { return false }
+    let stubs = lysis.ffi.Libc.mmap(0, DYN_STUB_BYTES_TOTAL, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    if stubs == lysis.runtime.MAP_FAILED { return false }
+    lysis.ffi.raw_zero(ctx, DYN_CTX_BYTES)
+    lysis.ffi.raw_zero(stubs, DYN_STUB_BYTES_TOTAL)
+    lysis.ffi.raw_write_u64(ctx + DC_MAGIC, DYN_CTX_MAGIC)
+    lysis.ffi.raw_write_u64(ctx + DC_NEXT, DYN_FIRST_GENERIC)
+    lysis.ffi.raw_write_u64(ctx + DC_CODE_BASE, code.base)
+    lysis.ffi.raw_write_u64(ctx + DC_CODE_LEN, code.len)
+    lysis.ffi.raw_write_u64(ctx + DC_STUB_BASE, stubs)
+    lysis.syscall.Host.lysis_dyn_set_ctx(ctx)
+    let _ = write_guest_stub(ctx, 1)
+    let _ = write_guest_stub(ctx, 6)
+    let _ = write_guest_stub(ctx, 7)
+    let _ = write_guest_stub(ctx, 27)
+    lysis.ffi.raw_write_u64(ctx + DC_TABLE + 7 * DENT_STRIDE + DENT_KIND, 7)
+    lysis.ffi.raw_write_u64(ctx + DC_TABLE + 27 * DENT_STRIDE + DENT_KIND, 27)
+    lysis.ffi.raw_write_u64(ctx + DC_EXIT_STUB, dyn_stub_addr(ctx, 27))
+    lysis.ffi.raw_write_u64(ctx + DC_START_STUB, dyn_stub_addr(ctx, 6))
+    lysis.ffi.raw_write_u64(ctx + DC_THREAD_EXIT_STUB, dyn_stub_addr(ctx, 7))
+
+    let dyn_va: u64 = 0
+    let dyn_sz: u64 = 0
+    let have = false
+    for p in phdrs {
+        if p.p_type == PT_DYNAMIC && !have && p.p_filesz >= 16 {
+            dyn_va = bias + p.p_vaddr
+            dyn_sz = p.p_filesz
+            have = true
+        }
+    }
+    if !have { return true }
+    let strtab: u64 = 0
+    let symtab: u64 = 0
+    let jmprel: u64 = 0
+    let pltrelsz: u64 = 0
+    let rela: u64 = 0
+    let relasz: u64 = 0
+    let relaent: u64 = 24
+    let off: u64 = 0
+    let done = false
+    while off + 16 <= dyn_sz && !done {
+        let tag = lysis.ffi.raw_read_u64(dyn_va + off)
+        let val = lysis.ffi.raw_read_u64(dyn_va + off + 8)
+        if tag == 0 {
+            done = true
+        } else if tag == 5 {
+            strtab = bias + val
+        } else if tag == 6 {
+            symtab = bias + val
+        } else if tag == 23 {
+            jmprel = bias + val
+        } else if tag == 2 {
+            pltrelsz = val
+        } else if tag == 7 {
+            rela = bias + val
+        } else if tag == 8 {
+            relasz = val
+        } else if tag == 9 {
+            relaent = val
+        }
+        off += 16
+    }
+    if strtab == 0 || symtab == 0 { return true }
+    if rela != 0 && relasz >= 24 {
+        dyn_apply_rela(ctx, code, bias, symtab, strtab, rela, relasz, relaent)
+    }
+    if jmprel != 0 && pltrelsz >= 24 {
+        dyn_apply_rela(ctx, code, bias, symtab, strtab, jmprel, pltrelsz, 24)
+    }
+    true
 }
