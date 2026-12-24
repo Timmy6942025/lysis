@@ -1,11 +1,19 @@
 /// Thread-local (TLS) and fiber-local (FLS) slot tables backed by `WinState` arrays.
 namespace lysis.win32
 
+priv fn slot_of(st: WinState) -> u64 {
+    (st.cur_slot & 7) * 64
+}
+
 pub fn tls_alloc(mut st: WinState) -> u32 {
     let i = st.next_tls
     if i >= 64 { st.last_error = ERROR_NOT_ENOUGH_MEMORY; return 0xFFFF_FFFF }
     st.tls_used[i.to_u64()] = 1
-    st.tls_value[i.to_u64()] = 0
+    let k: u64 = 0
+    while k < 8 {
+        st.tls_value[k * 64 + i.to_u64()] = 0
+        k += 1
+    }
     st.next_tls = i + 1
     i
 }
@@ -13,26 +21,34 @@ pub fn tls_alloc(mut st: WinState) -> u32 {
 pub fn tls_free(mut st: WinState, index: u32) -> u32 {
     if index >= 64 || st.tls_used[index.to_u64()] == 0 { return 0 }
     st.tls_used[index.to_u64()] = 0
-    st.tls_value[index.to_u64()] = 0
+    let k: u64 = 0
+    while k < 8 {
+        st.tls_value[k * 64 + index.to_u64()] = 0
+        k += 1
+    }
     1
 }
 
 pub fn tls_set(mut st: WinState, index: u32, v: u64) -> u32 {
     if index >= 64 || st.tls_used[index.to_u64()] == 0 { return 0 }
-    st.tls_value[index.to_u64()] = v
+    st.tls_value[slot_of(st) + index.to_u64()] = v
     1
 }
 
 pub fn tls_get(st: WinState, index: u32) -> u64 {
     if index >= 64 || st.tls_used[index.to_u64()] == 0 { return 0 }
-    st.tls_value[index.to_u64()]
+    st.tls_value[slot_of(st) + index.to_u64()]
 }
 
 pub fn fls_alloc(mut st: WinState, cb: u64) -> u32 {
     let i = st.next_fls
     if i >= 64 { st.last_error = ERROR_NOT_ENOUGH_MEMORY; return 0xFFFF_FFFF }
     st.fls_used[i.to_u64()] = 1
-    st.fls_value[i.to_u64()] = 0
+    let k0: u64 = 0
+    while k0 < 8 {
+        st.fls_value[k0 * 64 + i.to_u64()] = 0
+        k0 += 1
+    }
     st.fls_callback[i.to_u64()] = cb
     st.next_fls = i + 1
     i
@@ -41,17 +57,21 @@ pub fn fls_alloc(mut st: WinState, cb: u64) -> u32 {
 pub fn fls_free(mut st: WinState, index: u32) -> u32 {
     if index >= 64 || st.fls_used[index.to_u64()] == 0 { return 0 }
     st.fls_used[index.to_u64()] = 0
-    st.fls_value[index.to_u64()] = 0
+    let k1: u64 = 0
+    while k1 < 8 {
+        st.fls_value[k1 * 64 + index.to_u64()] = 0
+        k1 += 1
+    }
     1
 }
 
 pub fn fls_set(mut st: WinState, index: u32, v: u64) -> u32 {
     if index >= 64 || st.fls_used[index.to_u64()] == 0 { return 0 }
-    st.fls_value[index.to_u64()] = v
+    st.fls_value[slot_of(st) + index.to_u64()] = v
     1
 }
 
 pub fn fls_get(st: WinState, index: u32) -> u64 {
     if index >= 64 || st.fls_used[index.to_u64()] == 0 { return 0 }
-    st.fls_value[index.to_u64()]
+    st.fls_value[slot_of(st) + index.to_u64()]
 }

@@ -413,6 +413,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             if !running { break }
             cur = nxt
             cpu = cpus[cur]
+            st.cur_slot = cur
             st.wait_kind = th_kind[cur]
             st.wait_phase = th_phase[cur]
             st.wait_a = th_a[cur]
@@ -470,6 +471,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             }
             cur = 0
             cpu = cpus[0]
+            st.cur_slot = 0
             st.tid = th_tid[0]
             continue
         } else if rip == lysis.runtime.HALT_RIP {

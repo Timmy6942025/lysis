@@ -117,4 +117,14 @@ DEF
   "/out:$OUT/d3d11_clear.exe" "$OUT/d3d11_clear.obj" \
   "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
 
+# DXVK: patch stock DXVK 2.5.3 d3d11.dll for MoltenVK's feature-level probe and stage the
+# dxgi shim next to it (see patch_dxvk.py and section 11.5 of docs/GFX-PLAN.md).
+DXVK_SRC="${DXVK_SRC:-$HOME/.capy/work/lysis-gfx/dxvk-2.5.3/x64}"
+if [ -f "$DXVK_SRC/d3d11.dll" ] && [ -f "$DXVK_SRC/dxgi.dll" ]; then
+  python3 patch_dxvk.py "$DXVK_SRC/d3d11.dll" "$OUT/dxvk_d3d11.dll"
+  cp "$DXVK_SRC/dxgi.dll" "$OUT/dxvk_dxgi.dll"
+else
+  echo "DXVK 2.5.3 not found at $DXVK_SRC (set DXVK_SRC); skipping dxvk_d3d11.dll/dxvk_dxgi.dll" >&2
+fi
+
 ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe"

@@ -518,3 +518,8 @@ Limitations still blocking the timedemo print and screenshot, all outside this s
 - Known limit: the render loop deadlocks after the RTV/staging setup; one DXVK worker thread
   returns/exits while the remaining threads wait on Win32 condition variables. PIXEL/FPS
   readback from the D3D11 sample is therefore not yet produced.
+- Reproduce from a clean build: `bash tools/gfx/build_samples.sh` stages and patches
+  `tools/gfx/out/dxvk_d3d11.dll` + `dxvk_dxgi.dll` from `DXVK_SRC` (default
+  `~/.capy/work/lysis-gfx/dxvk-2.5.3/x64`); `bash tools/gfx/dxvk_report.sh` builds and runs
+  `tools/gfx/out/d3d11_clear.exe`. See the crash detail: the worker thread executes
+  `call *0x558(%rax)` with a null slot after `vkCmdPipelineBarrier2` (TLS is per-thread).
