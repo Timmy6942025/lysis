@@ -1942,6 +1942,17 @@ void lysis_dyn_warn(const char *name) {
   fprintf(stderr, "lysis: unresolved dynamic symbol: %s\n", name ? name : "(null)");
 }
 
+// Fast-path lookup used by the translator: for a dyn import index return the cached
+// AAPCS64 host thunk pointer when the entry is a plain host call, or 0 for startup/exit
+// sentinels and unresolved entries that must go through the interpreter.
+uint64_t lysis_dyn_thunk_for_idx(uint64_t idx) {
+  if (!g_ctx || idx >= 1000) return 0;
+  uint64_t e = g_ctx + 256 + idx * 32;
+  uint64_t kind = *(uint64_t *)(uintptr_t)(e + 24);
+  if (kind != 0) return 0;
+  return *(uint64_t *)(uintptr_t)(e + 8);
+}
+
 // Call a JIT-emitted AAPCS64 thunk (X0 = &Cpu.words[0]) directly from C.
 uint64_t lysis_dyn_call(uint64_t fn, uint64_t *w, uint64_t len) {
   (void)len;

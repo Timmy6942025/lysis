@@ -2,7 +2,7 @@
 /// This file and `src/runtime/jitmem.blood` are the only places allowed to use `std.Unsafe`.
 namespace lysis.ffi
 
-extern service Libc {
+shareable extern service Libc {
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
     fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
@@ -12,6 +12,7 @@ extern service Libc {
     fn dlsym(handle: u64, sym: std.ffi.CStr) -> u64 = "dlsym"
     fn write(fd: i32, buf: [u8]) -> i64 = "write"
     fn lysis_dyn_thread_count() -> u64 = "lysis_dyn_thread_count"
+    fn lysis_dyn_thunk_for_idx(idx: u64) -> u64 = "lysis_dyn_thunk_for_idx"
     fn lysis_host_jit_alloc(len: u64) -> u64 = "lysis_host_jit_alloc"
     fn lysis_host_anon_map(hint: u64, len: u64, prot: i32) -> u64 = "lysis_host_anon_map"
     fn lysis_host_jit_writable(addr: u64, len: u64) = "lysis_host_jit_writable"

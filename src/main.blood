@@ -166,7 +166,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             }
             i += 1
         }
-        return bench_emit_cmd(argv[1], iters)
+        let code2: u8 = 0
+        provide { lysis.ffi.Libc } {
+            code2 = bench_emit_cmd(argv[1], iters)
+        }
+        return code2
     }
     say("usage: lysis [run <elf> [args...] | --bench-emit <corpus> [--iters N]]\n")
     2
@@ -180,7 +184,7 @@ priv fn say(msg: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn bench_emit_cmd(corpus_path: str, iters: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn bench_emit_cmd(corpus_path: str, iters: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, lysis.ffi.Libc } {
     let corpus = try { std.sys.Fs.read(corpus_path)? } catch {
         std.sys.IoError { .. } => { say("lysis: cannot read corpus: $corpus_path\n"); return 1 }
     }

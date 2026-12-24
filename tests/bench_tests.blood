@@ -75,7 +75,7 @@ test "emit bench report line round-trips through parse_mbps" {
 }
 
 test "emit bench measures the checked-in block corpus" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, lysis.ffi.Libc } {
     let corpus = try {
             std.sys.Fs.read("bench/corpus/blocks.bin")?
         } catch {
