@@ -1,0 +1,180 @@
+/// Guest-memory helpers over the C shim (`lysis.ffi.WinMem`): unaligned loads/stores,
+/// NUL-terminated string scanning, UTF-16 <-> UTF-8 conversion and guest scratch allocation.
+namespace lysis.win32
+
+pub fn r8(a: u64) -> u8 needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.load8(a) }
+pub fn r16(a: u64) -> u16 needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.load16(a) }
+pub fn r32(a: u64) -> u32 needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.load32(a) }
+pub fn r64(a: u64) -> u64 needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.load64(a) }
+pub fn w8(a: u64, v: u8) needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.store8(a, v) }
+pub fn w16(a: u64, v: u16) needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.store16(a, v) }
+pub fn w32(a: u64, v: u32) needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.store32(a, v) }
+pub fn w64(a: u64, v: u64) needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.store64(a, v) }
+pub fn copy(dst: u64, src: u64, n: u64) needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.copy(dst, src, n) }
+pub fn fill(dst: u64, v: u8, n: u64) needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.fill(dst, v, n) }
+pub fn cmp(a: u64, b: u64, n: u64) -> i32 needs { lysis.ffi.WinMem } { lysis.ffi.WinMem.compare(a, b, n) }
+
+/// Length of a NUL-terminated ANSI string in guest memory.
+pub fn cstr_len(a: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if a == 0 { return 0 }
+    let i: u64 = 0
+    while r8(a + i) != 0 { i += 1 }
+    i
+}
+
+/// Length of a NUL-terminated UTF-16 string (in code units).
+pub fn wstr_len(a: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if a == 0 { return 0 }
+    let i: u64 = 0
+    while r16(a + i * 2) != 0 { i += 1 }
+    i
+}
+
+/// Copy a NUL-terminated ANSI string, writing at most `max` bytes including the NUL.
+pub fn cstr_copy(dst: u64, src: u64, max: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if max == 0 { return 0 }
+    let i: u64 = 0
+    while i + 1 < max {
+        let b = r8(src + i)
+        w8(dst + i, b)
+        if b == 0 { return i }
+        i += 1
+    }
+    w8(dst + i, 0)
+    i
+}
+
+/// Compare a guest ANSI string with a Blood string; true if equal.
+pub fn cstr_eq(a: u64, s: str) -> bool needs { lysis.ffi.WinMem } {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if r8(a + i) != s.byte(i) { return false }
+        i += 1
+    }
+    r8(a + n) == 0
+}
+
+pub fn cstr_starts_with(a: u64, s: str) -> bool needs { lysis.ffi.WinMem } {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if r8(a + i) != s.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn cstr_ends_with_ci(a: u64, suffix: str) -> bool needs { lysis.ffi.WinMem } {
+    let n = cstr_len(a)
+    let m = suffix.len()
+    if m > n { return false }
+    let start = n - m
+    let i: u64 = 0
+    while i < m {
+        let b = r8(a + start + i)
+        let c = suffix.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            if b + 32 != c { return false }
+        } else if b != c {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Encode one Unicode scalar as UTF-8; returns bytes written.
+pub fn utf8_put(dst: u64, at: u64, cp: u32) -> u64 needs { lysis.ffi.WinMem } {
+    if cp < 0x80 {
+        w8(dst + at, cp.to_u8())
+        return 1
+    }
+    if cp < 0x800 {
+        w8(dst + at, (0xC0 | (cp >> 6)).to_u8())
+        w8(dst + at + 1, (0x80 | (cp & 0x3F)).to_u8())
+        return 2
+    }
+    if cp < 0x10000 {
+        w8(dst + at, (0xE0 | (cp >> 12)).to_u8())
+        w8(dst + at + 1, (0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        w8(dst + at + 2, (0x80 | (cp & 0x3F)).to_u8())
+        return 3
+    }
+    w8(dst + at, (0xF0 | (cp >> 18)).to_u8())
+    w8(dst + at + 1, (0x80 | ((cp >> 12) & 0x3F)).to_u8())
+    w8(dst + at + 2, (0x80 | ((cp >> 6) & 0x3F)).to_u8())
+    w8(dst + at + 3, (0x80 | (cp & 0x3F)).to_u8())
+    4
+}
+
+/// Code page used for "ANSI" conversions.
+pub const ACP: u32 = 1252
+
+/// Convert UTF-16 (guest pointer) to UTF-8 (guest pointer). Returns bytes written (no NUL),
+/// or -1 if the destination is too small. `nunits` < 0 means NUL-terminated source.
+pub fn utf16_to_utf8(src: u64, nunits: i64, dst: u64, dcap: u64) -> i64 needs { lysis.ffi.WinMem } {
+    let total = if nunits < 0 { wstr_len(src).to_i64() } else { nunits }
+    let si: u64 = 0
+    let di: u64 = 0
+    while si.to_i64() < total {
+        let u = r16(src + si * 2)
+        let cp: u32 = u.to_u32()
+        if u >= 0xD800 && u <= 0xDBFF && si + 1 < total.to_u64() {
+            let lo = r16(src + (si + 1) * 2)
+            if lo >= 0xDC00 && lo <= 0xDFFF {
+                cp = 0x10000 + ((u.to_u32() - 0xD800) << 10) + (lo.to_u32() - 0xDC00)
+                si += 1
+            }
+        }
+        let need = if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }
+        if di + need > dcap { return -1 }
+        let n = utf8_put(dst, di, cp)
+        di += n
+        si += 1
+    }
+    if di < dcap { w8(dst + di, 0) }
+    di.to_i64()
+}
+
+/// Convert UTF-8 (guest pointer) to UTF-16 (guest pointer). `nbytes` < 0 means NUL-terminated.
+/// Returns code units written (no NUL), or -1 when the destination is too small.
+pub fn utf8_to_utf16(src: u64, nbytes: i64, dst: u64, dcap: u64) -> i64 needs { lysis.ffi.WinMem } {
+    let total = if nbytes < 0 { cstr_len(src).to_i64() } else { nbytes }
+    let si: u64 = 0
+    let di: u64 = 0
+    while si.to_i64() < total {
+        let b0 = r8(src + si)
+        let cp: u32 = b0.to_u32()
+        if b0 >= 0xF0 {
+            cp = ((b0.to_u32() & 0x07) << 18) | ((r8(src + si + 1).to_u32() & 0x3F) << 12) | ((r8(src + si + 2).to_u32() & 0x3F) << 6) | (r8(src + si + 3).to_u32() & 0x3F)
+            si += 4
+        } else if b0 >= 0xE0 {
+            cp = ((b0.to_u32() & 0x0F) << 12) | ((r8(src + si + 1).to_u32() & 0x3F) << 6) | (r8(src + si + 2).to_u32() & 0x3F)
+            si += 3
+        } else if b0 >= 0xC0 {
+            cp = ((b0.to_u32() & 0x1F) << 6) | (r8(src + si + 1).to_u32() & 0x3F)
+            si += 2
+        } else {
+            si += 1
+        }
+        if cp >= 0x10000 {
+            if di + 2 > dcap { return -1 }
+            let v = cp - 0x10000
+            w16(dst + di * 2, (0xD800 + (v >> 10)).to_u16())
+            w16(dst + (di + 1) * 2, (0xDC00 + (v & 0x3FF)).to_u16())
+            di += 2
+        } else {
+            if di + 1 > dcap { return -1 }
+            w16(dst + di * 2, cp.to_u16())
+            di += 1
+        }
+    }
+    if di < dcap { w16(dst + di * 2, 0) }
+    di.to_i64()
+}
+
+/// Get the current Win32 thread id.
+pub fn current_tid(st: WinState) -> u64 {
+    if st.tid != 0 { st.tid } else { 1000 }
+}

@@ -1,0 +1,738 @@
+/// C-ABI exports for the Win32/NT/CRT API surface. Every function takes the caller-owned
+/// `WinState` pointer first, then the Windows arguments. W1-15's thunks and W1-13's import
+/// resolver bind these symbols (see docs/WIN32-EXPORTS.md).
+namespace lysis.win32
+
+// ---- State bootstrap ----
+
+@export("lysis_win_init")
+pub fn exp_init(mut st: WinState) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    let fresh = init_state(st)
+    st = fresh
+    let now = lysis.ffi.WinMem.now_ns()
+    st.tick_base_ns = now
+    1
+}
+
+@export("lysis_win_set_main")
+pub fn exp_set_main(mut st: WinState, base: u64, size: u64, name_ptr: u64) -> u32 {
+    set_main_module(mut st, base, size, name_ptr)
+    1
+}
+
+@export("lysis_win_set_args")
+pub fn exp_set_args(mut st: WinState, argc: u64, argv: u64, env: u64) -> u32 needs { lysis.ffi.WinMem } {
+    crt_set_args(mut st, argc, argv, env)
+    1
+}
+
+// ---- ntdll ----
+
+@export("RtlAllocateHeap")
+pub fn exp_rtl_allocate_heap(mut st: WinState, heap: u64, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    rtl_allocate_heap(mut st, flags, size)
+}
+
+@export("RtlFreeHeap")
+pub fn exp_rtl_free_heap(mut st: WinState, heap: u64, flags: u32, ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    let _ = flags
+    rtl_free_heap(mut st, ptr)
+}
+
+@export("RtlReAllocateHeap")
+pub fn exp_rtl_reallocate_heap(mut st: WinState, heap: u64, flags: u32, ptr: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    rtl_reallocate_heap(mut st, flags, ptr, size)
+}
+
+@export("RtlSizeHeap")
+pub fn exp_rtl_size_heap(st: WinState, heap: u64, ptr: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let _ = heap
+    rtl_size_heap(ptr)
+}
+
+@export("RtlInitializeCriticalSection")
+pub fn exp_rtl_init_cs(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } {
+    cs_init(st, cs)
+}
+
+@export("RtlInitializeCriticalSectionAndSpinCount")
+pub fn exp_rtl_init_cs_spin(st: WinState, cs: u64, spin: u32) -> u32 needs { lysis.ffi.WinMem } {
+    if cs != 0 { w64(cs + CS_SPIN, spin.to_u64()) }
+    cs_init(st, cs)
+}
+
+@export("RtlEnterCriticalSection")
+pub fn exp_rtl_enter_cs(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    cs_enter(st, cs)
+}
+
+@export("RtlLeaveCriticalSection")
+pub fn exp_rtl_leave_cs(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    cs_leave(st, cs)
+}
+
+@export("RtlTryEnterCriticalSection")
+pub fn exp_rtl_try_enter_cs(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } {
+    cs_try_enter(st, cs)
+}
+
+@export("RtlDeleteCriticalSection")
+pub fn exp_rtl_delete_cs(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    cs_delete(st, cs)
+}
+
+@export("RtlAcquireSRWLockExclusive")
+pub fn exp_rtl_acquire_srw_excl(lock: u64) needs { lysis.ffi.WinMem } { srw_acquire_exclusive(lock) }
+
+@export("RtlReleaseSRWLockExclusive")
+pub fn exp_rtl_release_srw_excl(lock: u64) needs { lysis.ffi.WinMem } { srw_release_exclusive(lock) }
+
+@export("RtlAcquireSRWLockShared")
+pub fn exp_rtl_acquire_srw_shared(lock: u64) needs { lysis.ffi.WinMem } { srw_acquire_shared(lock) }
+
+@export("RtlReleaseSRWLockShared")
+pub fn exp_rtl_release_srw_shared(lock: u64) needs { lysis.ffi.WinMem } { srw_release_shared(lock) }
+
+@export("RtlTryAcquireSRWLockExclusive")
+pub fn exp_rtl_try_srw_excl(lock: u64) -> u32 needs { lysis.ffi.WinMem } { srw_try_acquire_exclusive(lock) }
+
+@export("RtlInitializeConditionVariable")
+pub fn exp_rtl_init_cv(cv: u64) needs { lysis.ffi.WinMem } { cv_init(cv) }
+
+@export("RtlSleepConditionVariableCS")
+pub fn exp_rtl_sleep_cv_cs(st: WinState, cv: u64, cs: u64, timeout_ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let t: i64 = if timeout_ptr == 0 { -1 } else {
+        let v = r64(timeout_ptr).to_i64()
+        if v == -1 { -1 } else if v < 0 { (-v) * 100 } else { v / 10 }
+    }
+    cv_sleep_cs(st, cv, cs, t)
+}
+
+@export("RtlWakeConditionVariable")
+pub fn exp_rtl_wake_cv(cv: u64) needs { lysis.ffi.WinMem } { cv_wake(cv) }
+
+@export("RtlWakeAllConditionVariable")
+pub fn exp_rtl_wake_all_cv(cv: u64) needs { lysis.ffi.WinMem } { cv_wake_all(cv) }
+
+@export("RtlGetLastWin32Error")
+pub fn exp_rtl_get_last_error(st: WinState) -> u32 { rtl_get_last_win32_error(st) }
+
+@export("RtlSetLastWin32Error")
+pub fn exp_rtl_set_last_error(mut st: WinState, err: u32) needs { lysis.ffi.WinMem } {
+    let _ = rtl_set_last_win32_error(mut st, err)
+}
+
+@export("RtlCaptureContext")
+pub fn exp_rtl_capture_context(st: WinState, ctx_addr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let regs = st.scratch + 2048
+    let ctx = rtl_capture_context(regs, r64(regs + 128))
+    context_store(ctx, ctx_addr)
+    1
+}
+
+@export("lysis_win_RtlLookupFunctionEntry")
+pub fn exp_rtl_lookup_function_entry(st: WinState, pc: u64, image_base_out: u64, history: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = history
+    let t = tables_lookup(st, pc)
+    if image_base_out != 0 { w64(image_base_out, t.0) }
+    t.1
+}
+
+@export("RtlVirtualUnwind")
+pub fn exp_rtl_virtual_unwind(st: WinState, handler_type: u32, image_base: u64, pc: u64, entry_addr: u64, ctx_addr: u64, handler_data_out: u64, est_out: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let ctx = context_load(ctx_addr)
+    let res = virtual_unwind(handler_type, image_base, pc, entry_addr, mut ctx)
+    context_store(res.0, ctx_addr)
+    let step = res.1
+    if handler_data_out != 0 { w64(handler_data_out, step.handler) }
+    if est_out != 0 { w64(est_out, step.establisher) }
+    if handler_data_out != 0 && step.data != 0 { w64(handler_data_out + 8, step.data) }
+    step.handler
+}
+
+@export("RtlUnwindEx")
+pub fn exp_rtl_unwind_ex(st: WinState, target_frame: u64, target_ip: u64, exc_record: u64, retval: u64, ctx_addr: u64, history: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = exc_record
+    let _ = retval
+    let _ = history
+    let ctx = context_load(ctx_addr)
+    let chain = unwind_chain(st, mut ctx, target_frame, target_ip, UNW_FLAG_UHANDLER, 128)
+    context_store(chain.ctx, ctx_addr)
+    chain.first_handler
+}
+
+@export("RtlAddFunctionTable")
+pub fn exp_rtl_add_function_table(mut st: WinState, base: u64, pdata: u64, count: u64) -> u32 {
+    add_function_table(mut st, base, pdata, count)
+}
+
+@export("RtlDeleteFunctionTable")
+pub fn exp_rtl_delete_function_table(mut st: WinState, pdata: u64) -> u32 {
+    delete_function_table(mut st, pdata)
+}
+
+@export("RtlGetVersion")
+pub fn exp_rtl_get_version(st: WinState, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    rtl_get_version(info)
+}
+
+@export("RtlNtStatusToDosError")
+pub fn exp_rtl_ntstatus_to_dos(st: WinState, status: u32) -> u32 {
+    let _ = st
+    rtl_nt_status_to_dos_error(status)
+}
+
+@export("NtTerminateProcess")
+pub fn exp_nt_terminate_process(mut st: WinState, handle: u64, code: u32) -> u32 {
+    nt_terminate_process(mut st, handle, code)
+}
+
+@export("NtQuerySystemInformation")
+pub fn exp_nt_query_system_information(st: WinState, cls: u32, buf: u64, len: u32, retlen: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_query_system_information(st, cls, buf, len, retlen)
+}
+
+@export("NtQueryInformationProcess")
+pub fn exp_nt_query_information_process(st: WinState, handle: u64, cls: u32, buf: u64, len: u32, retlen: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_query_information_process(st, handle, cls, buf, len, retlen)
+}
+
+@export("NtQueryPerformanceCounter")
+pub fn exp_nt_query_performance_counter(counter: u64, freq: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_query_performance_counter(counter, freq)
+}
+
+@export("NtDelayExecution")
+pub fn exp_nt_delay_execution(alertable: u32, interval: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_delay_execution(alertable, interval)
+}
+
+@export("NtAllocateVirtualMemory")
+pub fn exp_nt_allocate_virtual_memory(mut st: WinState, base_ptr: u64, size_ptr: u64, alloc_type: u32, protect: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    nt_allocate_virtual_memory(mut st, base_ptr, size_ptr, alloc_type, protect)
+}
+
+@export("NtFreeVirtualMemory")
+pub fn exp_nt_free_virtual_memory(mut st: WinState, base_ptr: u64, size_ptr: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    nt_free_virtual_memory(mut st, base_ptr, size_ptr)
+}
+
+@export("NtProtectVirtualMemory")
+pub fn exp_nt_protect_virtual_memory(mut st: WinState, base_ptr: u64, size_ptr: u64, prot: u32, old: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_protect_virtual_memory(mut st, base_ptr, size_ptr, prot, old)
+}
+
+@export("NtCreateFile")
+pub fn exp_nt_create_file(mut st: WinState, handle_out: u64, access: u32, obj_attr: u64, disp: u32) -> u32 needs { lysis.ffi.WinMem } {
+    nt_create_file(mut st, handle_out, access, obj_attr, disp)
+}
+
+@export("NtReadFile")
+pub fn exp_nt_read_file(mut st: WinState, h: u64, buf: u64, len: u64, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_read_file(mut st, h, buf, len, info)
+}
+
+@export("NtWriteFile")
+pub fn exp_nt_write_file(mut st: WinState, h: u64, buf: u64, len: u64, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_write_file(mut st, h, buf, len, info)
+}
+
+@export("NtClose")
+pub fn exp_nt_close(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } {
+    nt_close(mut st, h)
+}
+
+// ---- kernel32 ----
+
+@export("lysis_win_GetProcAddress")
+pub fn exp_get_proc_address(mut st: WinState, hmod: u64, proc: u64) -> u64 needs { lysis.ffi.WinMem } {
+    get_proc_address(mut st, hmod, proc)
+}
+
+@export("LoadLibraryA")
+pub fn exp_load_library_a(mut st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    load_library_a(mut st, name)
+}
+
+@export("LoadLibraryW")
+pub fn exp_load_library_w(mut st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    load_library_w(mut st, name)
+}
+
+@export("lysis_win_LoadLibraryExA")
+pub fn exp_load_library_ex_a(mut st: WinState, name: u64, hfile: u64, flags: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = hfile
+    let _ = flags
+    load_library_a(mut st, name)
+}
+
+@export("LoadLibraryExW")
+pub fn exp_load_library_ex_w(mut st: WinState, name: u64, hfile: u64, flags: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = hfile
+    let _ = flags
+    load_library_w(mut st, name)
+}
+
+@export("lysis_win_FreeLibrary")
+pub fn exp_free_library(st: WinState, h: u64) -> u32 { free_library(st, h) }
+
+@export("GetModuleHandleA")
+pub fn exp_get_module_handle_a(st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    get_module_handle_a(st, name)
+}
+
+@export("GetModuleHandleW")
+pub fn exp_get_module_handle_w(st: WinState, name: u64) -> u64 {
+    get_module_handle_w(st, name)
+}
+
+@export("lysis_win_GetModuleFileNameA")
+pub fn exp_get_module_file_name_a(st: WinState, h: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } {
+    get_module_file_name_a(st, h, buf, size)
+}
+
+@export("GetModuleFileNameW")
+pub fn exp_get_module_file_name_w(st: WinState, h: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } {
+    get_module_file_name_w(st, h, buf, size)
+}
+
+@export("VirtualAlloc")
+pub fn exp_virtual_alloc(mut st: WinState, addr: u64, size: u64, atype: u32, prot: u32) -> u64 needs { lysis.ffi.HostMem } {
+    virtual_alloc(mut st, addr, size, atype, prot)
+}
+
+@export("VirtualFree")
+pub fn exp_virtual_free(mut st: WinState, addr: u64, size: u64, ftype: u32) -> u32 needs { lysis.ffi.HostMem } {
+    virtual_free(mut st, addr, size, ftype)
+}
+
+@export("VirtualProtect")
+pub fn exp_virtual_protect(mut st: WinState, addr: u64, size: u64, prot: u32, old: u64) -> u32 needs { lysis.ffi.WinMem } {
+    virtual_protect(mut st, addr, size, prot, old)
+}
+
+@export("VirtualQuery")
+pub fn exp_virtual_query(st: WinState, addr: u64, info: u64, len: u64) -> u64 needs { lysis.ffi.WinMem } {
+    virtual_query(st, addr, info, len)
+}
+
+@export("HeapAlloc")
+pub fn exp_heap_alloc(mut st: WinState, heap: u64, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    heap_alloc_api(mut st, heap, flags, size)
+}
+
+@export("HeapFree")
+pub fn exp_heap_free(mut st: WinState, heap: u64, flags: u32, ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    heap_free_api(mut st, heap, flags, ptr)
+}
+
+@export("HeapReAlloc")
+pub fn exp_heap_realloc(mut st: WinState, heap: u64, flags: u32, ptr: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    heap_realloc_api(mut st, heap, flags, ptr, size)
+}
+
+@export("HeapSize")
+pub fn exp_heap_size(st: WinState, heap: u64, ptr: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    heap_size_api(heap, ptr)
+}
+
+@export("GetProcessHeap")
+pub fn exp_get_process_heap(st: WinState) -> u64 { get_process_heap(st) }
+
+@export("LocalAlloc")
+pub fn exp_local_alloc(mut st: WinState, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    local_alloc(mut st, flags, size)
+}
+@export("LocalFree")
+pub fn exp_local_free(mut st: WinState, ptr: u64) -> u32 needs { lysis.ffi.WinMem } { local_free(mut st, ptr) }
+@export("GlobalAlloc")
+pub fn exp_global_alloc(mut st: WinState, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } { global_alloc(mut st, flags, size) }
+@export("GlobalFree")
+pub fn exp_global_free(mut st: WinState, ptr: u64) -> u32 needs { lysis.ffi.WinMem } { global_free(mut st, ptr) }
+
+@export("lysis_win_GetLastError")
+pub fn exp_get_last_error(st: WinState) -> u32 { get_last_error(st) }
+
+@export("lysis_win_SetLastError")
+pub fn exp_set_last_error(mut st: WinState, err: u32) needs { lysis.ffi.WinMem } {
+    let _ = set_last_error(mut st, err)
+}
+
+@export("GetTickCount")
+pub fn exp_get_tick_count(st: WinState) -> u32 needs { lysis.ffi.WinMem } { get_tick_count(st) }
+
+@export("GetTickCount64")
+pub fn exp_get_tick_count64(st: WinState) -> u64 needs { lysis.ffi.WinMem } { get_tick_count64(st) }
+
+@export("QueryPerformanceCounter")
+pub fn exp_query_performance_counter(st: WinState, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    query_performance_counter(st, out)
+}
+
+@export("QueryPerformanceFrequency")
+pub fn exp_query_performance_frequency(st: WinState, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    query_performance_frequency(st, out)
+}
+
+@export("Sleep")
+pub fn exp_sleep(st: WinState, ms: u32) needs { lysis.ffi.WinMem } { sleep_ms(st, ms) }
+
+@export("CreateThread")
+pub fn exp_create_thread(mut st: WinState, sa: u64, stack: u64, entry: u64, param: u64, flags: u32, tid_out: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = sa
+    let _ = stack
+    create_thread(mut st, entry, param, flags, tid_out)
+}
+
+@export("WaitForSingleObject")
+pub fn exp_wait_for_single_object(mut st: WinState, h: u64, timeout: u32) -> u32 needs { lysis.ffi.WinMem } {
+    wait_for_single_object(mut st, h, timeout)
+}
+
+@export("WaitForMultipleObjects")
+pub fn exp_wait_for_multiple_objects(mut st: WinState, handles: u64, count: u64, wait_all: u32, timeout: u32) -> u32 needs { lysis.ffi.WinMem } {
+    wait_for_multiple_objects(mut st, handles, count, wait_all, timeout)
+}
+
+@export("ExitThread")
+pub fn exp_exit_thread(mut st: WinState, code: u32) { exit_thread(mut st, code) }
+
+@export("GetCurrentThreadId")
+pub fn exp_get_current_thread_id(st: WinState) -> u32 { get_current_thread_id(st) }
+
+@export("GetCurrentProcessId")
+pub fn exp_get_current_process_id(st: WinState) -> u32 { get_current_process_id(st) }
+
+@export("ExitProcess")
+pub fn exp_exit_process(mut st: WinState, code: u32) -> u32 { exit_process(mut st, code) }
+
+@export("lysis_win_TerminateProcess")
+pub fn exp_terminate_process(mut st: WinState, h: u64, code: u32) -> u32 { terminate_process(mut st, h, code) }
+
+@export("InitializeCriticalSection")
+pub fn exp_init_cs(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } { initialize_critical_section(st, cs) }
+@export("EnterCriticalSection")
+pub fn exp_enter_cs(st: WinState, cs: u64) needs { lysis.ffi.WinMem } { enter_critical_section(st, cs) }
+@export("LeaveCriticalSection")
+pub fn exp_leave_cs(st: WinState, cs: u64) needs { lysis.ffi.WinMem } { leave_critical_section(st, cs) }
+@export("TryEnterCriticalSection")
+pub fn exp_try_enter_cs(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } { try_enter_critical_section(st, cs) }
+@export("DeleteCriticalSection")
+pub fn exp_delete_cs(st: WinState, cs: u64) needs { lysis.ffi.WinMem } { delete_critical_section(st, cs) }
+@export("InitializeSRWLock")
+pub fn exp_init_srw(lock: u64) needs { lysis.ffi.WinMem } { initialize_srw_lock(lock) }
+@export("AcquireSRWLockExclusive")
+pub fn exp_acquire_srw_excl(lock: u64) needs { lysis.ffi.WinMem } { acquire_srw_lock_exclusive(lock) }
+@export("ReleaseSRWLockExclusive")
+pub fn exp_release_srw_excl(lock: u64) needs { lysis.ffi.WinMem } { release_srw_lock_exclusive(lock) }
+@export("AcquireSRWLockShared")
+pub fn exp_acquire_srw_shared(lock: u64) needs { lysis.ffi.WinMem } { acquire_srw_lock_shared(lock) }
+@export("ReleaseSRWLockShared")
+pub fn exp_release_srw_shared(lock: u64) needs { lysis.ffi.WinMem } { release_srw_lock_shared(lock) }
+@export("InitializeConditionVariable")
+pub fn exp_init_cv(cv: u64) needs { lysis.ffi.WinMem } { initialize_condition_variable(cv) }
+@export("WakeConditionVariable")
+pub fn exp_wake_cv(cv: u64) needs { lysis.ffi.WinMem } { wake_condition_variable(cv) }
+@export("WakeAllConditionVariable")
+pub fn exp_wake_all_cv(cv: u64) needs { lysis.ffi.WinMem } { wake_all_condition_variable(cv) }
+@export("SleepConditionVariableCS")
+pub fn exp_sleep_cv_cs(st: WinState, cv: u64, cs: u64, timeout: u32) -> u32 needs { lysis.ffi.WinMem } {
+    sleep_condition_variable_cs(st, cv, cs, timeout)
+}
+
+@export("CreateEventA")
+pub fn exp_create_event_a(mut st: WinState, manual: u32, initial: u32, name: u64) -> u64 {
+    let _ = name
+    create_event_a(mut st, manual, initial)
+}
+@export("CreateEventW")
+pub fn exp_create_event_w(mut st: WinState, manual: u32, initial: u32, name: u64) -> u64 {
+    let _ = name
+    create_event_w(mut st, manual, initial)
+}
+@export("SetEvent")
+pub fn exp_set_event(mut st: WinState, h: u64) -> u32 { set_event(mut st, h) }
+@export("ResetEvent")
+pub fn exp_reset_event(mut st: WinState, h: u64) -> u32 { reset_event(mut st, h) }
+@export("CreateMutexA")
+pub fn exp_create_mutex_a(mut st: WinState, sa: u64, initial: u32, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = sa
+    let _ = name
+    create_mutex_a(mut st, initial)
+}
+@export("CreateMutexW")
+pub fn exp_create_mutex_w(mut st: WinState, sa: u64, initial: u32, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = sa
+    let _ = name
+    create_mutex_w(mut st, initial)
+}
+@export("ReleaseMutex")
+pub fn exp_release_mutex(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } { release_mutex(mut st, h) }
+
+@export("GetCommandLineA")
+pub fn exp_get_command_line_a(st: WinState) -> u64 needs { lysis.ffi.WinMem } { get_command_line_a(st) }
+@export("GetCommandLineW")
+pub fn exp_get_command_line_w(st: WinState) -> u64 { get_command_line_w(st) }
+@export("GetEnvironmentStringsA")
+pub fn exp_get_env_a(st: WinState) -> u64 needs { lysis.ffi.WinMem } { get_environment_strings_a(st) }
+@export("GetEnvironmentStringsW")
+pub fn exp_get_env_w(st: WinState) -> u64 { get_environment_strings_w(st) }
+@export("GetStartupInfoA")
+pub fn exp_get_startup_info_a(st: WinState, out: u64) needs { lysis.ffi.WinMem } { get_startup_info_a(st, out) }
+@export("GetStartupInfoW")
+pub fn exp_get_startup_info_w(st: WinState, out: u64) needs { lysis.ffi.WinMem } { get_startup_info_w(st, out) }
+@export("lysis_win_GetStdHandle")
+pub fn exp_get_std_handle(st: WinState, which: u32) -> u64 { get_std_handle(st, which) }
+@export("ReadFile")
+pub fn exp_read_file(st: WinState, h: u64, buf: u64, len: u32, got: u64, ov: u64) -> u32 needs { lysis.ffi.WinMem } {
+    read_file(st, h, buf, len, got, ov)
+}
+@export("lysis_win_WriteFile")
+pub fn exp_write_file(st: WinState, h: u64, buf: u64, len: u32, wrote: u64, ov: u64) -> u32 needs { lysis.ffi.WinMem } {
+    write_file(st, h, buf, len, wrote, ov)
+}
+@export("CloseHandle")
+pub fn exp_close_handle(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } { close_handle(mut st, h) }
+@export("CreateFileA")
+pub fn exp_create_file_a(mut st: WinState, path: u64, access: u32, share: u32, sa: u64, disp: u32, flags: u32, tmpl: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = share
+    let _ = sa
+    let _ = flags
+    let _ = tmpl
+    create_file_a(mut st, path, access, disp)
+}
+@export("CreateFileW")
+pub fn exp_create_file_w(mut st: WinState, path: u64, access: u32, share: u32, sa: u64, disp: u32, flags: u32, tmpl: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = share
+    let _ = sa
+    let _ = flags
+    let _ = tmpl
+    create_file_w(mut st, path, access, disp)
+}
+@export("GetFileSize")
+pub fn exp_get_file_size(st: WinState, h: u64, high: u64) -> u32 needs { lysis.ffi.WinMem } { get_file_size(st, h, high) }
+@export("SetFilePointer")
+pub fn exp_set_file_pointer(st: WinState, h: u64, dist: i32, newpos: u64, method: u32) -> u32 needs { lysis.ffi.WinMem } {
+    set_file_pointer(st, h, dist, newpos, method)
+}
+@export("GetSystemTimeAsFileTime")
+pub fn exp_get_system_time_as_file_time(st: WinState, out: u64) needs { lysis.ffi.WinMem } { get_system_time_as_file_time(st, out) }
+@export("GetVersionExA")
+pub fn exp_get_version_ex_a(st: WinState, info: u64) -> u32 needs { lysis.ffi.WinMem } { get_version_ex_a(st, info) }
+@export("GetVersionExW")
+pub fn exp_get_version_ex_w(st: WinState, info: u64) -> u32 needs { lysis.ffi.WinMem } { get_version_ex_w(st, info) }
+@export("GetVersion")
+pub fn exp_get_version(st: WinState) -> u32 { get_version(st) }
+@export("IsDebuggerPresent")
+pub fn exp_is_debugger_present(st: WinState) -> u32 { is_debugger_present(st) }
+@export("lysis_win_SetUnhandledExceptionFilter")
+pub fn exp_set_unhandled_exception_filter(mut st: WinState, f: u64) -> u64 { set_unhandled_exception_filter(mut st, f) }
+@export("UnhandledExceptionFilter")
+pub fn exp_unhandled_exception_filter(st: WinState) -> u32 { unhandled_exception_filter(st) }
+@export("MultiByteToWideChar")
+pub fn exp_multi_byte_to_wide_char(st: WinState, cp: u32, flags: u32, src: u64, srclen: i32, dst: u64, dstlen: i32) -> i32 needs { lysis.ffi.WinMem } {
+    multi_byte_to_wide_char(st, cp, flags, src, srclen, dst, dstlen)
+}
+@export("WideCharToMultiByte")
+pub fn exp_wide_char_to_multi_byte(st: WinState, cp: u32, flags: u32, src: u64, srclen: i32, dst: u64, dstlen: i32, def: u64, used: u64) -> i32 needs { lysis.ffi.WinMem } {
+    wide_char_to_multi_byte(st, cp, flags, src, srclen, dst, dstlen, def, used)
+}
+@export("lstrlenA")
+pub fn exp_lstrlen_a(st: WinState, s: u64) -> i32 needs { lysis.ffi.WinMem } { lstrlen_a(st, s) }
+@export("GetACP")
+pub fn exp_get_acp(st: WinState) -> u32 { get_acp(st) }
+@export("GetCPInfo")
+pub fn exp_get_cp_info(st: WinState, cp: u32, info: u64) -> u32 needs { lysis.ffi.WinMem } { get_cp_info(st, cp, info) }
+@export("TlsAlloc")
+pub fn exp_tls_alloc(mut st: WinState) -> u32 { tls_alloc_api(mut st) }
+@export("TlsFree")
+pub fn exp_tls_free(mut st: WinState, i: u32) -> u32 { tls_free_api(mut st, i) }
+@export("TlsGetValue")
+pub fn exp_tls_get_value(st: WinState, i: u32) -> u64 { tls_get_value(st, i) }
+@export("TlsSetValue")
+pub fn exp_tls_set_value(mut st: WinState, i: u32, v: u64) -> u32 { tls_set_value(mut st, i, v) }
+@export("FlsAlloc")
+pub fn exp_fls_alloc(mut st: WinState, cb: u64) -> u32 { fls_alloc_api(mut st, cb) }
+@export("FlsFree")
+pub fn exp_fls_free(mut st: WinState, i: u32) -> u32 { fls_free_api(mut st, i) }
+@export("FlsGetValue")
+pub fn exp_fls_get_value(st: WinState, i: u32) -> u64 { fls_get_value(st, i) }
+@export("FlsSetValue")
+pub fn exp_fls_set_value(mut st: WinState, i: u32, v: u64) -> u32 { fls_set_value(mut st, i, v) }
+@export("InterlockedIncrement")
+pub fn exp_interlocked_increment(addr: u64) -> i32 needs { lysis.ffi.WinMem } { interlocked_increment(addr) }
+@export("InterlockedDecrement")
+pub fn exp_interlocked_decrement(addr: u64) -> i32 needs { lysis.ffi.WinMem } { interlocked_decrement(addr) }
+@export("InterlockedExchange")
+pub fn exp_interlocked_exchange(addr: u64, v: u32) -> u32 needs { lysis.ffi.WinMem } { interlocked_exchange(addr, v) }
+@export("InterlockedCompareExchange")
+pub fn exp_interlocked_compare_exchange(addr: u64, exch: u32, cmp: u32) -> u32 needs { lysis.ffi.WinMem } {
+    interlocked_compare_exchange(addr, exch, cmp)
+}
+@export("InterlockedExchangeAdd")
+pub fn exp_interlocked_exchange_add(addr: u64, v: u32) -> u32 needs { lysis.ffi.WinMem } { interlocked_exchange_add(addr, v) }
+@export("InterlockedCompareExchange64")
+pub fn exp_interlocked_compare_exchange64(addr: u64, exch: u64, cmp: u64) -> u64 needs { lysis.ffi.WinMem } {
+    interlocked_compare_exchange64(addr, exch, cmp)
+}
+@export("InterlockedIncrement64")
+pub fn exp_interlocked_increment64(addr: u64) -> u64 needs { lysis.ffi.WinMem } { interlocked_increment64(addr) }
+@export("InterlockedDecrement64")
+pub fn exp_interlocked_decrement64(addr: u64) -> u64 needs { lysis.ffi.WinMem } { interlocked_decrement64(addr) }
+
+// ---- ucrt / vcruntime ----
+
+@export("lysis_win_malloc")
+pub fn exp_malloc(mut st: WinState, size: u64) -> u64 needs { lysis.ffi.WinMem } { crt_malloc(mut st, size) }
+@export("lysis_win_free")
+pub fn exp_free(mut st: WinState, ptr: u64) needs { lysis.ffi.WinMem } { crt_free(mut st, ptr) }
+@export("lysis_win_calloc")
+pub fn exp_calloc(mut st: WinState, n: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } { crt_calloc(mut st, n, size) }
+@export("lysis_win_realloc")
+pub fn exp_realloc(mut st: WinState, ptr: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } { crt_realloc(mut st, ptr, size) }
+@export("lysis_win_memcpy")
+pub fn exp_memcpy(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } { crt_memcpy(dst, src, n) }
+@export("lysis_win_memmove")
+pub fn exp_memmove(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } { crt_memmove(dst, src, n) }
+@export("lysis_win_memset")
+pub fn exp_memset(dst: u64, v: i32, n: u64) -> u64 needs { lysis.ffi.WinMem } { crt_memset(dst, v.to_u8(), n) }
+@export("lysis_win_memcmp")
+pub fn exp_memcmp(a: u64, b: u64, n: u64) -> i32 needs { lysis.ffi.WinMem } { crt_memcmp(a, b, n) }
+@export("lysis_win_strlen")
+pub fn exp_strlen(s: u64) -> u64 needs { lysis.ffi.WinMem } { crt_strlen(s) }
+@export("lysis_win_strcmp")
+pub fn exp_strcmp(a: u64, b: u64) -> i32 needs { lysis.ffi.WinMem } { crt_strcmp(a, b) }
+@export("strcpy")
+pub fn exp_strcpy(dst: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } { crt_strcpy(dst, src) }
+@export("lysis_win_printf")
+pub fn exp_printf(st: WinState, fmt: u64, args: u64, nargs: u64) -> i32 needs { lysis.ffi.WinMem } {
+    crt_printf(st, fmt, args, nargs)
+}
+
+@export("_initterm")
+pub fn exp_initterm(first: u64, last: u64) -> i32 { crt_initterm(first, last) }
+@export("_initterm_e")
+pub fn exp_initterm_e(first: u64, last: u64) -> i32 { crt_initterm_e(first, last) }
+@export("_initterm_collect")
+pub fn exp_initterm_collect(first: u64, last: u64, out: u64, cap: u64) -> u64 needs { lysis.ffi.WinMem } {
+    crt_initterm_collect(first, last, out, cap)
+}
+@export("__p___argc")
+pub fn exp_p_argc(st: WinState) -> u64 { crt_p_argc(st) }
+@export("__p___argv")
+pub fn exp_p_argv(st: WinState) -> u64 { crt_p_argv(st) }
+@export("_configure_narrow_argv")
+pub fn exp_configure_narrow_argv(st: WinState) -> i32 { crt_configure_narrow_argv(st) }
+@export("_set_app_type")
+pub fn exp_set_app_type(mut st: WinState, t: u32) { crt_set_app_type(mut st, t) }
+@export("__setusermatherr")
+pub fn exp_setusermatherr(st: WinState, f: u64) { crt_setusermatherr(st, f) }
+@export("_initialize_narrow_environment")
+pub fn exp_initialize_narrow_environment(st: WinState) -> i32 { crt_initialize_narrow_environment(st) }
+@export("_get_initial_narrow_environment")
+pub fn exp_get_initial_narrow_environment(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    crt_initial_env(st)
+}
+@export("lysis_win__exit")
+pub fn exp_exit_raw(mut st: WinState, code: u32) -> u32 { crt_exit(mut st, code) }
+@export("_cexit")
+pub fn exp_cexit(mut st: WinState) -> u32 { crt_exit(mut st, st.exit_code) }
+@export("_c_exit")
+pub fn exp_c_exit(mut st: WinState) -> u32 { crt_exit(mut st, st.exit_code) }
+@export("exit")
+pub fn exp_exit(mut st: WinState, code: u32) -> u32 { crt_exit(mut st, code) }
+@export("abort")
+pub fn exp_abort(mut st: WinState) -> u32 { crt_abort(mut st) }
+@export("terminate")
+pub fn exp_terminate(mut st: WinState) -> u32 { crt_abort(mut st) }
+@export("_seh_filter_exe")
+pub fn exp_seh_filter_exe(st: WinState, code: u32) -> i32 { crt_seh_filter_exe(st, code) }
+@export("_set_new_mode")
+pub fn exp_set_new_mode(mut st: WinState, m: u32) -> u32 { crt_set_new_mode(mut st, m) }
+@export("_configthreadlocale")
+pub fn exp_configthreadlocale(st: WinState, mode: u32) -> u32 { crt_configthreadlocale(st, mode) }
+@export("_set_fmode")
+pub fn exp_set_fmode(mut st: WinState, m: u32) -> i32 needs { lysis.ffi.WinMem } {
+    crt_set_fmode(mut st, m)
+    0
+}
+@export("_get_fmode")
+pub fn exp_get_fmode(st: WinState, out: u64) -> i32 needs { lysis.ffi.WinMem } {
+    if out != 0 { w32(out, crt_get_fmode(st)) }
+    0
+}
+@export("_controlfp_s")
+pub fn exp_controlfp_s(mut st: WinState, out: u64, new: u32, mask: u32) -> i32 needs { lysis.ffi.WinMem } {
+    crt_controlfp_s(mut st, out, new, mask)
+}
+@export("__p__commode")
+pub fn exp_p_commode(st: WinState) -> u64 needs { lysis.ffi.WinMem } { crt_p_commode(st) }
+@export("__p__fmode")
+pub fn exp_p_fmode(st: WinState) -> u64 needs { lysis.ffi.WinMem } { crt_p_fmode(st) }
+@export("_get_narrow_winmain_command_line")
+pub fn exp_get_narrow_winmain_cmdline(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    crt_get_narrow_winmain_command_line(st)
+}
+@export("_crt_atexit")
+pub fn exp_crt_atexit(mut st: WinState, f: u64) -> i32 needs { lysis.ffi.WinMem } { crt_atexit(mut st, f) }
+@export("_register_onexit_function")
+pub fn exp_register_onexit(mut st: WinState, table: u64, f: u64) -> i32 needs { lysis.ffi.WinMem } {
+    crt_register_onexit_function(mut st, table, f)
+}
+@export("_initialize_onexit_table")
+pub fn exp_initialize_onexit_table(mut st: WinState, table: u64) needs { lysis.ffi.WinMem } {
+    crt_initialize_onexit_table(mut st, table)
+}
+@export("_execute_onexit_table")
+pub fn exp_execute_onexit_table(mut st: WinState, table: u64, out: u64, cap: u64) -> u64 needs { lysis.ffi.WinMem } {
+    crt_execute_onexit_table(mut st, table, out, cap)
+}
+@export("_CxxThrowException")
+pub fn exp_cxx_throw_exception(mut st: WinState, obj: u64, info: u64) { cxx_throw_exception(mut st, obj, info) }
+@export("__CxxFrameHandler3")
+pub fn exp_cxx_frame_handler3(st: WinState, func_info: u64, control_pc: u64, image_base: u64, est_frame: u64, out_target: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let r = cxx_frame_handler(st, func_info, control_pc, image_base, est_frame)
+    if out_target != 0 {
+        w64(out_target, r.target)
+        w64(out_target + 8, r.catch_type)
+    }
+    r.action
+}
+@export("__CxxFrameHandler4")
+pub fn exp_cxx_frame_handler4(st: WinState, func_info: u64, control_pc: u64, image_base: u64, est_frame: u64, out_target: u64) -> i32 needs { lysis.ffi.WinMem } {
+    exp_cxx_frame_handler3(st, func_info, control_pc, image_base, est_frame, out_target)
+}
+@export("__current_exception")
+pub fn exp_current_exception(st: WinState) -> u64 { cxx_current_exception(st) }
+@export("__current_exception_context")
+pub fn exp_current_exception_context(st: WinState) -> u64 { cxx_current_exception_context(st) }
+@export("__std_exception_copy")
+pub fn exp_std_exception_copy(src: u64, dst: u64) needs { lysis.ffi.WinMem } { std_exception_copy(src, dst) }
+@export("__std_exception_destroy")
+pub fn exp_std_exception_destroy(obj: u64) needs { lysis.ffi.WinMem } { std_exception_destroy(obj) }
+@export("__C_specific_handler")
+pub fn exp_c_specific_handler(st: WinState, image_base: u64, scope_table: u64, control_pc: u64, est_frame: u64, out_target: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let r = c_specific_handler(image_base, scope_table, control_pc, est_frame)
+    if out_target != 0 { w64(out_target, r.target) }
+    r.disposition
+}
+@export("_C_specific_handler")
+pub fn exp_c_specific_handler_us(st: WinState, image_base: u64, scope_table: u64, control_pc: u64, est_frame: u64, out_target: u64) -> i32 needs { lysis.ffi.WinMem } {
+    exp_c_specific_handler(st, image_base, scope_table, control_pc, est_frame, out_target)
+}
+@export("__security_init_cookie")
+pub fn exp_security_init_cookie(mut st: WinState, cookie_ptr: u64) needs { lysis.ffi.WinMem } {
+    security_init_cookie(mut st, cookie_ptr)
+}
+@export("__security_check_cookie")
+pub fn exp_security_check_cookie(st: WinState, cookie: u64) -> u32 needs { lysis.ffi.WinMem } {
+    security_check_cookie(st, cookie)
+}

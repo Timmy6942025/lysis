@@ -1,0 +1,44 @@
+/// Safe raw-memory, atomic, time and host-file layer for the Win32/NT subsystem.
+/// The raw pointer work is confined to `win_mem.c`; Win32 code reaches it through this
+/// extern service and never needs `std.Unsafe`.
+namespace lysis.ffi
+
+extern service WinMem {
+    fn load8(addr: u64) -> u8 = "lysis_wm_load8"
+    fn load16(addr: u64) -> u16 = "lysis_wm_load16"
+    fn load32(addr: u64) -> u32 = "lysis_wm_load32"
+    fn load64(addr: u64) -> u64 = "lysis_wm_load64"
+    fn store8(addr: u64, v: u8) = "lysis_wm_store8"
+    fn store16(addr: u64, v: u16) = "lysis_wm_store16"
+    fn store32(addr: u64, v: u32) = "lysis_wm_store32"
+    fn store64(addr: u64, v: u64) = "lysis_wm_store64"
+    fn copy(dst: u64, src: u64, n: u64) = "lysis_wm_copy"
+    fn fill(dst: u64, v: u8, n: u64) = "lysis_wm_fill"
+    fn compare(a: u64, b: u64, n: u64) -> i32 = "lysis_wm_compare"
+    fn ld32(addr: u64) -> u32 = "lysis_wm_ld32"
+    fn st32(addr: u64, v: u32) = "lysis_wm_st32"
+    fn cas32(addr: u64, exp: u32, des: u32) -> u32 = "lysis_wm_cas32"
+    fn xchg32(addr: u64, v: u32) -> u32 = "lysis_wm_xchg32"
+    fn fadd32(addr: u64, v: u32) -> u32 = "lysis_wm_fadd32"
+    fn ld64(addr: u64) -> u64 = "lysis_wm_ld64"
+    fn st64(addr: u64, v: u64) = "lysis_wm_st64"
+    fn cas64(addr: u64, exp: u64, des: u64) -> u64 = "lysis_wm_cas64"
+    fn xchg64(addr: u64, v: u64) -> u64 = "lysis_wm_xchg64"
+    fn fadd64(addr: u64, v: u64) -> u64 = "lysis_wm_fadd64"
+    fn fence() = "lysis_wm_fence"
+    fn now_ns() -> u64 = "lysis_wm_now_ns"
+    fn sleep_ns(ns: u64) = "lysis_wm_sleep_ns"
+    fn yield() = "lysis_wm_yield"
+    fn thread_id() -> u64 = "lysis_wm_thread_id"
+    fn open(path: u64, flags: i32) -> i32 = "lysis_wm_open"
+    fn read(fd: i32, buf: u64, n: u64) -> i64 = "lysis_wm_read"
+    fn write(fd: i32, buf: u64, n: u64) -> i64 = "lysis_wm_write"
+    fn close(fd: i32) -> i32 = "lysis_wm_close"
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64 = "lysis_wm_lseek"
+    fn file_size(fd: i32) -> i64 = "lysis_wm_file_size"
+}
+
+extern service HostMem {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+}

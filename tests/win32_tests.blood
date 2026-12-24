@@ -1,0 +1,563 @@
+/// Win32/NT subsystem tests: heap, sync, handles, TLS, conversions, SEH unwinding.
+namespace lysis.tests
+
+test "win32 state init and raw memory helpers" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let s = lysis.win32.init_state(lysis.win32.empty_state())
+        assert s.magic == lysis.win32.HEAP_MAGIC
+        assert s.heap_end - s.heap_base == lysis.win32.HEAP_ARENA_BYTES
+        let p = s.heap_base
+        lysis.win32.w64(p, 0x1122_3344_5566_7788)
+        assert lysis.win32.r64(p) == 0x1122_3344_5566_7788
+        lysis.win32.w32(p + 8, 0xABCD)
+        assert lysis.win32.r32(p + 8) == 0xABCD
+    }
+}
+
+test "win32 heap alloc free realloc size" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let a = lysis.win32.heap_alloc(mut st, 0, 100)
+        assert a != 0
+        assert lysis.win32.heap_size(a) == 100
+        lysis.win32.w64(a, 0x1234)
+        let b = lysis.win32.heap_realloc(mut st, 0, a, 200)
+        assert b != 0
+        assert b != a
+        assert lysis.win32.r64(b) == 0x1234
+        assert lysis.win32.heap_size(b) == 200
+        assert lysis.win32.heap_free(mut st, b) == 1
+        assert lysis.win32.heap_size(b) == 0
+        let z = lysis.win32.heap_alloc(mut st, lysis.win32.HEAP_ZERO_MEMORY, 32)
+        assert lysis.win32.r64(z) == 0
+        assert lysis.win32.heap_free(mut st, 0) == 1
+        assert lysis.win32.heap_free(mut st, 123) == 0
+    }
+}
+
+test "win32 critical section recursion and try-enter" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let cs = st.scratch
+        assert lysis.win32.cs_init(st, cs) == 1
+        lysis.win32.cs_enter(st, cs)
+        assert lysis.win32.cs_try_enter(st, cs) == 1
+        assert lysis.win32.r32(cs + lysis.win32.CS_RECURSION) == 2
+        lysis.win32.cs_leave(st, cs)
+        lysis.win32.cs_leave(st, cs)
+        assert lysis.win32.r32(cs + lysis.win32.CS_RECURSION) == 0
+        assert lysis.win32.r64(cs + lysis.win32.CS_OWNER) == 0
+    }
+}
+
+test "win32 srw lock exclusive and shared" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let lock = st.scratch
+        lysis.win32.srw_init(lock)
+        assert lysis.win32.srw_try_acquire_exclusive(lock) == 1
+        assert lysis.win32.srw_try_acquire_exclusive(lock) == 0
+        assert lysis.win32.srw_try_acquire_shared(lock) == 0
+        lysis.win32.srw_release_exclusive(lock)
+        assert lysis.win32.srw_try_acquire_shared(lock) == 1
+        assert lysis.win32.srw_try_acquire_shared(lock) == 1
+        assert lysis.win32.srw_try_acquire_exclusive(lock) == 0
+        lysis.win32.srw_release_shared(lock)
+        lysis.win32.srw_release_shared(lock)
+        assert lysis.win32.srw_try_acquire_exclusive(lock) == 1
+        lysis.win32.srw_release_exclusive(lock)
+    }
+}
+
+test "win32 events mutex handles" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let ev = lysis.win32.event_create(mut st, 2, 0)
+        assert ev != 0
+        assert lysis.win32.wait_one(mut st, ev, 0) == lysis.win32.WAIT_TIMEOUT
+        assert lysis.win32.event_set(mut st, ev) == 1
+        assert lysis.win32.wait_one(mut st, ev, 0) == lysis.win32.WAIT_OBJECT_0
+        // manual-reset event stays signaled
+        assert lysis.win32.wait_one(mut st, ev, 0) == lysis.win32.WAIT_OBJECT_0
+        assert lysis.win32.event_reset(mut st, ev) == 1
+        assert lysis.win32.wait_one(mut st, ev, 0) == lysis.win32.WAIT_TIMEOUT
+        // auto-reset event consumes its signal
+        let ae = lysis.win32.event_create(mut st, 0, 1)
+        assert lysis.win32.wait_one(mut st, ae, 0) == lysis.win32.WAIT_OBJECT_0
+        assert lysis.win32.wait_one(mut st, ae, 0) == lysis.win32.WAIT_TIMEOUT
+        // mutex ownership + recursion
+        let mx = lysis.win32.mutex_create(mut st, 0)
+        assert lysis.win32.wait_one(mut st, mx, 0) == lysis.win32.WAIT_OBJECT_0
+        assert lysis.win32.wait_one(mut st, mx, 0) == lysis.win32.WAIT_OBJECT_0
+        assert lysis.win32.mutex_release(mut st, mx) == 1
+        assert lysis.win32.mutex_release(mut st, mx) == 1
+        assert lysis.win32.mutex_release(mut st, mx) == 0
+        assert lysis.win32.wait_one(mut st, 999, 0) == lysis.win32.WAIT_FAILED
+    }
+}
+
+test "win32 condition variable wake round-trip" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let cv = st.scratch
+        let cs = st.scratch + 64
+        let _ = lysis.win32.cs_init(st, cs)
+        lysis.win32.cv_init(cv)
+        lysis.win32.cs_enter(st, cs)
+        // timeout with no wake
+        assert lysis.win32.cv_sleep_cs(st, cv, cs, 1_000_000) == 0
+        assert lysis.win32.r32(cv) == 0
+        lysis.win32.cv_wake(cv)
+        assert lysis.win32.r32(cv) == 1
+        assert lysis.ffi.WinMem.ld32(cv) == 1
+        lysis.win32.cs_leave(st, cs)
+    }
+}
+
+test "win32 TLS and last error" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let i = lysis.win32.tls_alloc(mut st)
+        assert i == 0
+        let j = lysis.win32.tls_alloc(mut st)
+        assert j == 1
+        lysis.win32.tls_set(mut st, i, 0xCAFE)
+        assert lysis.win32.tls_get(st, i) == 0xCAFE
+        assert lysis.win32.tls_get(st, j) == 0
+        lysis.win32.tls_set(mut st, j, 77)
+        assert lysis.win32.tls_get(st, j) == 77
+        assert lysis.win32.tls_free(mut st, i) == 1
+        assert lysis.win32.tls_free(mut st, i) == 0
+        lysis.win32.set_last_error(mut st, lysis.win32.ERROR_FILE_NOT_FOUND)
+        assert lysis.win32.get_last_error(st) == 2
+    }
+}
+
+test "win32 string and UTF-16 conversions" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let p = st.scratch
+        lysis.win32.w8(p, 104u8)
+        lysis.win32.w8(p + 1, 105u8)
+        lysis.win32.w8(p + 2, 0)
+        assert lysis.win32.cstr_len(p) == 2
+        assert lysis.win32.cstr_eq(p, "hi")
+        // ASCII round-trip through UTF-16
+        let w = p + 64
+        let n = lysis.win32.utf8_to_utf16(p, -1, w, 32)
+        assert n == 2
+        assert lysis.win32.r16(w) == 104
+        let u = p + 256
+        let m = lysis.win32.utf16_to_utf8(w, -1, u, 32)
+        assert m == 2
+        assert lysis.win32.cstr_eq(u, "hi")
+        // Multi-byte: U+00E9 -> C3 A9 -> back
+        let e = p + 512
+        lysis.win32.w8(e, 0xC3)
+        lysis.win32.w8(e + 1, 0xA9)
+        lysis.win32.w8(e + 2, 0)
+        let ew = p + 576
+        assert lysis.win32.utf8_to_utf16(e, -1, ew, 16) == 1
+        assert lysis.win32.r16(ew) == 0xE9
+        let eu = p + 640
+        assert lysis.win32.utf16_to_utf8(ew, -1, eu, 16) == 2
+        assert lysis.win32.r8(eu) == 0xC3
+        assert lysis.win32.r8(eu + 1) == 0xA9
+    }
+}
+
+priv fn build_unwind_fixture(st: lysis.win32.WinState) -> (u64, u64) needs { lysis.ffi.WinMem } {
+    let base = st.heap_base + 0x10000
+    // pdata at base+0x0000: one RUNTIME_FUNCTION for rva [0x1000, 0x1100), unwind at 0x2000.
+    lysis.win32.w32(base, 0x1000)
+    lysis.win32.w32(base + 4, 0x1100)
+    lysis.win32.w32(base + 8, 0x2000)
+    // unwind info at base+0x2000
+    let ui = base + 0x2000
+    // version 1 | flags EHANDLER(1): (1<<3)|1 = 9
+    lysis.win32.w8(ui, 9)
+    lysis.win32.w8(ui + 1, 0x10) // SizeOfProlog
+    lysis.win32.w8(ui + 2, 3)     // CountOfCodes
+    lysis.win32.w8(ui + 3, 0)     // no frame reg
+    // codes (descending code offset):
+    // alloc_small 0x28, OpInfo 4: b1 = (4<<4)|2 = 0x42
+    lysis.win32.w8(ui + 4 + 0, 0x0A)
+    lysis.win32.w8(ui + 4 + 1, 0x42)
+    // push rbx (info 3, op 0): b1 = 0x30
+    lysis.win32.w8(ui + 4 + 2, 0x06)
+    lysis.win32.w8(ui + 4 + 3, 0x30)
+    // push rbp (info 5, op 0): b1 = 0x50
+    lysis.win32.w8(ui + 4 + 4, 0x02)
+    lysis.win32.w8(ui + 4 + 5, 0x50)
+    // pad + handler RVA 0x1800
+    lysis.win32.w16(ui + 4 + 6, 0)
+    lysis.win32.w32(ui + 4 + 8, 0x1800)
+    (base, ui)
+}
+
+test "seh lookup and unwind push_nonvol alloc" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let (base, ui) = build_unwind_fixture(st)
+        let e = lysis.win32.lookup_function_entry(base, 1, base, base + 0x1040)
+        assert e == base
+        assert lysis.win32.lookup_function_entry(base, 1, base, base + 0x1200) == 0
+        let rsp_body = base + 0x8000
+        // caller frame layout: ret @ +0x38, saved rbx @ +0x30, saved rbp @ +0x28
+        lysis.win32.w64(rsp_body + 0x38, base + 0x1004)
+        lysis.win32.w64(rsp_body + 0x28, 0xBBBB)
+        lysis.win32.w64(rsp_body + 0x30, 0xAAAA)
+        let ctx = lysis.win32.empty_context()
+        ctx.regs[4] = rsp_body
+        ctx.rip = base + 0x1040
+        ctx.regs[3] = 0
+        ctx.regs[5] = 0
+        let res = lysis.win32.virtual_unwind(lysis.win32.UNW_FLAG_EHANDLER, base, base + 0x1040, e, mut ctx)
+        ctx = res.0
+        let step = res.1
+        assert ctx.rip == base + 0x1004
+        assert ctx.regs[4] == rsp_body + 0x40
+        assert ctx.regs[3] == 0xBBBB
+        assert ctx.regs[5] == 0xAAAA
+        assert step.establisher == rsp_body + 0x38
+        assert step.handler == base + 0x1800
+        assert step.data == ui + 4 + 12
+    }
+}
+
+test "seh leaf function unwind and chain" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let (base, _ui) = build_unwind_fixture(st)
+        let rsp = base + 0x8000
+        lysis.win32.w64(rsp, base + 0x1040)
+        let ft_pdata = base
+        assert lysis.win32.add_function_table(mut st, base, ft_pdata, 1) == 1
+        // leaf frame at rva 0x3000 (not in pdata) returns to 0x1040, which is in pdata
+        lysis.win32.w64(rsp + 8, base + 0x1040)
+        lysis.win32.w64(rsp + 8 + 0x38, 0xDEAD_BEEF)
+        lysis.win32.w64(rsp + 8 + 0x40, 0)
+        let ctx = lysis.win32.context_new([0u64, 0, 0, 0, rsp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], base + 0x3000)
+        let chain = lysis.win32.unwind_chain(st, mut ctx, 0, 0, lysis.win32.UNW_FLAG_EHANDLER, 8)
+        assert chain.frames == 3
+        assert chain.first_handler == base + 0x1800
+        assert chain.first_frame == rsp + 8 + 0x38
+        assert chain.hit_target == false
+        assert lysis.win32.delete_function_table(mut st, ft_pdata) == 1
+    }
+}
+
+test "seh frame pointer and save_nonvol unwind" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let base = st.heap_base + 0x10000
+        // RUNTIME_FUNCTION [0x1000,0x1100) at unwind 0x2000
+        lysis.win32.w32(base, 0x1000)
+        lysis.win32.w32(base + 4, 0x1100)
+        lysis.win32.w32(base + 8, 0x2000)
+        let ui = base + 0x2000
+        // prolog: push rbp; sub rsp,0x30; lea rbp,[rsp+0x20]; mov [rsp+0x18], rbx
+        // codes in reverse:
+        // save rbx offset 0x18 (u16 = 3), OpInfo 3: b1 = 0x34, b0 = 0x0c
+        lysis.win32.w8(ui, 1)              // version 1, no handler
+        lysis.win32.w8(ui + 1, 0x14)       // SizeOfProlog
+        lysis.win32.w8(ui + 2, 5)
+        lysis.win32.w8(ui + 3, 0x25)       // frame reg RBP(5), offset 2*16 = 0x20
+        // code 0: SAVE_NONVOL rbx: b0=0x0c, b1=(3<<4)|4 = 0x34, next u16=3 (offset 24)
+        lysis.win32.w8(ui + 4, 0x0c)
+        lysis.win32.w8(ui + 5, 0x34)
+        lysis.win32.w16(ui + 6, 3)
+        // code 1 (slot 2): SET_FPREG: b0=0x08, b1=0x30
+        lysis.win32.w8(ui + 8, 0x08)
+        lysis.win32.w8(ui + 9, 0x03)
+        // code 2 (slot 3): ALLOC_SMALL size 0x30 => info=(0x30-8)/8=5: b1=(5<<4)|2=0x52
+        lysis.win32.w8(ui + 10, 0x04)
+        lysis.win32.w8(ui + 11, 0x52)
+        // code 3 (slot 4): PUSH_NONVOL rbp: b1 = 0x50
+        lysis.win32.w8(ui + 12, 0x01)
+        lysis.win32.w8(ui + 13, 0x50)
+
+        let rsp_body = base + 0x8000
+        let rbp_body = rsp_body + 0x20
+        // saved rbx at rsp_body+0x18, saved rbp at rsp_body+0x30, ret at rsp_body+0x38
+        lysis.win32.w64(rsp_body + 0x18, 0x1234_5678)
+        lysis.win32.w64(rsp_body + 0x30, 0xAAAA_BBBB)
+        lysis.win32.w64(rsp_body + 0x38, base + 0x2000)
+        let ctx = lysis.win32.empty_context()
+        ctx.regs[4] = rsp_body
+        ctx.regs[5] = rbp_body
+        ctx.rip = base + 0x1050
+        let e = lysis.win32.lookup_function_entry(base, 1, base, ctx.rip)
+        let res = lysis.win32.virtual_unwind(0, base, ctx.rip, e, mut ctx)
+        ctx = res.0
+        let step = res.1
+        assert ctx.regs[3] == 0x1234_5678
+        assert ctx.regs[5] == 0xAAAA_BBBB
+        assert ctx.rip == base + 0x2000
+        assert ctx.regs[4] == rsp_body + 0x40
+        assert step.establisher == rbp_body - 0x20
+    }
+}
+
+test "seh C specific handler scope table" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let base = st.heap_base + 0x10000
+        let tbl = base + 0x100
+        lysis.win32.w32(tbl, 2) // count
+        // record 0: begin 0x1000 end 0x1100 filter 0x900 handler 0x700 -> except target 0x1100
+        lysis.win32.w32(tbl + 4, 0x1000)
+        lysis.win32.w32(tbl + 8, 0x1100)
+        lysis.win32.w32(tbl + 12, 0x900)
+        lysis.win32.w32(tbl + 16, 0x1100)
+        // record 1: begin 0x2000 end 0x2100 finally(1) target 0x777
+        lysis.win32.w32(tbl + 20, 0x2000)
+        lysis.win32.w32(tbl + 24, 0x2100)
+        lysis.win32.w32(tbl + 28, 1)
+        lysis.win32.w32(tbl + 32, 0x777)
+        let r0 = lysis.win32.c_specific_handler(base, tbl, base + 0x1040, 0x8000)
+        assert r0.disposition == 1
+        assert r0.target == base + 0x1100
+        let r1 = lysis.win32.c_specific_handler(base, tbl, base + 0x2040, 0x8000)
+        assert r1.disposition == 2
+        assert r1.target == base + 0x777
+        let r2 = lysis.win32.c_specific_handler(base, tbl, base + 0x3040, 0x8000)
+        assert r2.disposition == 0
+    }
+}
+
+test "seh exception record and C++ handler magic" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let base = st.heap_base + 0x10000
+        let er = base
+        lysis.win32.write_exception_record(er, lysis.win32.EXCEPTION_ACCESS_VIOLATION, 0, base + 0x1000, 2)
+        assert lysis.win32.read_exception_code(er) == lysis.win32.EXCEPTION_ACCESS_VIOLATION
+        assert lysis.win32.read_exception_flags(er) == 0
+        // FuncInfo at base+0x1000 with magic 0x19930520, 1 try block, 1 ip entry
+        let fi = base + 0x1000
+        lysis.win32.w32(fi + lysis.win32.FI_MAGIC, lysis.win32.CXX_MAGIC)
+        lysis.win32.w32(fi + lysis.win32.FI_TRY_BLOCKS, 1)
+        lysis.win32.w32(fi + lysis.win32.FI_TRY_MAP, 0x200)
+        lysis.win32.w32(fi + lysis.win32.FI_IP_MAP_ENTRIES, 1)
+        lysis.win32.w32(fi + lysis.win32.FI_IP_MAP, 0x300)
+        // ip map entry at base+0x300: ip=0x1000, state=0
+        lysis.win32.w32(base + 0x300, 0x1000)
+        lysis.win32.w32(base + 0x304, 0)
+        // try block map at base+0x200: tryLow=0, tryHigh=0, catchHigh=1, nCatches=1, harr=0x400
+        lysis.win32.w32(base + 0x200, 0)
+        lysis.win32.w32(base + 0x204, 0)
+        lysis.win32.w32(base + 0x208, 1)
+        lysis.win32.w32(base + 0x20C, 1)
+        lysis.win32.w32(base + 0x210, 0x400)
+        // handler array at base+0x400: adjVA=0x500, type=0
+        lysis.win32.w32(base + 0x400, 0x500)
+        lysis.win32.w32(base + 0x404, 0)
+        let r = lysis.win32.cxx_frame_handler3(fi, base + 0x1040, base, 0x8000)
+        assert r.action == 1
+        assert r.target == base + 0x500
+        // wrong magic -> no match
+        lysis.win32.w32(fi + lysis.win32.FI_MAGIC, 0x1234)
+        let z = lysis.win32.cxx_frame_handler3(fi, base + 0x1040, base, 0x8000)
+        assert z.action == 0
+    }
+}
+
+priv fn put_cstr(addr: u64, s: str) needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while i < s.len() {
+        lysis.win32.w8(addr + i, s.byte(i))
+        i += 1
+    }
+    lysis.win32.w8(addr + s.len(), 0)
+}
+
+test "kernel32 heap last error virtual memory" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let p = lysis.win32.heap_alloc_api(mut st, 0, 0, 64)
+        assert p != 0
+        assert lysis.win32.heap_size_api(0, p) == 64
+        assert lysis.win32.heap_free_api(mut st, 0, 0, p) == 1
+        lysis.win32.set_last_error(mut st, lysis.win32.ERROR_ACCESS_DENIED)
+        assert lysis.win32.get_last_error(st) == 5
+        assert lysis.win32.rtl_nt_status_to_dos_error(lysis.win32.STATUS_OBJECT_NAME_NOT_FOUND) == lysis.win32.ERROR_FILE_NOT_FOUND
+        let vm = lysis.win32.virtual_alloc(mut st, 0, 8192, lysis.win32.MEM_COMMIT, lysis.win32.PAGE_READWRITE)
+        assert vm != 0
+        lysis.win32.w32(vm, 0xABCD)
+        assert lysis.win32.r32(vm) == 0xABCD
+        let old = st.scratch + 512
+        assert lysis.win32.virtual_protect(mut st, vm, 4096, lysis.win32.PAGE_EXECUTE_READ, old) == 1
+        assert lysis.win32.virtual_free(mut st, vm, 8192, lysis.win32.MEM_RELEASE) == 1
+    }
+}
+
+test "kernel32 threads events modules strings" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        assert lysis.win32.get_current_thread_id(st) == 1000
+        let tid_out = st.scratch + 1024
+        let th = lysis.win32.create_thread(mut st, 0x4000, 7, 0, tid_out)
+        assert th != 0
+        assert lysis.win32.r32(tid_out) == 1001
+        assert lysis.win32.wait_for_single_object(mut st, th, 0) == lysis.win32.WAIT_OBJECT_0
+        let ev = lysis.win32.create_event_w(mut st, 1, 0)
+        let handles = st.scratch + 2048
+        lysis.win32.w64(handles + 8, th)
+        lysis.win32.w64(handles, ev)
+        assert lysis.win32.wait_for_multiple_objects(mut st, handles, 2, 1, 0) == lysis.win32.WAIT_TIMEOUT
+        assert lysis.win32.set_event(mut st, ev) == 1
+        assert lysis.win32.wait_for_multiple_objects(mut st, handles, 2, 1, 0) == lysis.win32.WAIT_OBJECT_0
+        // module list
+        let nm = st.scratch + 3072
+        put_cstr(nm, "kernel32.dll")
+        let h = lysis.win32.load_library_a(mut st, nm)
+        assert h != 0
+        assert lysis.win32.get_module_handle_a(st, nm) == h
+        let apin = st.scratch + 3200
+        put_cstr(apin, "CreateFileW")
+        assert lysis.win32.get_proc_address(mut st, h, apin) != 0
+        // lstrlenA and ACP
+        put_cstr(nm, "hello")
+        assert lysis.win32.lstrlen_a(st, nm) == 5
+        assert lysis.win32.get_acp(st) == 1252
+        // version
+        let vi = st.scratch + 4096
+        lysis.win32.w32(vi, 276)
+        assert lysis.win32.get_version_ex_w(st, vi) == 0
+        assert lysis.win32.r32(vi + 4) == 10
+        assert lysis.win32.r32(vi + 12) == 19045
+    }
+}
+
+test "kernel32 file io and utf conversion" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let path = st.scratch + 1024
+        put_cstr(path, "/tmp/lysis_win32_test_file.bin")
+        let h = lysis.win32.create_file_a(mut st, path, lysis.win32.GENERIC_WRITE, lysis.win32.CREATE_ALWAYS)
+        assert h != lysis.win32.INVALID_HANDLE_VALUE
+        let data = st.scratch + 2048
+        put_cstr(data, "lysis-win32")
+        let wrote = st.scratch + 2100
+        assert lysis.win32.write_file(st, h, data, 11, wrote, 0) == 1
+        assert lysis.win32.r32(wrote) == 11
+        assert lysis.win32.close_handle(mut st, h) == 1
+        let h2 = lysis.win32.create_file_a(mut st, path, lysis.win32.GENERIC_READ, lysis.win32.OPEN_EXISTING)
+        assert h2 != lysis.win32.INVALID_HANDLE_VALUE
+        let sz = lysis.win32.get_file_size(st, h2, 0)
+        assert sz == 11
+        let buf = st.scratch + 3072
+        let got = st.scratch + 3300
+        assert lysis.win32.read_file(st, h2, buf, 11, got, 0) == 1
+        assert lysis.win32.r32(got) == 11
+        assert lysis.win32.r8(buf) == 108
+        assert lysis.win32.close_handle(mut st, h2) == 1
+        // UTF-8 -> UTF-16 -> UTF-8 via kernel32 wrappers
+        let s = st.scratch + 4096
+        put_cstr(s, "ok")
+        let w = st.scratch + 4500
+        let nw = lysis.win32.multi_byte_to_wide_char(st, 65001, 0, s, -1, w, 16)
+        assert nw == 2
+        let out = st.scratch + 5000
+        let nb = lysis.win32.wide_char_to_multi_byte(st, 65001, 0, w, -1, out, 16, 0, 0)
+        assert nb == 2
+        assert lysis.win32.r8(out) == 111
+    }
+}
+
+test "ucrt malloc printf initterm onexit" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let p = lysis.win32.crt_malloc(mut st, 32)
+        assert p != 0
+        lysis.win32.crt_memset(p, 65, 32)
+        assert lysis.win32.r8(p + 5) == 65
+        let q = lysis.win32.crt_realloc(mut st, p, 64)
+        assert q != 0
+        assert lysis.win32.crt_msize(q) == 64
+        lysis.win32.crt_free(mut st, q)
+        // printf into stdout (return value = chars written)
+        let fmt = st.scratch + 1024
+        put_cstr(fmt, "v=%d s=%s")
+        let args = st.scratch + 2048
+        lysis.win32.w64(args, 42)
+        put_cstr(st.scratch + 2080, "hi")
+        lysis.win32.w64(args + 8, st.scratch + 2080)
+        assert lysis.win32.crt_printf(st, fmt, args, 2) == 9
+        // initterm collection
+        let arr = st.scratch + 3072
+        lysis.win32.w64(arr, 0)
+        lysis.win32.w64(arr + 8, 0x1111)
+        lysis.win32.w64(arr + 16, 0)
+        lysis.win32.w64(arr + 24, 0x2222)
+        let out = st.scratch + 3200
+        let n = lysis.win32.crt_initterm_collect(arr, arr + 32, out, 8)
+        assert n == 2
+        assert lysis.win32.r64(out) == 0x1111
+        assert lysis.win32.r64(out + 8) == 0x2222
+        // onexit table
+        assert lysis.win32.crt_register_onexit_function(mut st, 0, 0xA1) == 0
+        assert lysis.win32.crt_register_onexit_function(mut st, 0, 0xA2) == 0
+        let rx = st.scratch + 3600
+        assert lysis.win32.crt_execute_onexit_table(mut st, 0, rx, 8) == 2
+        assert lysis.win32.r64(rx) == 0xA2
+        assert lysis.win32.r64(rx + 8) == 0xA1
+        // argc/argv cells
+        let argv = st.scratch + 4000
+        lysis.win32.crt_set_args(mut st, 3, argv, 0)
+        assert lysis.win32.r64(lysis.win32.crt_p_argc(st)) == 3
+        assert lysis.win32.r64(lysis.win32.crt_p_argv(st)) == argv
+        // security cookie
+        let cookie_cell = st.scratch + 4200
+        lysis.win32.security_init_cookie(mut st, cookie_cell)
+        let ck = lysis.win32.r64(cookie_cell)
+        assert lysis.win32.security_check_cookie(st, ck) == 1
+        assert lysis.win32.security_check_cookie(st, ck + 1) == 0
+    }
+}
+
+test "exports wrap unwinder and scope handler" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        assert lysis.win32.exp_init(mut st) == 1
+        let (base, _ui) = build_unwind_fixture(st)
+        assert lysis.win32.exp_rtl_add_function_table(mut st, base, base, 1) == 1
+        // Build a guest CONTEXT for the frame.
+        let rsp_body = base + 0x8000
+        lysis.win32.w64(rsp_body + 0x38, base + 0x1004)
+        lysis.win32.w64(rsp_body + 0x28, 0xBBBB)
+        lysis.win32.w64(rsp_body + 0x30, 0xAAAA)
+        let ctx = lysis.win32.empty_context()
+        ctx.regs[4] = rsp_body
+        ctx.rip = base + 0x1040
+        let ctx_addr = st.scratch + 8192
+        lysis.win32.context_store(ctx, ctx_addr)
+        let hd = st.scratch + 10000
+        let est = st.scratch + 10016
+        let h = lysis.win32.exp_rtl_virtual_unwind(st, lysis.win32.UNW_FLAG_EHANDLER, base, base + 0x1040, base, ctx_addr, hd, est)
+        assert h == base + 0x1800
+        assert lysis.win32.r64(hd) == base + 0x1800
+        assert lysis.win32.r64(est) == rsp_body + 0x38
+        let after = lysis.win32.context_load(ctx_addr)
+        assert after.rip == base + 0x1004
+        assert after.regs[3] == 0xBBBB
+        assert after.regs[5] == 0xAAAA
+        // NEXT scope table through the export
+        let tbl = base + 0x100
+        lysis.win32.w32(tbl, 1)
+        lysis.win32.w32(tbl + 4, 0x1000)
+        lysis.win32.w32(tbl + 8, 0x1100)
+        lysis.win32.w32(tbl + 12, 0x900)
+        lysis.win32.w32(tbl + 16, 0x1100)
+        let target = st.scratch + 11000
+        let disp = lysis.win32.exp_c_specific_handler(st, base, tbl, base + 0x1040, rsp_body, target)
+        assert disp == 1
+        assert lysis.win32.r64(target) == base + 0x1100
+        // NtQuerySystemInformation
+        let si = st.scratch + 12000
+        assert lysis.win32.exp_nt_query_system_information(st, 0, si, 64, st.scratch + 12500) == 0
+        assert lysis.win32.r8(si + 56) == 8
+        assert lysis.win32.exp_rtl_delete_function_table(mut st, base) == 1
+    }
+}

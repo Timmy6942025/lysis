@@ -1,0 +1,536 @@
+/// x64 structured exception handling: `.pdata` RUNTIME_FUNCTION lookup, UNWIND_INFO
+/// interpretation, RtlVirtualUnwind / RtlUnwindEx chain walking, and the C scope-table
+/// handler (`__C_specific_handler`). Tables are read from guest memory at raw addresses so
+/// the same code runs on real PE images and on synthetic test tables.
+namespace lysis.win32
+
+// CONTEXT (x64) offsets in the 1232-byte record.
+pub const CTX_FLAGS: u64 = 0x30
+pub const CTX_EFLAGS: u64 = 0x44
+pub const CTX_RAX: u64 = 0x78
+pub const CTX_RCX: u64 = 0x80
+pub const CTX_RDX: u64 = 0x88
+pub const CTX_RBX: u64 = 0x90
+pub const CTX_RSP: u64 = 0x98
+pub const CTX_RBP: u64 = 0xA0
+pub const CTX_RSI: u64 = 0xA8
+pub const CTX_RDI: u64 = 0xB0
+pub const CTX_R8: u64 = 0xB8
+pub const CTX_R9: u64 = 0xC0
+pub const CTX_R10: u64 = 0xC8
+pub const CTX_R11: u64 = 0xD0
+pub const CTX_R12: u64 = 0xD8
+pub const CTX_R13: u64 = 0xE0
+pub const CTX_R14: u64 = 0xE8
+pub const CTX_R15: u64 = 0xF0
+pub const CTX_RIP: u64 = 0xF8
+pub const CTX_VECTOR: u64 = 0x120
+pub const CONTEXT_FULL: u32 = 0x0010_000B
+pub const CONTEXT_SIZE: u64 = 1232
+
+// Register numbers in unwind codes (x64 encoding).
+pub const REG_RAX: u32 = 0
+pub const REG_RCX: u32 = 1
+pub const REG_RDX: u32 = 2
+pub const REG_RBX: u32 = 3
+pub const REG_RSP: u32 = 4
+pub const REG_RBP: u32 = 5
+pub const REG_RSI: u32 = 6
+pub const REG_RDI: u32 = 7
+
+// UNWIND_INFO flags.
+pub const UNW_FLAG_NHANDLER: u32 = 0x0
+pub const UNW_FLAG_EHANDLER: u32 = 0x1
+pub const UNW_FLAG_UHANDLER: u32 = 0x2
+pub const UNW_FLAG_CHAININFO: u32 = 0x4
+
+// UNWIND_CODE operations.
+pub const UWOP_PUSH_NONVOL: u32 = 0
+pub const UWOP_ALLOC_LARGE: u32 = 1
+pub const UWOP_ALLOC_SMALL: u32 = 2
+pub const UWOP_SET_FPREG: u32 = 3
+pub const UWOP_SAVE_NONVOL: u32 = 4
+pub const UWOP_SAVE_NONVOL_FAR: u32 = 5
+pub const UWOP_EPILOG: u32 = 6
+pub const UWOP_SPARE_CODE: u32 = 7
+pub const UWOP_SAVE_XMM128: u32 = 8
+pub const UWOP_SAVE_XMM128_FAR: u32 = 9
+pub const UWOP_PUSH_MACHFRAME: u32 = 10
+
+/// A guest CONTEXT record. Layout matches WinNT.h x64 offsets up to Rip @0xF8;
+/// the FP/vector area follows at 0x100, total 1232 bytes.
+@repr(C) @derive(Copy)
+pub struct Context {
+    home: [u64; 6]
+    context_flags: u32
+    mxcsr: u32
+    seg: [u16; 6]
+    eflags: u32
+    dr: [u64; 6]
+    regs: [u64; 16]
+    rip: u64
+    tail: [u8; 976]
+}
+
+pub fn empty_context() -> Context {
+    Context {
+        home: [0u64; 6],
+        context_flags: CONTEXT_FULL,
+        mxcsr: 0x1F80,
+        seg: [0u16; 6],
+        eflags: 0x202,
+        dr: [0u64; 6],
+        regs: [0u64; 16],
+        rip: 0,
+        tail: [0u8; 976],
+    }
+}
+
+pub fn context_new(regs: [u64; 16], rip: u64) -> Context {
+    let ctx = empty_context()
+    ctx.regs = regs
+    ctx.rip = rip
+    ctx
+}
+
+pub fn ctx_reg(ctx: Context, r: u32) -> u64 {
+    if r < 16 { ctx.regs[r.to_u64()] } else { 0 }
+}
+
+pub fn ctx_set_reg(mut ctx: Context, r: u32, v: u64) -> Context {
+    if r < 16 { ctx.regs[r.to_u64()] = v }
+    ctx
+}
+
+/// Copy a guest CONTEXT (raw address) into a typed `Context`.
+pub fn context_load(addr: u64) -> Context needs { lysis.ffi.WinMem } {
+    let ctx = empty_context()
+    let i: u64 = 0
+    while i < 16 {
+        ctx.regs[i] = r64(addr + CTX_RAX + i * 8)
+        i += 1
+    }
+    ctx.rip = r64(addr + CTX_RIP)
+    ctx.eflags = r32(addr + CTX_EFLAGS)
+    ctx.context_flags = r32(addr + CTX_FLAGS)
+    ctx.mxcsr = r32(addr + 0x34)
+    ctx
+}
+
+/// Store a typed `Context` into a guest CONTEXT record.
+pub fn context_store(ctx: Context, addr: u64) needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while i < 16 {
+        w64(addr + CTX_RAX + i * 8, ctx.regs[i])
+        i += 1
+    }
+    w64(addr + CTX_RIP, ctx.rip)
+    w32(addr + CTX_EFLAGS, ctx.eflags)
+    w32(addr + CTX_FLAGS, ctx.context_flags)
+    w32(addr + 0x34, ctx.mxcsr)
+}
+
+/// Capture a CONTEXT from a guest register file `regs[16]` (RAX..R15 order) and RIP.
+pub fn rtl_capture_context(regs_addr: u64, rip: u64) -> Context needs { lysis.ffi.WinMem } {
+    let ctx = empty_context()
+    let i: u64 = 0
+    while i < 16 {
+        ctx.regs[i] = r64(regs_addr + i * 8)
+        i += 1
+    }
+    ctx.rip = rip
+    ctx
+}
+
+/// RUNTIME_FUNCTION entry (12 bytes in `.pdata`).
+@repr(C) @derive(Copy)
+pub struct RuntimeFunction {
+    begin: u32
+    end: u32
+    unwind: u32
+}
+
+pub fn read_runtime_function(addr: u64) -> RuntimeFunction needs { lysis.ffi.WinMem } {
+    RuntimeFunction { begin: r32(addr), end: r32(addr + 4), unwind: r32(addr + 8) }
+}
+
+/// Binary search a sorted RUNTIME_FUNCTION array for `rva`. Returns the entry address or 0.
+pub fn lookup_function_entry(pdata: u64, count: u64, image_base: u64, pc: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if pdata == 0 || count == 0 || pc < image_base { return 0 }
+    let rva = (pc - image_base).to_u32()
+    let lo: u64 = 0
+    let hi: u64 = count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let e = pdata + mid * 12
+        let begin = r32(e)
+        let end = r32(e + 4)
+        if rva < begin {
+            hi = mid
+        } else if rva >= end {
+            lo = mid + 1
+        } else {
+            return e
+        }
+    }
+    0
+}
+
+/// The result of one `RtlVirtualUnwind` step.
+@repr(C) @derive(Copy)
+pub struct UnwindStep {
+    establisher: u64
+    handler: u64
+    data: u64
+    flags: u32
+    frame_count: u32
+}
+
+/// Interpret UNWIND_INFO for one frame and update `ctx` to the caller's context.
+/// `handler_type` is UNW_FLAG_EHANDLER (1) or UNW_FLAG_UHANDLER (2), matching RtlVirtualUnwind.
+pub fn virtual_unwind(handler_type: u32, image_base: u64, pc: u64, entry_addr: u64, mut ctx: Context) -> (Context, UnwindStep) needs { lysis.ffi.WinMem } {
+    let rsp = ctx.regs[4]
+    if entry_addr == 0 {
+        // Leaf function: the return address is at [rsp].
+        let ret = r64(rsp)
+        ctx.rip = ret
+        ctx.regs[4] = rsp + 8
+        return (ctx, UnwindStep { establisher: rsp, handler: 0, data: 0, flags: 0, frame_count: 1 })
+    }
+    let rf = read_runtime_function(entry_addr)
+    let ui = image_base + rf.unwind.to_u64()
+    let vf = r8(ui)
+    let version_flags = vf.to_u32()
+    let flags = version_flags >> 3
+    let size_prolog = r8(ui + 1).to_u64()
+    let count = r8(ui + 2).to_u64()
+    let frame_byte = r8(ui + 3)
+    let frame_reg = (frame_byte & 0xF).to_u32()
+    let frame_off = ((frame_byte >> 4).to_u64()) * 16
+
+    let frame_ptr = if frame_reg != 0 { ctx.regs[frame_reg.to_u64()] } else { 0 }
+    let fn_begin = image_base + rf.begin.to_u64()
+    let prolog_offset = if pc >= fn_begin { pc - fn_begin } else { 0 }
+    let in_prolog = prolog_offset < size_prolog
+
+    let codes = ui + 4
+    let ops: [u32; 64] = [0u32; 64]
+    let infos: [u32; 64] = [0u32; 64]
+    let args: [u64; 64] = [0u64; 64]
+    let nops: u64 = 0
+    let i: u64 = 0
+    while i < count && nops < 64 {
+        let b0 = r8(codes + i * 2)
+        let b1 = r8(codes + i * 2 + 1)
+        let code_offset = b0.to_u64()
+        let op = (b1 & 0xF).to_u32()
+        let info = (b1 >> 4).to_u32()
+        let slots: u64 = if op == UWOP_ALLOC_LARGE && info == 1 { 3 } else if op == UWOP_ALLOC_LARGE { 1 } else if op == UWOP_SAVE_NONVOL || op == UWOP_SAVE_XMM128 { 2 } else if op == UWOP_SAVE_NONVOL_FAR || op == UWOP_SAVE_XMM128_FAR { 3 } else { 1 }
+        let arg: u64 = 0
+        if op == UWOP_ALLOC_LARGE {
+            if info == 0 {
+                arg = r16(codes + (i + 1) * 2).to_u64() * 8
+            } else {
+                arg = r16(codes + (i + 1) * 2).to_u64() | (r16(codes + (i + 2) * 2).to_u64() << 16)
+            }
+        } else if op == UWOP_ALLOC_SMALL {
+            arg = info.to_u64() * 8 + 8
+        } else if op == UWOP_SAVE_NONVOL {
+            arg = r16(codes + (i + 1) * 2).to_u64() * 8
+        } else if op == UWOP_SAVE_NONVOL_FAR {
+            arg = r16(codes + (i + 1) * 2).to_u64() | (r16(codes + (i + 2) * 2).to_u64() << 16)
+        } else if op == UWOP_SAVE_XMM128 {
+            arg = r16(codes + (i + 1) * 2).to_u64() * 16
+        } else if op == UWOP_SAVE_XMM128_FAR {
+            arg = r16(codes + (i + 1) * 2).to_u64() | (r16(codes + (i + 2) * 2).to_u64() << 16)
+        }
+        let apply = if in_prolog { code_offset <= prolog_offset } else { true }
+        if apply && (op != UWOP_EPILOG && op != UWOP_SPARE_CODE) {
+            ops[nops] = op
+            infos[nops] = info
+            args[nops] = arg
+            nops += 1
+        }
+        i += slots
+    }
+
+    // Unwind codes are stored in reverse prolog order, so apply them in array order.
+    let k: u64 = 0
+    while k < nops {
+        let op = ops[k]
+        let info = infos[k]
+        let arg = args[k]
+        if op == UWOP_PUSH_NONVOL {
+            if info != REG_RSP {
+                let v = r64(rsp)
+                ctx.regs[info.to_u64()] = v
+                rsp += 8
+            }
+        } else if op == UWOP_ALLOC_LARGE || op == UWOP_ALLOC_SMALL {
+            rsp += arg
+        } else if op == UWOP_SET_FPREG {
+            if frame_reg != 0 {
+                rsp = ctx.regs[frame_reg.to_u64()] - frame_off
+            }
+        } else if op == UWOP_SAVE_NONVOL || op == UWOP_SAVE_NONVOL_FAR {
+            ctx.regs[info.to_u64()] = r64(rsp + arg)
+        } else if op == UWOP_SAVE_XMM128 || op == UWOP_SAVE_XMM128_FAR {
+            let dst = 32 + info.to_u64() * 16
+            let b: u64 = 0
+            while b < 16 {
+                ctx.tail[dst + b] = r8(rsp + arg + b)
+                b += 1
+            }
+        } else if op == UWOP_PUSH_MACHFRAME {
+            // Machine frame: RIP at rsp, CS/RFLAGS/RSP/SS follow.
+            let ret = r64(rsp)
+            ctx.rip = ret
+            ctx.regs[4] = r64(rsp + 24)
+        }
+        k += 1
+    }
+
+    let establisher = if frame_reg != 0 && !in_prolog { frame_ptr - frame_off } else { rsp }
+
+    let handler: u64 = 0
+    let data: u64 = 0
+    let out_flags: u32 = flags
+    if (flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)) != 0 {
+        let pad_count = count + (count % 2)
+        let hdr = codes + pad_count * 2
+        let h_rva = r32(hdr)
+        let want = if handler_type == UNW_FLAG_UHANDLER { UNW_FLAG_UHANDLER } else { UNW_FLAG_EHANDLER }
+        if (flags & want) != 0 {
+            handler = image_base + h_rva.to_u64()
+            data = hdr + 4
+        } else {
+            out_flags = flags & (0xFFFF - want)
+        }
+    }
+
+    let ret = r64(rsp)
+    ctx.rip = ret
+    ctx.regs[4] = rsp + 8
+    (ctx, UnwindStep { establisher: establisher, handler: handler, data: data, flags: out_flags, frame_count: 1 })
+}
+
+/// Walk the unwind chain from `ctx` until `target_frame` (0 = until no more handlers),
+/// collecting the nearest exception handler and the count of frames unwound.
+/// Mirrors the table-driven first pass of RtlUnwindEx; the thunk layer invokes the returned
+/// handler with the establisher frame.
+@repr(C) @derive(Copy)
+pub struct UnwindChain {
+    ctx: Context
+    frames: u32
+    first_handler: u64
+    first_data: u64
+    first_frame: u64
+    final_frame: u64
+    hit_target: bool
+}
+
+fn tables_lookup(st: WinState, pc: u64) -> (u64, u64) needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while i < MAX_FTABLES {
+        if st.ft_used[i] != 0 {
+            let e = lookup_function_entry(st.ft_pdata[i], st.ft_count[i], st.ft_base[i], pc)
+            if e != 0 { return (st.ft_base[i], e) }
+        }
+        i += 1
+    }
+    (0, 0)
+}
+
+/// Chain-unwind a context using the dynamic function tables in `st`.
+pub fn unwind_chain(st: WinState, mut ctx: Context, target_frame: u64, target_ip: u64, handler_type: u32, max_frames: u32) -> UnwindChain needs { lysis.ffi.WinMem } {
+    let frames: u32 = 0
+    let first_handler: u64 = 0
+    let first_data: u64 = 0
+    let first_frame: u64 = 0
+    let hit = false
+    let guard: u32 = 0
+    while guard < max_frames {
+        if ctx.rip == 0 || ctx.rip == 0xFFFF_FFFF_FFFF_FFFF {
+            break
+        }
+        let t = tables_lookup(st, ctx.rip)
+        let step_res = virtual_unwind(handler_type, t.0, ctx.rip, t.1, mut ctx)
+        ctx = step_res.0
+        let step = step_res.1
+        frames += 1
+        if step.handler != 0 && first_handler == 0 {
+            first_handler = step.handler
+            first_data = step.data
+            first_frame = step.establisher
+        }
+        if target_frame != 0 && step.establisher == target_frame {
+            hit = true
+            if target_ip != 0 {
+                ctx.rip = target_ip
+                ctx.regs[4] = target_frame
+            }
+            break
+        }
+        guard += 1
+        continue
+    }
+    UnwindChain { ctx: ctx, frames: frames, first_handler: first_handler, first_data: first_data, first_frame: first_frame, final_frame: ctx.regs[4], hit_target: hit }
+}
+
+/// Register a dynamic function table (RtlAddFunctionTable). Returns 1 on success.
+pub fn add_function_table(mut st: WinState, base: u64, pdata: u64, count: u64) -> u32 {
+    let i: u64 = 0
+    while i < MAX_FTABLES {
+        if st.ft_used[i] == 0 {
+            st.ft_base[i] = base
+            st.ft_pdata[i] = pdata
+            st.ft_count[i] = count
+            st.ft_used[i] = 1
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+pub fn delete_function_table(mut st: WinState, pdata: u64) -> u32 {
+    let i: u64 = 0
+    while i < MAX_FTABLES {
+        if st.ft_used[i] != 0 && st.ft_pdata[i] == pdata {
+            st.ft_used[i] = 0
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+/// Result of evaluating a C_SCOPE_TABLE.
+@repr(C) @derive(Copy)
+pub struct ScopeResult {
+    disposition: i32
+    target: u64
+    frame: u64
+}
+
+/// `__C_specific_handler` scope-table evaluation.
+/// `scope_table` points at `{ u32 Count; ScopeRecord[Count] }` where each record is
+/// `{ u32 Begin, End, Handler, JumpTarget }` (RVAs from `image_base`).
+/// `control_pc` is the faulting/return PC used to match the scope.
+/// Returns disposition 1 (execute handler, jump to `target`), 0 (continue search), or
+/// 2 (finally block, `target` is the finally handler).
+/// Filter functions are guest code; the thunk layer calls the filter when `disposition==1`
+/// and the record has a real filter RVA. Here a filter RVA of 1 means `__finally`.
+pub fn c_specific_handler(image_base: u64, scope_table: u64, control_pc: u64, est_frame: u64) -> ScopeResult needs { lysis.ffi.WinMem } {
+    if scope_table == 0 { return ScopeResult { disposition: 0, target: 0, frame: est_frame } }
+    let count = r32(scope_table)
+    let rva = control_pc - image_base
+    let i: u64 = 0
+    while i < count.to_u64() {
+        let rec = scope_table + 4 + i * 16
+        let begin = r32(rec)
+        let end = r32(rec + 4)
+        let handler = r32(rec + 8)
+        let jump = r32(rec + 12)
+        if rva >= begin && rva < end {
+            let target = image_base + jump.to_u64()
+            if handler == 1 {
+                // __finally: report the finally handler address (JumpTarget holds it).
+                return ScopeResult { disposition: 2, target: target, frame: est_frame }
+            }
+            if handler == 0 {
+                return ScopeResult { disposition: 0, target: target, frame: est_frame }
+            }
+            return ScopeResult { disposition: 1, target: target, frame: est_frame }
+        }
+        i += 1
+    }
+    ScopeResult { disposition: 0, target: 0, frame: est_frame }
+}
+
+/// C++ EH FuncInfo magic numbers (`__CxxFrameHandler3`).
+pub const CXX_MAGIC: u32 = 0x1993_0520
+pub const CXX_MAGIC_V1: u32 = 0x1993_0521
+pub const CXX_MAGIC_V2: u32 = 0x1993_0522
+
+// FuncInfo (x64) field offsets.
+pub const FI_MAGIC: u64 = 0x00
+pub const FI_MAX_STATE: u64 = 0x04
+pub const FI_UNWIND_MAP: u64 = 0x08
+pub const FI_TRY_BLOCKS: u64 = 0x10
+pub const FI_TRY_MAP: u64 = 0x14
+pub const FI_IP_MAP_ENTRIES: u64 = 0x18
+pub const FI_IP_MAP: u64 = 0x1C
+
+@repr(C) @derive(Copy)
+pub struct CxxResult {
+    action: i32
+    target: u64
+    catch_type: u64
+    frame: u64
+}
+
+/// Simplified `__CxxFrameHandler3`: validates the FuncInfo magic, maps the control PC to a
+/// state via IPtoStateMap, and reports the try-block's catch handler target if one covers
+/// that state. Full type matching against RTTI is the thunk layer's job (it calls the catch
+/// filter); this returns disposition 1 (found a handler), 0 (no match) or -1 (continue).
+pub fn cxx_frame_handler3(func_info: u64, control_pc: u64, image_base: u64, est_frame: u64) -> CxxResult needs { lysis.ffi.WinMem } {
+    let none = CxxResult { action: 0, target: 0, catch_type: 0, frame: est_frame }
+    if func_info == 0 { return none }
+    let magic = r32(func_info + FI_MAGIC)
+    if magic != CXX_MAGIC && magic != CXX_MAGIC_V1 && magic != CXX_MAGIC_V2 { return none }
+    let ip_entries = r32(func_info + FI_IP_MAP_ENTRIES).to_u64()
+    let ip_map = image_base + r32(func_info + FI_IP_MAP).to_u64()
+    let rva = (control_pc - image_base).to_u32()
+    let state: i32 = -1
+    let i: u64 = 0
+    while i < ip_entries {
+        let e = ip_map + i * 8
+        let ip = r32(e)
+        let st = r32(e + 4).to_i32()
+        if ip <= rva {
+            state = st
+        }
+        i += 1
+    }
+    if state < 0 { return none }
+    let ntry = r32(func_info + FI_TRY_BLOCKS).to_u64()
+    let try_map = image_base + r32(func_info + FI_TRY_MAP).to_u64()
+    let t: u64 = 0
+    while t < ntry {
+        // TryBlockMapEntry (x64): tryLow @0, tryHigh @4, catchHigh @8, nCatches @12,
+        // handlerArray @16 (relative to __ImageBase), 20 bytes.
+        let e = try_map + t * 20
+        let lo = r32(e).to_i32()
+        let hi = r32(e + 4).to_i32()
+        if state >= lo && state <= hi {
+            let ncatches = r32(e + 12).to_u64()
+            let harr = image_base + r32(e + 16).to_u64()
+            if ncatches > 0 {
+                let adj_va = image_base + r32(harr).to_u64()
+                let catch_type = if r32(harr + 4) == 0 { 0 } else { image_base + r32(harr + 4).to_u64() }
+                return CxxResult { action: 1, target: adj_va, catch_type: catch_type, frame: est_frame }
+            }
+        }
+        t += 1
+    }
+    none
+}
+
+/// EXCEPTION_RECORD (x64) write helper: 0x98 bytes.
+pub fn write_exception_record(addr: u64, code: u32, flags: u32, address: u64, nparams: u32) needs { lysis.ffi.WinMem } {
+    w32(addr + 0, code)
+    w32(addr + 4, flags)
+    w64(addr + 8, 0)
+    w64(addr + 16, address)
+    w32(addr + 24, nparams)
+    w32(addr + 28, 0)
+    let i: u64 = 0
+    while i < 15 {
+        w64(addr + 32 + i * 8, 0)
+        i += 1
+    }
+}
+
+pub fn read_exception_code(addr: u64) -> u32 needs { lysis.ffi.WinMem } { r32(addr) }
+pub fn read_exception_flags(addr: u64) -> u32 needs { lysis.ffi.WinMem } { r32(addr + 4) }

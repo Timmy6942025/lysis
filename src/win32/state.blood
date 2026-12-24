@@ -1,0 +1,311 @@
+/// Win32/NT subsystem state, status codes and constants.
+/// Blood has no module-level mutable globals: everything lives in one `@repr(C) WinState`
+/// that the caller owns (the thunk layer passes its pointer to every exported API).
+namespace lysis.win32
+
+pub const MAX_HANDLES: u64 = 64
+pub const MAX_TLS: u64 = 64
+pub const MAX_FLS: u64 = 64
+pub const MAX_MODULES: u64 = 16
+pub const MAX_VMA: u64 = 32
+pub const MAX_FTABLES: u64 = 8
+pub const MAX_VEH: u64 = 8
+pub const MAX_ONEXIT: u64 = 32
+pub const MAX_THREADS: u64 = 64
+
+pub const HEAP_ARENA_BYTES: u64 = 16 * 1024 * 1024
+pub const SCRATCH_BYTES: u64 = 2 * 1024 * 1024
+
+pub const HEAP_MAGIC: u64 = 0x4C59_5349_5348_5031
+
+// Handle kinds.
+pub const HK_FREE: u32 = 0
+pub const HK_EVENT: u32 = 1
+pub const HK_MUTEX: u32 = 2
+pub const HK_THREAD: u32 = 3
+pub const HK_FILE: u32 = 4
+pub const HK_SECTION: u32 = 5
+
+// Handle flags.
+pub const HF_SIGNALED: u32 = 1
+pub const HF_AUTO_RESET: u32 = 2
+pub const HF_ABANDONED: u32 = 4
+
+// Pseudo handles.
+pub const CURRENT_PROCESS: u64 = 0xFFFF_FFFF_FFFF_FFFF
+pub const CURRENT_THREAD: u64 = 0xFFFF_FFFF_FFFF_FFFE
+pub const STD_INPUT: u64 = 0xFFFF_FFFF_FFFF_FFF6
+pub const STD_OUTPUT: u64 = 0xFFFF_FFFF_FFFF_FFF5
+pub const STD_ERROR: u64 = 0xFFFF_FFFF_FFFF_FFF4
+pub const INVALID_HANDLE_VALUE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+// NTSTATUS values.
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_ABANDONED_WAIT_0: u32 = 0x0000_0080
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_NO_SUCH_FILE: u32 = 0xC000_000F
+pub const STATUS_END_OF_FILE: u32 = 0xC000_0011
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017
+pub const STATUS_CONFLICTING_ADDRESSES: u32 = 0xC000_0018
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035
+pub const STATUS_OBJECT_PATH_NOT_FOUND: u32 = 0xC000_003A
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_STACK_OVERFLOW: u32 = 0xC000_00FD
+pub const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135
+pub const STATUS_ORDINAL_NOT_FOUND: u32 = 0xC000_0138
+pub const STATUS_ENTRYPOINT_NOT_FOUND: u32 = 0xC000_0139
+
+// Exception codes.
+pub const EXCEPTION_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const EXCEPTION_INT_DIVIDE_BY_ZERO: u32 = 0xC000_0094
+pub const EXCEPTION_BREAKPOINT: u32 = 0x8000_0003
+pub const EXCEPTION_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D
+pub const EXCEPTION_STACK_OVERFLOW: u32 = 0xC000_00FD
+pub const EXCEPTION_PRIV_INSTRUCTION: u32 = 0xC000_0096
+pub const EXCEPTION_NONCONTINUABLE: u32 = 0x1
+pub const EXCEPTION_UNWINDING: u32 = 0x2
+pub const EXCEPTION_EXIT_UNWIND: u32 = 0x4
+pub const EXCEPTION_TARGET_UNWIND: u32 = 0x20
+
+// Win32 error codes.
+pub const ERROR_SUCCESS: u32 = 0
+pub const ERROR_INVALID_FUNCTION: u32 = 1
+pub const ERROR_FILE_NOT_FOUND: u32 = 2
+pub const ERROR_PATH_NOT_FOUND: u32 = 3
+pub const ERROR_ACCESS_DENIED: u32 = 5
+pub const ERROR_INVALID_HANDLE: u32 = 6
+pub const ERROR_NOT_ENOUGH_MEMORY: u32 = 8
+pub const ERROR_OUTOFMEMORY: u32 = 14
+pub const ERROR_NO_MORE_FILES: u32 = 18
+pub const ERROR_INVALID_PARAMETER: u32 = 87
+pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122
+pub const ERROR_MOD_NOT_FOUND: u32 = 126
+pub const ERROR_PROC_NOT_FOUND: u32 = 127
+pub const ERROR_ALREADY_EXISTS: u32 = 183
+pub const ERROR_NOT_SUPPORTED: u32 = 50
+pub const ERROR_TIMEOUT: u32 = 1460
+pub const ERROR_IO_PENDING: u32 = 997
+
+// Page protection bits.
+pub const PAGE_NOACCESS: u32 = 0x01
+pub const PAGE_READONLY: u32 = 0x02
+pub const PAGE_READWRITE: u32 = 0x04
+pub const PAGE_WRITECOPY: u32 = 0x08
+pub const PAGE_EXECUTE: u32 = 0x10
+pub const PAGE_EXECUTE_READ: u32 = 0x20
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x40
+pub const PAGE_GUARD: u32 = 0x100
+pub const PAGE_NOCACHE: u32 = 0x200
+pub const PAGE_WRITECOMBINE: u32 = 0x400
+
+// Allocation types.
+pub const MEM_COMMIT: u32 = 0x1000
+pub const MEM_RESERVE: u32 = 0x2000
+pub const MEM_DECOMMIT: u32 = 0x4000
+pub const MEM_RELEASE: u32 = 0x8000
+pub const MEM_FREE: u32 = 0x10000
+pub const MEM_PRIVATE: u32 = 0x20000
+
+// Heap flags.
+pub const HEAP_NO_SERIALIZE: u32 = 0x0000_0001
+pub const HEAP_ZERO_MEMORY: u32 = 0x0000_0008
+pub const HEAP_REALLOC_IN_PLACE_ONLY: u32 = 0x0000_0010
+
+// File access / creation.
+pub const GENERIC_READ: u32 = 0x8000_0000
+pub const GENERIC_WRITE: u32 = 0x4000_0000
+pub const CREATE_ALWAYS: u32 = 2
+pub const CREATE_NEW: u32 = 1
+pub const OPEN_EXISTING: u32 = 3
+pub const OPEN_ALWAYS: u32 = 4
+pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80
+pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10
+
+// Wait results.
+pub const WAIT_OBJECT_0: u32 = 0
+pub const WAIT_ABANDONED_0: u32 = 0x80
+pub const WAIT_TIMEOUT: u32 = 0x102
+pub const WAIT_FAILED: u32 = 0xFFFF_FFFF
+pub const INFINITE: u32 = 0xFFFF_FFFF
+
+// OS version we present.
+pub const OS_MAJOR: u32 = 10
+pub const OS_MINOR: u32 = 0
+pub const OS_BUILD: u16 = 19045
+
+/// All Win32/NT/CRT state. Fixed-capacity tables: no unbounded heap in hot paths.
+@repr(C)
+pub struct WinState {
+    magic: u64
+    heap_base: u64
+    heap_next: u64
+    heap_end: u64
+    heap_wa: u64
+    last_error: u32
+    next_handle: u32
+    next_tid: u32
+    next_tls: u32
+    next_fls: u32
+    argc: u64
+    argv: u64
+    cmdline: u64
+    env: u64
+    std_fds: [i32; 3]
+    std_handles: [u64; 3]
+    h_kind: [u32; 64]
+    h_flags: [u32; 64]
+    h_value: [u64; 64]
+    h_owner: [u64; 64]
+    h_recursion: [u32; 64]
+    tls_used: [u8; 64]
+    tls_value: [u64; 64]
+    fls_used: [u8; 64]
+    fls_value: [u64; 64]
+    fls_callback: [u64; 64]
+    m_base: [u64; 16]
+    m_size: [u64; 16]
+    m_name: [u64; 16]
+    m_count: u64
+    v_addr: [u64; 32]
+    v_size: [u64; 32]
+    v_prot: [u32; 32]
+    v_count: u64
+    ft_base: [u64; 8]
+    ft_count: [u64; 8]
+    ft_pdata: [u64; 8]
+    ft_used: [u8; 8]
+    veh: [u64; 8]
+    veh_count: u64
+    uef: u64
+    onexit: [u64; 32]
+    onexit_count: u64
+    app_type: u32
+    fmode: u32
+    commode: u32
+    new_mode: u32
+    tick_base_ns: u64
+    pid: u64
+    tid: u64
+    main_base: u64
+    main_size: u64
+    main_name: u64
+    scratch: u64
+    scratch_len: u64
+    scratch_used: u64
+    exit_code: u32
+    terminated: u32
+    throw_obj: u64
+    throw_info: u64
+    current_exc: u64
+    current_exc_ctx: u64
+    sec_cookie: u64
+    thread_count: u64
+    thread_ids: [u64; 64]
+}
+
+/// Create a zeroed state with no backing memory. Call `init` to allocate the arena.
+pub fn empty_state() -> WinState {
+    WinState {
+        magic: 0,
+        heap_base: 0,
+        heap_next: 0,
+        heap_end: 0,
+        heap_wa: 0,
+        last_error: 0,
+        next_handle: 4,
+        next_tid: 1001,
+        next_tls: 0,
+        next_fls: 0,
+        argc: 0,
+        argv: 0,
+        cmdline: 0,
+        env: 0,
+        std_fds: [0, 1, 2],
+        std_handles: [STD_INPUT, STD_OUTPUT, STD_ERROR],
+        h_kind: [0u32; 64],
+        h_flags: [0u32; 64],
+        h_value: [0u64; 64],
+        h_owner: [0u64; 64],
+        h_recursion: [0u32; 64],
+        tls_used: [0u8; 64],
+        tls_value: [0u64; 64],
+        fls_used: [0u8; 64],
+        fls_value: [0u64; 64],
+        fls_callback: [0u64; 64],
+        m_base: [0u64; 16],
+        m_size: [0u64; 16],
+        m_name: [0u64; 16],
+        m_count: 0,
+        v_addr: [0u64; 32],
+        v_size: [0u64; 32],
+        v_prot: [0u32; 32],
+        v_count: 0,
+        ft_base: [0u64; 8],
+        ft_count: [0u64; 8],
+        ft_pdata: [0u64; 8],
+        ft_used: [0u8; 8],
+        veh: [0u64; 8],
+        veh_count: 0,
+        uef: 0,
+        onexit: [0u64; 32],
+        onexit_count: 0,
+        app_type: 0,
+        fmode: 0,
+        commode: 0,
+        new_mode: 0,
+        tick_base_ns: 0,
+        pid: 1000,
+        tid: 1000,
+        main_base: 0,
+        main_size: 0,
+        main_name: 0,
+        scratch: 0,
+        scratch_len: 0,
+        scratch_used: 0,
+        exit_code: 0,
+        terminated: 0,
+        throw_obj: 0,
+        throw_info: 0,
+        current_exc: 0,
+        current_exc_ctx: 0,
+        sec_cookie: 0x2B99_2D2D_2D2D_2D2D,
+        thread_count: 1,
+        thread_ids: [0u64; 64],
+    }
+}
+
+/// Allocate the guest heap arena and scratch buffer. `prot` 3 = RW.
+pub fn init_state(st: WinState) -> WinState needs { lysis.ffi.HostMem } {
+    let s = st
+    let heap = lysis.ffi.HostMem.mmap(0, HEAP_ARENA_BYTES, 3, 0x1002, -1, 0)
+    let scratch = lysis.ffi.HostMem.mmap(0, SCRATCH_BYTES, 3, 0x1002, -1, 0)
+    s = st
+    let base = heap
+    let end = heap + HEAP_ARENA_BYTES
+    s.magic = HEAP_MAGIC
+    s.heap_base = base
+    s.heap_next = base + 16
+    s.heap_end = end
+    s.heap_wa = base + 16
+    s.scratch = scratch
+    s.scratch_len = SCRATCH_BYTES
+    s.scratch_used = 0
+    s.tick_base_ns = 0
+    s.m_count = 0
+    s.v_count = 0
+    s
+}
+
+/// Reset the handle table to the pseudo-handle defaults.
+pub fn reset_handles(st: WinState) -> WinState {
+    let s = st
+    s.next_handle = 4
+    s
+}
