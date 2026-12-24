@@ -46,6 +46,9 @@ pub struct TrState {
     pub fl_pos: bool = false
     pub nzcv_valid: bool = false
     pub cf_pos: bool = false
+    // W4-2: last known constant in guest RAX (for inline syscall number matching).
+    pub rax_known: bool = false
+    pub rax_val: u64 = 0
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -132,6 +135,54 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
                         .Ok(()) => {}
                         .Err(e) => { return BlockResult.Err(e) }
                     }
+                }
+                // W4-2: track a constant RAX for the inline syscall fast path.
+                if insn.op == .Mov {
+                    match insn.ops[0] {
+                        .Reg(rd) => {
+                            if rd.code() == 0 {
+                                let w = insn.prefix.op_size
+                                match insn.ops[1] {
+                                    .Imm(v) => {
+                                        if w == 4 || w == 8 {
+                                            st.rax_known = true
+                                            st.rax_val = if w == 4 { v.to_u64() & 0xFFFF_FFFF } else { v.to_u64() }
+                                        } else {
+                                            st.rax_known = false
+                                        }
+                                    }
+                                    _ => { st.rax_known = false }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if insn.op == .Xor {
+                    match insn.ops[0] {
+                        .Reg(rd) => {
+                            if rd.code() == 0 {
+                                match insn.ops[1] {
+                                    .Reg(rs) => {
+                                        if rs.code() == 0 && (insn.prefix.op_size == 4 || insn.prefix.op_size == 8) {
+                                            st.rax_known = true
+                                            st.rax_val = 0
+                                        } else {
+                                            st.rax_known = false
+                                        }
+                                    }
+                                    _ => { st.rax_known = false }
+                                }
+                            }
+                        }
+                        _ => { st.rax_known = false }
+                    }
+                } else {
+                    let reads_only = match insn.op {
+                        .Cmp | .Test | .Nop | .Endbr64 | .Pause | .Jcc | .Jmp | .Call | .Ret
+                        | .Push | .Syscall => true
+                        _ => false
+                    }
+                    if !reads_only { st.rax_known = false }
                 }
                 if !st.fl_pending {
                     let preserves = match insn.op {
