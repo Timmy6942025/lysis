@@ -1103,7 +1103,7 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
             let halves: u64 = if is256 { 2 } else { 1 }
             if is_mem(n.ops[1]) {
                 let .Mem(m) = n.ops[1] else { return false }
-                if halves == 1 && q_reg_off_ok(m) {
+                if eaf == 0 && halves == 1 && q_reg_off_ok(m) && ea_cache_key(n) == 0 {
                     b.emit32(q_reg_off(0x3CE0_6800, d, m.base, m.index))
                     return true
                 }
@@ -1160,7 +1160,7 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
             }
             if nh == 0 { return false }
             let .Some(sx) = reg_index(n.ops[1]) else { return false }
-            if nh == 1 && q_reg_off_ok(m) {
+            if eaf == 0 && nh == 1 && q_reg_off_ok(m) && ea_cache_key(n) == 0 {
                 b.emit32(q_reg_off(0x3CA0_6800, half_reg(sx, 0), m.base, m.index))
                 return true
             }
