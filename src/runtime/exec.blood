@@ -1287,14 +1287,16 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                         running = false
                     }
                 }
-                let h_old = rt.meta.hotness(slot)
-                let h_new = rt.meta.bump_hotness_n(slot, elapsed)
-                if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
-                    hot_blocks += 1
-                    let t2len = maybe_tier2(mut rt, slot, rip, code_empty(), 0, false, mut buf, trace)
-                    if t2len != 0 {
-                        code_bytes += t2len
-                        blocks += 1
+                if !rt.meta.is_hot(slot) {
+                    let h_old = rt.meta.hotness(slot)
+                    let h_new = rt.meta.bump_hotness_n(slot, elapsed)
+                    if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
+                        hot_blocks += 1
+                        let t2len = maybe_tier2(mut rt, slot, rip, code_empty(), 0, false, mut buf, trace)
+                        if t2len != 0 {
+                            code_bytes += t2len
+                            blocks += 1
+                        }
                     }
                 }
                 chain_ok = false
