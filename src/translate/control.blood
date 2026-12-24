@@ -247,6 +247,40 @@ priv fn jcc_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode) -> lysis
     lysis.isa.arm64.Cond.Ne
 }
 
+/// Inline a direct guest call whose target is a dynamic-import guest stub: push the
+/// guest return address, call the cached host thunk, restore guest state, then pop the
+/// return address and continue translating the call's fallthrough in the same block.
+pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, arm: u64) -> bool {
+    if insn.op != .Call { return false }
+    let .Rel(rel) = insn.ops[0] else { return false }
+    let fall = insn.rip + insn.len.to_u64()
+    let x28 = rx(28)
+    let x19 = rx(19)
+    let x20 = rx(20)
+    let x4 = rx(4)
+    lysis.emit.arm64.mov_imm_x(mut b, rx(16), fall)
+    lysis.emit.arm64.str_x_pre(mut b, rx(16), x4, -8)
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut b, rx(i), x28, i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut b, x19)
+    lysis.emit.arm64.mov_reg_x(mut b, x20, rx(30))
+    lysis.translate.sse.emit_v_epilogue(mut b)
+    lysis.emit.arm64.mov_reg_x(mut b, rx(0), x28)
+    lysis.emit.arm64.mov_imm_x(mut b, rx(16), arm)
+    lysis.emit.arm64.blr(mut b, rx(16))
+    lysis.emit.arm64.mov_reg_x(mut b, rx(30), x20)
+    lysis.translate.sse.emit_v_prologue(mut b)
+    for i in 0..16 {
+        lysis.emit.arm64.ldr_x(mut b, rx(i), x28, i * 8)
+    }
+    lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
+    lysis.emit.arm64.msr_nzcv(mut b, x19)
+    let _ = rel
+    let _ = st
+    true
+}
+
 pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
     if b.remaining() < 512 {
         return false

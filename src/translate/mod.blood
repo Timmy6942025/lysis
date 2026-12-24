@@ -118,6 +118,19 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
                 if !handled && insn.op == .Jcc {
                     handled = lysis.translate.int.fast_jcc(insn, mut buf, mut st)
                 }
+                if !handled && insn.op == .Call {
+                    match insn.ops[0] {
+                        .Rel(rel) => {
+                            let fall = insn.rip + insn.len.to_u64()
+                            let target = (fall.to_i64() + rel).to_u64()
+                            let arm = lysis.ffi.Libc.lysis_dyn_thunk_for_guest(target)
+                            if arm != 0 {
+                                handled = lysis.translate.control.translate_call_import(insn, mut buf, mut st, arm)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if !handled {
                     handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
                 }
