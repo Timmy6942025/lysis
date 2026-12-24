@@ -1,0 +1,119 @@
+/// Emit-throughput bench core: decode+translate every block in a corpus N times.
+/// The `lysis --bench-emit <corpus> [--iters N]` CLI mode calls `run_corpus` and prints
+/// `format_line`; the measurement math lives in `lysis.bench.metrics`.
+///
+/// Corpus format: `u32 LE count`, then `count` × (`u32 LE block_len`, `block_len` bytes).
+/// Each block starts at guest RIP 0x1000.
+namespace lysis.bench.emit_bench
+
+@derive(Copy)
+pub struct EmitResult {
+    pub arm64_bytes: u64
+    pub x86_bytes: u64
+    pub blocks: u64
+    pub failed: u64
+    pub iters: u64
+    pub elapsed_ns: u64
+}
+
+pub fn read_u32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() |
+        (b[at + 1].to_u32() << 8) |
+        (b[at + 2].to_u32() << 16) |
+        (b[at + 3].to_u32() << 24)
+}
+
+/// Core measurement on an in-memory corpus. Returns zeros when the corpus is malformed.
+pub fn measure(corpus: [u8], iters: u64) -> EmitResult needs { std.sys.Clock } {
+    if corpus.len() < 4 {
+        return EmitResult {
+            arm64_bytes: 0
+            x86_bytes: 0
+            blocks: 0
+            failed: 0
+            iters: iters
+            elapsed_ns: 0
+        }
+    }
+    let count = read_u32(corpus, 0).to_u64()
+    let buf = lysis.emit.CodeBuf.new()
+    let iter: u64 = 0
+    let ok_blocks: u64 = 0
+    let bad_blocks: u64 = 0
+    let arm_bytes: u64 = 0
+    let x86_bytes: u64 = 0
+    let t = std.time.Timer.start()
+    while iter < iters {
+        let off: u64 = 4
+        let bi: u64 = 0
+        while bi < count {
+            if off + 4 > corpus.len() {
+                bi = count
+            } else {
+                let blen = read_u32(corpus, off).to_u64()
+                off += 4
+                if off + blen > corpus.len() {
+                    bi = count
+                } else {
+                    let code = corpus[off..off + blen]
+                    buf.clear()
+                    match lysis.translate.translate_block(code, 0x1000, mut buf) {
+                        .Ok(blk) => {
+                            ok_blocks += 1
+                            arm_bytes += blk.code_len.to_u64()
+                            x86_bytes += blen
+                        }
+                        .Err(_) => { bad_blocks += 1 }
+                    }
+                    off += blen
+                    bi += 1
+                }
+            }
+        }
+        iter += 1
+    }
+    let ns = t.elapsed_ns()
+    EmitResult {
+        arm64_bytes: arm_bytes
+        x86_bytes: x86_bytes
+        blocks: ok_blocks
+        failed: bad_blocks
+        iters: iters
+        elapsed_ns: ns
+    }
+}
+
+/// One-line key=value report parsed by `tools/bench/emit_throughput.sh`.
+pub fn format_line(r: EmitResult) -> str {
+    let mbps = lysis.bench.metrics.throughput_mb_s(r.arm64_bytes, r.elapsed_ns)
+    "lysis-bench-emit: arm64_bytes=${r.arm64_bytes} x86_bytes=${r.x86_bytes} blocks=${r.blocks} failed=${r.failed} iters=${r.iters} elapsed_ns=${r.elapsed_ns} emit_mbps=${mbps}\n"
+}
+
+/// Parse an `emit_mbps=<n>` field out of a `format_line` output.
+pub fn parse_mbps(line: str) -> Option<u64> {
+    let key = "emit_mbps="
+    if !line.contains(key) {
+        return .None
+    }
+    let at = line.find(key) ?? 0
+    let rest = line[at + key.len()..]
+    let end: u64 = 0
+    let n = rest.len()
+    while end < n {
+        let c = rest.byte(end)
+        if c < 0x30 || c > 0x39 {
+            break
+        }
+        end += 1
+    }
+    if end == 0 {
+        return .None
+    }
+    let v = try {
+        std.num.parse_u64(rest[0..end])?
+    } catch {
+        std.Overflow { .. } => { return .None }
+        std.Malformed { .. } => { return .None }
+    }
+    .Some(v)
+}
