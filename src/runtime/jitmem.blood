@@ -127,3 +127,77 @@ pub fn patch_code_u32(regv: Region, off: u64, w: u32) needs { lysis.ffi.Libc, st
     lysis.ffi.Libc.pthread_jit_write_protect_np(1)
     lysis.ffi.Libc.sys_icache_invalidate(regv.base + off, 4)
 }
+
+// ---- W1-13 additions: guest memory access for the loaders ----
+
+/// Map `size` bytes of anonymous RW memory, hinting `addr` as the preferred base.
+/// Not MAP_FIXED: the kernel returns `addr` when free and a different base otherwise.
+pub fn map_hint(addr: u64, size: u64) -> Option<Region> needs { lysis.ffi.Libc } {
+    let len = page_len(size)
+    let m = lysis.ffi.Libc.mmap(addr, len, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
+    if m == MAP_FAILED {
+        .None
+    } else {
+        .Some(Region { base: m, len: len })
+    }
+}
+
+pub fn read_mem_u8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+pub fn read_mem_u16(addr: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+pub fn read_mem_u32(addr: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+pub fn read_mem_u64(addr: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+pub fn write_mem_u8(addr: u64, v: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+pub fn write_mem_u16(addr: u64, v: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+pub fn write_mem_u32(addr: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+pub fn write_mem_u64(addr: u64, v: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+/// Copy `len` bytes from `src[src_off..]` into guest memory at `dst`.
+pub fn write_mem_bytes(dst: u64, src: [u8], src_off: u64, len: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
+    let i: u64 = 0
+    while i < len {
+        p.byte_add(i).write(src[src_off + i])
+        i += 1
+    }
+}
+
+/// Zero `len` bytes of guest memory.
+pub fn zero_mem(dst: u64, len: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
+    let i: u64 = 0
+    while i < len {
+        p.byte_add(i).write(0)
+        i += 1
+    }
+}
