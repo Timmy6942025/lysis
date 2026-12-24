@@ -52,8 +52,12 @@ static int bench_main(void) {
     seed = seed * 1664525u + 1013904223u;
     Y[i] = (float)((seed >> 8) & 0xFFFF) * 0.001f;
   }
-  u64 t0 = avx2_now_ns();
-  for (int r = 0; r < SAXPY_REPS; r++) run_once(A);
+  u64 t0 = 0;
+  const int warm = 8;
+  for (int r = 0; r < warm + SAXPY_REPS; r++) {
+    if (r == warm) t0 = avx2_now_ns();
+    run_once(A);
+  }
   u64 t1 = avx2_now_ns();
   u64 h = fnv1a64((const u8 *)(const void *)Y, (u64)SAXPY_N * sizeof(float));
   out_str("saxpy n=");

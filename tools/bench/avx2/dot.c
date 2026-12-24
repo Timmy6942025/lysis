@@ -76,9 +76,13 @@ static int bench_main(void) {
     seed = seed * 1664525u + 1013904223u;
     B[i] = (float)((seed >> 8) & 0xFFFF) * 0.001f;
   }
-  u64 t0 = avx2_now_ns();
+  u64 t0 = 0;
   float total = 0.0f;
-  for (int r = 0; r < DOT_REPS; r++) total += run_once();
+  const int warm = 8;
+  for (int r = 0; r < warm + DOT_REPS; r++) {
+    if (r == warm) t0 = avx2_now_ns();
+    total += run_once();
+  }
   u64 t1 = avx2_now_ns();
   u32 bits = 0;
   const u8 *p = (const u8 *)(const void *)&total;

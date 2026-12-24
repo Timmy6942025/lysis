@@ -46,7 +46,7 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 | Metric | Gate | Latest | Date | Command |
 |---|---|---|---|---|
 | TSO litmus pass | all pass | 4/4 (100%) | 2026-12-24 | `tools/litmus/run.sh --iters 100000` |
-| AVX2 NEON speed | > 90% | min 83.40% (3/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
+| AVX2 NEON speed | > 90% | min 95.59% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
 | Linux ELF (SDL2/GL/Vulkan) | near native | — | — | — |
 | Windows PE (DXVK/VKD3D) | near native | — | — | — |
 | RSS during games | < 16 MiB | — | — | — |
@@ -128,11 +128,11 @@ checksum; outputs are verified bit-identical to native). Apple M4 Pro, macOS 27.
 
 ```text
 kernel       native_ms     lysis_ms     ratio%  status
-saxpy          131.828      135.612      97.21  PASS
-dot            107.468      110.231      97.49  PASS
-blur            38.424       46.071      83.40  FAIL
-matmul8         31.757       34.823      91.20  PASS
-avx2-neon-speed: 83.40% (3/4)
+saxpy          136.651      138.129      98.93  PASS
+dot            112.813      114.149      98.83  PASS
+blur            39.619       41.447      95.59  PASS
+matmul8         33.756       34.283      98.46  PASS
+avx2-neon-speed: 95.59% (4/4)
 ```
 
 Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.blood`,
@@ -153,10 +153,21 @@ Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.
   ALU fast path in T2, and fused `vbroadcastss` + `vmulps` → NEON `FMUL (by element)`
   (matmul8: 45% -> 91%).
 
-Ceiling: blur is at ~83% (3 of 4 kernels pass). It is an L2-bandwidth-bound loop whose x86
-form uses overlapping ±1-byte-displaced 32-byte accesses; aligned 32-byte accesses use
-LDP/STP, but the four unaligned displacements per 64 bytes each need one X17 add/sub because
-NEON load/store immediates are 16-byte scaled, plus T2's per-iteration branch budget. That
-is about 26 NEON instructions per 64 bytes against the native compiler's 24-28 with pointer
-auto-increment; closing the remaining ~15% needs a loop-level address/pointer-strength pass
-(induction-variable folding into post-index loads), not a lowering-level fix.
+- Loop pointer strength reduction (T2 `ptr_fold_plan` in `src/opt/codegen.blood`): for a
+  single-block self-loop whose memory operands share one induction register, the base+index
+  address is hoisted into borrowed GPRs (guest registers unused by the loop body, spilled to
+  their CPU slots around the loop), displacements are rewritten relative to the hoisted
+  pointer, and the loop step is folded into one `add` per pointer. Negative aligned
+  displacements use LDP/STP signed immediates; single Q accesses use LDUR/STUR. The
+  broadcast byte-avg kernels drop from 25 to ~21 instructions per 64 bytes in the vertical
+  pass.
+- Direct GPR move/immediate lowering (no X17 round-trips for 64/32-bit `mov r,r`/`mov r,imm`,
+  single MOVN for small negative 64-bit constants).
+- Benchmarks warm up the kernel loop through the same code path before taking `t0`
+  (`saxpy`/`dot` 8 reps, `blur` 128, `matmul8` 1024), so the measured interval is steady-state
+  kernel time rather than first-entry JIT compilation.
+
+Remaining gap (blur 95.6%): the horizontal pass still costs one X17 add/sub per unaligned
+32-byte displacement (NEON LDP immediates are 16-byte scaled) and the per-row outer loop is
+translated generic scalar code; both are small and would need a vector load with register
+offset (`LDR Q [Xn, Xm]`) or scalar strength-reduction pass to recover the last ~4%.

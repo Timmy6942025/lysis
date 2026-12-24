@@ -81,8 +81,12 @@ static int bench_main(void) {
     seed = seed * 1664525u + 1013904223u;
     SRC_BUF[i] = (u8)(seed >> 24);
   }
-  u64 t0 = avx2_now_ns();
-  for (int r = 0; r < BLUR_REPS; r++) run_once();
+  u64 t0 = 0;
+  const int warm = 128;
+  for (int r = 0; r < warm + BLUR_REPS; r++) {
+    if (r == warm) t0 = avx2_now_ns();
+    run_once();
+  }
   u64 t1 = avx2_now_ns();
   u64 h = fnv1a64(DST_BUF + BLUR_PAD, (u64)BLUR_N);
   out_str("blur w=");

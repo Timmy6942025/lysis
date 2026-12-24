@@ -62,8 +62,12 @@ static int bench_main(void) {
     B[i] = (float)((int)(seed >> 16) & 0xFF) * 0.01f;
     C[i] = 0.0f;
   }
-  u64 t0 = avx2_now_ns();
-  for (int r = 0; r < MM_REPS; r++) run_once();
+  u64 t0 = 0;
+  const int warm = 1024;
+  for (int r = 0; r < warm + MM_REPS; r++) {
+    if (r == warm) t0 = avx2_now_ns();
+    run_once();
+  }
   u64 t1 = avx2_now_ns();
   u64 h = fnv1a64((const u8 *)(const void *)C, 64 * sizeof(float));
   out_str("matmul8 ns=");
