@@ -11,7 +11,7 @@ Universal x86-64 → ARM64 dynamic binary translator and compatibility runtime, 
 | macOS arm64 (Apple Silicon) | `mmap(MAP_JIT)` + `pthread_jit_write_protect_np`, `sys_icache_invalidate` | **Verified on-device** (M4 Pro, macOS 27.2.1) |
 | Linux arm64 | `mmap(PROT_READ|WRITE|EXEC)` anonymous mapping + `__builtin___clear_cache` | Code path implemented and built; runtime not yet verified on Linux hardware |
 | Windows arm64 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` + `FlushInstructionCache` | Backend code path present; Blood 0.0.21 has no Windows target yet, so not buildable/verified |
-| ARMv8.0 low-end devices (no LSE, no AES/SHA2 extensions) | Runtime HWCAP helpers (`lysis_host_has_lse/aes/sha2`) exposed; LSE/crypto translation gating is in progress | Not yet fully gated |
+| ARMv8.0 low-end devices (no LSE, no AES/SHA2 extensions) | LSE atomics gated on `HWCAP_ATOMICS`; fallback uses LL/SC loops. Crypto helpers are not emitted by the translator. | Supported (verify with `LYSIS_FORCE_NO_LSE=1`) |
 
 Guest binary support: Linux ELF64 (static/dynamic) and Windows PE32+ (user-mode) are the supported guest formats; the host ABI is always ARM64.
 

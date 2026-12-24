@@ -3107,7 +3107,7 @@ priv fn double_shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_left: bo
     true
 }
 
-priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     if b.remaining() < 512 {
         return false
     }
@@ -3844,7 +3844,7 @@ priv fn fast_incdec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_dec: bool, m
 }
 
 /// Tier-1 integer lowering with deferred flag state (called from translate_block).
-pub fn translate_int_ex(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+pub fn translate_int_ex(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool needs { lysis.ffi.Libc } {
     if b.remaining() < 512 {
         return false
     }
@@ -3908,7 +3908,7 @@ priv fn fresh_state() -> lysis.translate.TrState {
 
 /// Standalone single-instruction lowering (tests / direct callers): flushes the deferred
 /// flag record so the Cpu state is complete even without a surrounding block.
-pub fn translate_int(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+pub fn translate_int(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     let st = fresh_state()
     let handled = translate_int_ex(insn, mut b, mut st)
     flush_pending(mut b, mut st)

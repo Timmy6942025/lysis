@@ -13,7 +13,7 @@ Host verified: **macOS 27.2.1 arm64 (Apple M4 Pro)**, no sudo, Apple clang **21.
 | macOS arm64 | `mmap(MAP_JIT, RWX)` | `pthread_jit_write_protect_np`, `sys_icache_invalidate` | yes (this device) |
 | Linux arm64 | anonymous `mmap` RWX | writable/executable toggles + `__builtin___clear_cache` | implemented, needs Linux hardware run |
 | Windows arm64 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` | `FlushInstructionCache` | backend only; Blood 0.0.21 cannot target Windows yet |
-| ARMv8.0 baseline | same as host OS | `lysis_host_has_lse/aes/sha2` expose HWCAP bits | helpers ready; translator gating pending |
+| ARMv8.0 baseline | same as host OS | LSE atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; force-test with `LYSIS_FORCE_NO_LSE=1` | verified via forced fallback suite |
 
 Guest support remains Linux ELF64 and Windows PE32+ x86-64 binaries on an ARM64 host.
 

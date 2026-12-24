@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdlib.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -103,6 +104,7 @@ void lysis_host_icache_flush(uint64_t addr, uint64_t len) {
 }
 
 int32_t lysis_host_has_lse(void) {
+    if (getenv("LYSIS_FORCE_NO_LSE") && *getenv("LYSIS_FORCE_NO_LSE")) return 0;
 #if defined(__aarch64__) && defined(__linux__)
     return (getauxval(AT_HWCAP) & (1UL << 8)) != 0;
 #elif defined(__APPLE__) && defined(__aarch64__)

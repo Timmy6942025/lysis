@@ -177,9 +177,15 @@ test "seam stubs wired (decode/sse/x87/vex/translate/flags)" {
             assert i.op is .Mov
             assert i.len == 5
             let buf = lysis.emit.CodeBuf.new()
-            assert lysis.translate.int.translate_int(i, mut buf)
             let buf2 = lysis.emit.CodeBuf.new()
-            assert !lysis.translate.mem.translate_mem(i, mut buf2)
+            let ok1 = false
+            let ok2 = false
+            provide { lysis.ffi.Libc } {
+                ok1 = lysis.translate.int.translate_int(i, mut buf)
+                ok2 = lysis.translate.mem.translate_mem(i, mut buf2)
+            }
+            assert ok1
+            assert !ok2
             assert !lysis.translate.sse.translate_sse(i, mut buf2)
             let st = lysis.translate.TrState {
                 terminated: false

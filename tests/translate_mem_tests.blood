@@ -770,7 +770,7 @@ priv fn mk_insn(
     }
 }
 
-priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, std.Unsafe } {
+priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, std.Unsafe, lysis.ffi.Libc } {
     let buf = lysis.emit.CodeBuf.new()
     lysis.emit.arm64.mov_reg_x(mut buf, lysis.isa.arm64.r(28), lysis.isa.arm64.r(0))
     for i in 0..16 {
@@ -807,7 +807,7 @@ priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, st
 
 test "menu: string ops movs/stos/lods/scas/cmps and REP (synthetic)" {
     provide { std.Unsafe } {
-        provide { MMem } {
+        provide { MMem, lysis.ffi.Libc } {
             let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
             if sh == std.u64.MAX { assert false; return }
             defer mm_unmap(sh, 4096)
@@ -878,7 +878,7 @@ test "menu: string ops movs/stos/lods/scas/cmps and REP (synthetic)" {
 
 test "menu: pop to memory and locked neg/not (synthetic)" {
     provide { std.Unsafe } {
-        provide { MMem } {
+        provide { MMem, lysis.ffi.Libc } {
             let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
             if sh == std.u64.MAX { assert false; return }
             defer mm_unmap(sh, 4096)
