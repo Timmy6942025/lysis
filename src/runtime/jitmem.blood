@@ -100,9 +100,24 @@ pub fn read_bytes(addr: u64, mut out: [u8]) -> u64 needs { std.Unsafe } {
 /// Copy up to `n` bytes from `addr` into `out` (bounded by `out.len()`).
 pub fn read_bytes_upto(addr: u64, mut out: [u8], n: u64) -> u64 needs { std.Unsafe } {
     let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    let q: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
     let m = std.num.min(n, out.len())
-    for i in 0..m {
+    let i: u64 = 0
+    while i + 8 <= m {
+        let v = q.byte_add(i).read()
+        out[i] = (v & 0xFF).to_u8()
+        out[i + 1] = ((v >> 8) & 0xFF).to_u8()
+        out[i + 2] = ((v >> 16) & 0xFF).to_u8()
+        out[i + 3] = ((v >> 24) & 0xFF).to_u8()
+        out[i + 4] = ((v >> 32) & 0xFF).to_u8()
+        out[i + 5] = ((v >> 40) & 0xFF).to_u8()
+        out[i + 6] = ((v >> 48) & 0xFF).to_u8()
+        out[i + 7] = ((v >> 56) & 0xFF).to_u8()
+        i += 8
+    }
+    while i < m {
         out[i] = p.byte_add(i).read()
+        i += 1
     }
     m
 }
