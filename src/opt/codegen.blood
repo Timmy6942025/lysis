@@ -3493,6 +3493,10 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let bi = ord[oi]
         let next_ord: u64 = if oi + 1 < on { ord[oi + 1] } else { 999 }
         boff[bi] = buf.len()
+        let bcnt0 = cfg.blocks[bi].count
+        let blast0 = cfg.blocks[bi].insns[bcnt0 - 1].insn
+        let is_self_loop = blast0.op is .Jcc && term_target(blast0) == cfg.blocks[bi].guest_rip
+        let bfold_loop = bfold.active[bi] && bfold.need_init[bi] && is_self_loop
         if pfold.active == bi + 1 {
             let pk: u64 = 0
             while pk < pfold.nb {
@@ -3506,13 +3510,20 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 }
                 pk += 1
             }
-            pbody = buf.len()
         }
         if bfold.active[bi] {
-            lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
-            if bfold.need_init[bi] {
+            if bfold_loop {
+                lysis.emit.arm64.str_x(mut buf, rx(bfold.ptr_reg[bi]), x28, bfold.ptr_reg[bi] * 8)
                 emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+            } else {
+                lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
+                if bfold.need_init[bi] {
+                    emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+                }
             }
+        }
+        if pfold.active == bi + 1 || bfold_loop {
+            pbody = buf.len()
         }
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
@@ -3587,7 +3598,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                     }
                 }
                 ii += 1
-                if bfold.active[bi] && ii - 1 < bfold.last_use[bi] {
+                if bfold.active[bi] && (bfold_loop || ii - 1 < bfold.last_use[bi]) {
                     let just = cfg.blocks[bi].insns[ii - 1].insn
                     if writes_gpr_reg(just, bfold.base_reg[bi]) {
                         emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
@@ -3602,7 +3613,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 pk += 1
             }
         }
-        if bfold.active[bi] {
+        if bfold.active[bi] && !bfold_loop {
             lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29))
         }
         let term = last
@@ -3638,7 +3649,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 let t = term_target(term)
                 match find_block(cfg, t) {
                     .Some(k) => {
-                        if pfold.active == bi + 1 && k == bi {
+                        if (pfold.active == bi + 1 || bfold_loop) && k == bi {
                             lpat_at[lpn] = buf.len()
                             lpat_cond[lpn] = lysis.isa.arm64.Cond.code(cond)
                             lpn += 1
@@ -3669,6 +3680,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                         lysis.emit.arm64.ldr_x(mut buf, rx(pfold.ptr_reg[pk]), x28, pfold.ptr_reg[pk] * 8)
                         pk += 1
                     }
+                }
+                if bfold_loop {
+                    lysis.emit.arm64.ldr_x(mut buf, rx(bfold.ptr_reg[bi]), x28, bfold.ptr_reg[bi] * 8)
                 }
                 match find_block(cfg, fall) {
                     .Some(k) => {
