@@ -87,9 +87,8 @@ pub fn set_last_error_ex(mut st: WinState, err: u32, flags: u32) -> WinState { l
 // ---- Time ----
 
 pub fn get_tick_count64(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
-    let now = lysis.ffi.WinMem.now_ns()
-    if st.tick_base_ns == 0 { return 0 }
-    (now - st.tick_base_ns) / 1_000_000
+    let _ = st
+    lysis.ffi.WinMem.now_ns() / 1_000_000
 }
 
 pub fn get_tick_count(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
@@ -119,7 +118,7 @@ pub fn switch_to_thread(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
 
 pub fn get_system_time_as_file_time(st: WinState, out: u64) needs { lysis.ffi.WinMem } {
     let _ = st
-    if out != 0 { w64(out, unix_secs_to_filetime(now_unix_secs())) }
+    if out != 0 { w64(out, now_filetime()) }
 }
 
 // ---- Threads ----

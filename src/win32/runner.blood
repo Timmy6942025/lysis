@@ -165,20 +165,22 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
     }
     let nm = api_import_name(idx)
     if nm == "AcquireSRWLockExclusive" || nm == "RtlAcquireSRWLockExclusive" {
-        if lysis.ffi.WinMem.ld64(a[0]) == 0 { return 0 }
+        if lysis.ffi.WinMem.ld64(a[0]) != 0 {
         st.wait_kind = 1
         st.wait_phase = 1
         st.wait_a = a[0]
         st.yield_req = 1
         return 0
+        }
     }
     if nm == "AcquireSRWLockShared" || nm == "RtlAcquireSRWLockShared" {
-        if (lysis.ffi.WinMem.ld64(a[0]) & 1) == 0 { return 0 }
+        if (lysis.ffi.WinMem.ld64(a[0]) & 1) != 0 {
         st.wait_kind = 2
         st.wait_phase = 1
         st.wait_a = a[0]
         st.yield_req = 1
         return 0
+        }
     }
     if nm == "EnterCriticalSection" || nm == "RtlEnterCriticalSection" {
         if a[0] != 0 {
@@ -442,8 +444,6 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                     nc.set_rflags(0x202)
                     nc.words[lysis.runtime.W_GS_BASE] = cpu.words[lysis.runtime.W_GS_BASE]
                     nc.words[lysis.runtime.W_FS_BASE] = cpu.words[lysis.runtime.W_FS_BASE]
-                    let tbn = std.bytes.of_str("PE thread spawn slot=$slot tid=${st.nt_tid} entry=${st.nt_entry}\n")
-                    let _ = lysis.ffi.Libc.write(2, tbn.view_of())
                     cpus[slot] = nc
                     th_state[slot] = 1
                     th_tid[slot] = st.nt_tid
@@ -462,8 +462,6 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             fault_rip = rip
             running = false
         } else if (rip == THREAD_EXIT_RIP || rip == lysis.runtime.HALT_RIP) && cur != 0 {
-            let tbx = std.bytes.of_str("PE thread exit slot=$cur tid=${st.tid}\n")
-            let _ = lysis.ffi.Libc.write(2, tbx.view_of())
             th_state[cur] = 3
             let hh = th_handle[cur]
             if hh != 0 && hh < 64 {
@@ -497,7 +495,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             let ret = if idx >= API_COUNT { unimplemented_calls += 1; 0 } else { dispatch_api(idx, mut st, args, tramp_base) }
             api_calls += 1
             if trace {
-                let tb = std.bytes.of_str("PE api t${st.tid} ${if idx >= API_COUNT { "unimplemented" } else { api_import_name(idx) }} -> ${ret}\n")
+                let tb = std.bytes.of_str("PE api ${if idx >= API_COUNT { "unimplemented" } else { api_import_name(idx) }} -> ${ret}\n")
                 let _ = lysis.ffi.Libc.write(2, tb.view_of())
             }
             if st.yield_req == 0 {

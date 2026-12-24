@@ -116,10 +116,6 @@ void mainCRTStartup(void) {
     for (int f = 0; f < frames; f++) {
         ((FnClearRTV)vfn(ctx, 50))(ctx, rtv, color);
         ((FnCopyRes)vfn(ctx, 47))(ctx, staging, back);
-        if (f == 0) {
-            unsigned char *m = (unsigned char *)&last_map;
-            m = m;
-        }
         unsigned char mp[16];
         unsigned char *mz = mp;
         for (int i = 0; i < 16; i++) mz[i] = 0;
