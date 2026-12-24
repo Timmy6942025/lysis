@@ -1,0 +1,184 @@
+/// Tier-2 decoded-instruction IR and CFG. Everything is flat fixed-size arrays: the
+/// optimizer and Tier-2 codegen never allocate on the heap.
+namespace lysis.opt.ir
+
+pub const MAX_BLOCK_INSNS: u64 = 32
+pub const MAX_CFG_BLOCKS: u64 = 8
+pub const MAX_PREHOIST: u64 = 16
+pub const NO_BLOCK: u64 = 999
+
+/// AVX2 256-bit -> paired NEON fusion tag. A fused instruction in the IR is one 256-bit
+/// x86 op (Ymm operands, VEX prefix) that codegen lowers to two 128-bit NEON operations:
+/// one on the low register pair `V_d` and one on the upper pair `V_{16+d}`.
+@derive(Copy, Eq)
+pub enum PairKind {
+    None
+    Add4s
+    Add2d
+    Sub4s
+    And16b
+    Or16b
+    Xor16b
+    Copy16b
+}
+
+/// One decoded x86 instruction plus the Tier-2 annotations the passes attach to it.
+@derive(Copy)
+pub struct IrInsn {
+    insn: lysis.ir.Insn
+    flags_dead: bool
+    removed: bool
+    hoisted: bool
+    fusion: PairKind
+}
+
+pub fn IrInsn.from(insn: lysis.ir.Insn) -> IrInsn {
+    IrInsn {
+        insn: insn
+        flags_dead: false
+        removed: false
+        hoisted: false
+        fusion: .None
+    }
+}
+
+pub fn blank_insn() -> lysis.ir.Insn {
+    lysis.ir.Insn {
+        len: 0
+        nops: 0
+        src_size: 0
+        op: .Invalid
+        cc: .O
+        prefix: lysis.isa.x86.Prefix.none()
+        ops: [.None, .None, .None, .None]
+        imm: 0
+        disp: 0
+        rip: 0
+    }
+}
+
+pub fn IrInsn.blank() -> IrInsn {
+    IrInsn.from(blank_insn())
+}
+
+/// One basic block of decoded instructions. `insns[count - 1]` is the terminator.
+@derive(Copy)
+pub struct BlockIr {
+    guest_rip: u64
+    count: u64
+    insns: [IrInsn; 32]
+    succ: [u64; 2]
+    nsucc: u8
+    end: lysis.ir.EndKind
+    target_rip: u64
+    fall_rip: u64
+    in_loop: bool
+    is_header: bool
+}
+
+pub fn BlockIr.blank() -> BlockIr {
+    BlockIr {
+        guest_rip: 0
+        count: 0
+        insns: [IrInsn.blank(); 32]
+        succ: [NO_BLOCK, NO_BLOCK]
+        nsucc: 0
+        end: .Fallthrough
+        target_rip: 0
+        fall_rip: 0
+        in_loop: false
+        is_header: false
+    }
+}
+
+/// A decoded CFG region (the hot loop and the blocks it reaches within `MAX_CFG_BLOCKS`).
+/// The `pre` list holds instructions hoisted out of the loop by LICM; codegen emits it
+/// once before the loop header.
+@derive(Copy)
+pub struct Cfg {
+    blocks: [BlockIr; 8]
+    nblocks: u64
+    pre: [IrInsn; 16]
+    pre_n: u64
+    start_rip: u64
+    has_loop: bool
+    header: u64
+}
+
+pub fn Cfg.new() -> Cfg {
+    Cfg {
+        blocks: [BlockIr.blank(); 8]
+        nblocks: 0
+        pre: [IrInsn.blank(); 16]
+        pre_n: 0
+        start_rip: 0
+        has_loop: false
+        header: 0
+    }
+}
+
+/// The x86 GPR code of an operand, or `None`.
+pub fn op_reg(op: lysis.isa.x86.Operand) -> Option<u64> {
+    match op {
+        .Reg(r) => .Some(lysis.isa.x86.XReg.code(r))
+        _ => .None
+    }
+}
+
+/// The immediate value of an operand, or `None`.
+pub fn op_imm(op: lysis.isa.x86.Operand) -> Option<i64> {
+    match op {
+        .Imm(v) => .Some(v)
+        _ => .None
+    }
+}
+
+/// Two memory operands denote the same address when every addressing field matches.
+pub fn mem_same(a: lysis.isa.x86.MemOperand, b: lysis.isa.x86.MemOperand) -> bool {
+    a.base == b.base
+        && a.index == b.index
+        && a.has_index == b.has_index
+        && a.scale == b.scale
+        && a.disp == b.disp
+        && a.seg == b.seg
+        && a.size == b.size
+        && a.rip_rel == b.rip_rel
+}
+
+pub fn op_mem(op: lysis.isa.x86.Operand) -> Option<lysis.isa.x86.MemOperand> {
+    match op {
+        .Mem(m) => .Some(m)
+        _ => .None
+    }
+}
+
+/// Register code of `ops[i]` if it is a GPR.
+pub fn insn_op_reg(i: lysis.ir.Insn, idx: u64) -> Option<u64> {
+    if idx >= 4 {
+        return .None
+    }
+    op_reg(i.ops[idx])
+}
+
+/// Operand width in bytes (4 or 8 are the widths the Tier-2 emitter handles).
+pub fn width(i: lysis.ir.Insn) -> u8 {
+    i.prefix.op_size
+}
+
+/// A copy that writes the full 64-bit register (safe to coalesce).
+pub fn is_mov64_reg(i: lysis.ir.Insn) -> bool {
+    i.op is .Mov && i.prefix.op_size == 8 && i.nops >= 2 && op_reg(i.ops[0]).is_some() && op_reg(i.ops[1]).is_some()
+}
+
+pub fn blank_mem() -> lysis.isa.x86.MemOperand {
+    lysis.isa.x86.MemOperand {
+        base: .Rax
+        index: .Rax
+        has_index: false
+        scale: 0
+        disp: 0
+        seg: .None
+        size: 0
+        rip_rel: false
+    }
+}

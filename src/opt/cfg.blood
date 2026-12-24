@@ -1,0 +1,258 @@
+/// Decode an x86-64 region into a fixed-size decoded-instruction CFG for Tier-2.
+/// Pass 1 sweeps the code linearly to find block boundaries (jump targets, fallthroughs after
+/// conditional branches, call return sites). Pass 2 decodes each block into `lysis.opt.ir.BlockIr`
+/// and resolves successors, then marks the blocks that form a loop (a back edge).
+namespace lysis.opt.cfg
+
+priv fn find_block(c: lysis.opt.ir.Cfg, rip: u64) -> u64 {
+    let i: u64 = 0
+    while i < c.nblocks {
+        if c.blocks[i].guest_rip == rip {
+            return i
+        }
+        i += 1
+    }
+    lysis.opt.ir.NO_BLOCK
+}
+
+priv fn add_start(mut starts: [u64; 16], mut n: u64, rip: u64, lo: u64, hi: u64) {
+    if rip < lo || rip >= hi {
+        return
+    }
+    let i: u64 = 0
+    while i < n {
+        if starts[i] == rip {
+            return
+        }
+        i += 1
+    }
+    if n >= 16 {
+        return
+    }
+    starts[n] = rip
+    n += 1
+}
+
+pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
+    if code.len() == 0 {
+        return false
+    }
+    out.nblocks = 0
+    out.pre_n = 0
+    out.has_loop = false
+    out.start_rip = start_rip
+    out.header = 0
+    let end_rip = start_rip + code.len()
+    let starts: [u64; 16] = [0; 16]
+    let ns: u64 = 1
+    starts[0] = start_rip
+    // Pass 1: linear sweep to discover block starts.
+    let off: u64 = 0
+    while off < code.len() {
+        let cur = start_rip + off
+        match lysis.decode.decode_one(code[off..code.len()], cur) {
+            .Ok(insn) => {
+                if insn.len == 0 {
+                    return false
+                }
+                let next = cur + insn.len.to_u64()
+                match insn.op {
+                    .Jmp => {
+                        match insn.ops[0] {
+                            .Rel(rel) => {
+                                let t = (next.to_i64() + rel).to_u64()
+                                add_start(mut starts, mut ns, t, start_rip, end_rip)
+                            }
+                            _ => {}
+                        }
+                    }
+                    .Jcc => {
+                        add_start(mut starts, mut ns, next, start_rip, end_rip)
+                        match insn.ops[0] {
+                            .Rel(rel) => {
+                                let t = (next.to_i64() + rel).to_u64()
+                                add_start(mut starts, mut ns, t, start_rip, end_rip)
+                            }
+                            _ => {}
+                        }
+                    }
+                    .Call => {
+                        add_start(mut starts, mut ns, next, start_rip, end_rip)
+                        match insn.ops[0] {
+                            .Rel(rel) => {
+                                let t = (next.to_i64() + rel).to_u64()
+                                add_start(mut starts, mut ns, t, start_rip, end_rip)
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                off = next - start_rip
+            }
+            .Err(_) => { return false }
+        }
+    }
+    // Insertion sort + dedupe the start list.
+    let i: u64 = 1
+    while i < ns {
+        let v = starts[i]
+        let j = i
+        while j > 0 && starts[j - 1] > v {
+            starts[j] = starts[j - 1]
+            j -= 1
+        }
+        starts[j] = v
+        i += 1
+    }
+    let uniq: u64 = 0
+    let k: u64 = 0
+    while k < ns {
+        if uniq == 0 || starts[k] != starts[uniq - 1] {
+            starts[uniq] = starts[k]
+            uniq += 1
+        }
+        k += 1
+    }
+    if uniq > lysis.opt.ir.MAX_CFG_BLOCKS {
+        return false
+    }
+    // Pass 2: decode each block.
+    let bi: u64 = 0
+    while bi < uniq {
+        let s = starts[bi]
+        let b = lysis.opt.ir.BlockIr.blank()
+        b.guest_rip = s
+        let o0 = s - start_rip
+        let o = o0
+        let n: u64 = 0
+        let done = false
+        while !done {
+            if n >= lysis.opt.ir.MAX_BLOCK_INSNS {
+                return false
+            }
+            if o >= code.len() {
+                return false
+            }
+            let cur = start_rip + o
+            if n > 0 && bi + 1 < uniq && cur == starts[bi + 1] {
+                b.end = .Fallthrough
+                b.target_rip = starts[bi + 1]
+                b.fall_rip = starts[bi + 1]
+                b.nsucc = 1
+                b.succ[0] = bi + 1
+                done = true
+            } else {
+                match lysis.decode.decode_one(code[o..code.len()], cur) {
+                    .Ok(insn) => {
+                        if insn.len == 0 {
+                            return false
+                        }
+                        b.insns[n] = lysis.opt.ir.IrInsn.from(insn)
+                        n += 1
+                        o += insn.len.to_u64()
+                        let next = cur + insn.len.to_u64()
+                        match insn.op {
+                            .Jmp => {
+                                b.end = insn_end_jump(insn, next)
+                                match insn.ops[0] {
+                                    .Rel(rel) => { b.target_rip = (next.to_i64() + rel).to_u64() }
+                                    _ => {}
+                                }
+                                b.nsucc = 1
+                                done = true
+                            }
+                            .Jcc => {
+                                let fall = next
+                                match insn.ops[0] {
+                                    .Rel(rel) => { b.target_rip = (next.to_i64() + rel).to_u64() }
+                                    _ => {}
+                                }
+                                b.fall_rip = fall
+                                b.end = .Branch(b.target_rip, fall)
+                                b.nsucc = 2
+                                done = true
+                            }
+                            .Call => {
+                                match insn.ops[0] {
+                                    .Rel(rel) => {
+                                        b.target_rip = (next.to_i64() + rel).to_u64()
+                                        b.end = .Call(b.target_rip, next)
+                                    }
+                                    _ => { b.end = .Call(0, next) }
+                                }
+                                b.nsucc = 0
+                                done = true
+                            }
+                            .Ret => {
+                                b.end = .Ret
+                                b.nsucc = 0
+                                done = true
+                            }
+                            .Hlt => {
+                                b.end = .Halt
+                                b.nsucc = 0
+                                done = true
+                            }
+                            _ => {}
+                        }
+                    }
+                    .Err(_) => { return false }
+                }
+            }
+        }
+        b.count = n
+        out.blocks[out.nblocks] = b
+        out.nblocks += 1
+        bi += 1
+    }
+    // Resolve successor block indices.
+    let bi2: u64 = 0
+    while bi2 < out.nblocks {
+        let e = out.blocks[bi2].end
+        match e {
+            .Jump(t) => {
+                out.blocks[bi2].succ[0] = find_block(out, t)
+                out.blocks[bi2].nsucc = 1
+            }
+            .Branch(t, f) => {
+                out.blocks[bi2].succ[0] = find_block(out, t)
+                out.blocks[bi2].succ[1] = find_block(out, f)
+                out.blocks[bi2].nsucc = 2
+            }
+            _ => {}
+        }
+        bi2 += 1
+    }
+    // Mark loops: any edge to an earlier (or same) block is a back edge.
+    let hi: u64 = 0
+    while hi < out.nblocks {
+        let k2: u64 = 0
+        let sc = out.blocks[hi].nsucc.to_u64()
+        while k2 < sc {
+            let to = out.blocks[hi].succ[k2]
+            if to != lysis.opt.ir.NO_BLOCK && to <= hi {
+                if !out.has_loop || to < out.header {
+                    out.header = to
+                }
+                out.has_loop = true
+                out.blocks[to].is_header = true
+                let j = to
+                while j <= hi {
+                    out.blocks[j].in_loop = true
+                    j += 1
+                }
+            }
+            k2 += 1
+        }
+        hi += 1
+    }
+    true
+}
+
+priv fn insn_end_jump(insn: lysis.ir.Insn, next: u64) -> lysis.ir.EndKind {
+    match insn.ops[0] {
+        .Rel(rel) => .Jump((next.to_i64() + rel).to_u64())
+        _ => .Jump(0)
+    }
+}
