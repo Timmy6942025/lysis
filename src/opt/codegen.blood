@@ -1940,11 +1940,12 @@ let cpool = build_pool(cfg, 6)
         if k == 0 {
             ec_k1 = 0
             ec_k2 = 0
-        } else if eaf == 2 {
-        } else if al {
+        } else if eaf == 1 || eaf == 2 {
+        } else if al && lysis.translate.sse.ea_disp_nonzero(ins) {
             ec_k1 = k
+            ec_k2 = 0
         } else {
-            ec_k1 = k
+            ec_k1 = 0
             ec_k2 = 0
         }
         hi += 1
@@ -2010,11 +2011,12 @@ let cpool = build_pool(cfg, 6)
                 if k == 0 {
                     ec_k1 = 0
                     ec_k2 = 0
-                } else if eaf == 2 {
-                } else if al {
+                } else if eaf == 1 || eaf == 2 {
+                } else if al && lysis.translate.sse.ea_disp_nonzero(ins) {
                     ec_k1 = k
+                    ec_k2 = 0
                 } else {
-                    ec_k1 = k
+                    ec_k1 = 0
                     ec_k2 = 0
                 }
                 ii += 1

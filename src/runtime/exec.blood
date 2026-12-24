@@ -27,7 +27,6 @@ pub const CHAIN_BUDGET: u64 = 1024
 pub const PENDING_CAP: u64 = 1024
 /// W2-9: capacity of the backward-edge (loop header) candidate table.
 pub const LOOP_CAND_CAP: u64 = 64
-pub const T2_PROMOTE_THRESHOLD: u32 = 32
 pub const T2_CACHE_CAP: u64 = 32
 pub const T2_CACHE_STRIDE: u64 = 8 + 8 + 4096
 /// W3-2: capacity of the direct-call-target (function entry) candidate table.
@@ -699,12 +698,10 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
     }
     // W3-2: also try compiling the reachable region rooted at the hot block itself
     // (covers the loop plus its straight-line post-loop blocks in one region).
-    if t2len == 0 {
-        let rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
-        if rlen != 0 {
-            let got = install_tier2(mut rt, slot, rlen, buf, trace)
-            if t2len == 0 { t2len = got }
-        }
+    let rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+    if rlen != 0 {
+        let got = install_tier2(mut rt, slot, rlen, buf, trace)
+        if t2len == 0 { t2len = got }
     }
     if t2len != 0 {
         return t2len
@@ -1017,7 +1014,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 cpu.set_rip(next)
                 let h_old = rt.meta.hotness(slot)
                 let h_new = rt.meta.bump_hotness_n(slot, elapsed)
-                if h_old <= T2_PROMOTE_THRESHOLD && h_new > T2_PROMOTE_THRESHOLD {
+                if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
                     hot_blocks += 1
                     if allow_tier2 {
                         let t2len = maybe_tier2(mut rt, slot, rip, code, base_rip, has_code, mut buf, false)
@@ -1286,7 +1283,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                 }
                 let h_old = rt.meta.hotness(slot)
                 let h_new = rt.meta.bump_hotness_n(slot, elapsed)
-                if h_old <= T2_PROMOTE_THRESHOLD && h_new > T2_PROMOTE_THRESHOLD {
+                if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
                     hot_blocks += 1
                     let t2len = maybe_tier2(mut rt, slot, rip, code_empty(), 0, false, mut buf, trace)
                     if t2len != 0 {

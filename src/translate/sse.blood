@@ -647,6 +647,20 @@ pub fn ea_cache_key(n: lysis.ir.Insn) -> u64 {
     0
 }
 
+/// True when the instruction has a simple memory operand with a non-zero displacement,
+/// which guarantees the simple-EA path materialized X16 for base+index addressing.
+pub fn ea_disp_nonzero(n: lysis.ir.Insn) -> bool {
+    let i: u64 = 0
+    while i < n.nops.to_u64() {
+        match n.ops[i] {
+            .Mem(m) => { return m.disp != 0 }
+            _ => {}
+        }
+        i += 1
+    }
+    false
+}
+
 /// True when the instruction's simple memory operand displacement is positive and
 /// 16-byte aligned (foldable into LDP/STP/LDR immediates without touching X17).
 pub fn ea_disp_aligned(n: lysis.ir.Insn) -> bool {
