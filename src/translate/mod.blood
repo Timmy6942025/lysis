@@ -56,6 +56,9 @@ pub struct TrState {
     // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
     pub win_abi: bool = false
     pub vec_touched: bool = false
+    pub has_lit: bool = false
+    pub lit_site: u64 = 0
+    pub lit_val: u64 = 0
 }
 
 priv fn insn_uses_vec(n: lysis.ir.Insn) -> bool {
@@ -264,6 +267,17 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
         }
     }
     lysis.translate.int.flush_pending(mut buf, mut st)
+    if st.has_lit {
+        if buf.len() % 8 != 0 {
+            buf.emit32(0xD503_201F)
+        }
+        let lit_addr = buf.len()
+        buf.emit64(st.lit_val)
+        let ldelta = lit_addr.to_i64() - st.lit_site.to_i64()
+        let limm = ((ldelta >> 2) & 0x7FFFF).to_u32()
+        let lw = buf.word(st.lit_site)
+        buf.set_word(st.lit_site, (lw & 0xFF00_001F) | (limm << 5))
+    }
     let epi = buf.len()
     lysis.emit.arm64.ldr_x(mut buf, rx(17), rx(28), OFF_VEC_DIRTY)
     let vskip = buf.len()
@@ -323,7 +337,14 @@ priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u
     let x17 = rx(17)
     let x28 = rx(28)
     let x23 = rx(23)
-    lysis.emit.arm64.mov_imm_x(mut b, rx(16), next_rip)
+    if !st.has_lit {
+        st.lit_site = b.len()
+        st.lit_val = next_rip
+        st.has_lit = true
+        lysis.emit.arm64.ldr_lit_x_here(mut b, rx(16), 0)
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, rx(16), next_rip)
+    }
     if st.win_abi {
         lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
         lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)

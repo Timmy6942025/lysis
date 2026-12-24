@@ -596,6 +596,11 @@ pub fn b_cond_patch(mut b: lysis.emit.CodeBuf, at: u64, cond: lysis.isa.arm64.Co
 }
 
 @overflow(wrap)
+pub fn ldr_lit_x_here(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, byte_delta: i64) {
+    b.emit32(0x5800_0000 | (imm19(byte_delta) << 5) | reg_bits(rt))
+}
+
+@overflow(wrap)
 pub fn cbz_x_here(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, byte_delta: i64) {
     b.emit32(0xB400_0000 | (imm19(byte_delta) << 5) | reg_bits(rt))
 }
