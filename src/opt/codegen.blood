@@ -2172,6 +2172,7 @@ let cpool = build_pool(cfg, 6)
         bi += 1
     }
     let epi = buf.len()
+    lysis.translate.sse.emit_v_epilogue(mut buf)
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
     }
@@ -2713,6 +2714,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         }
     }
     let epi = buf.len()
+    lysis.translate.sse.emit_v_epilogue(mut buf)
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
     }
