@@ -1,3 +1,6 @@
+/// Shared T1 vector-dirty flag in unused Cpu word 23 (byte offset 184).
+const OFF_VEC_DIRTY: u64 = 184
+
 /// Tier-1 block translator: decode x86-64 instructions into ARM64 emitted into a CodeBuf.
 /// The block ABI: X0 = pointer to Cpu.words, X28 = copy of it, X0..X15 = guest RAX..R15
 /// reloaded in the prologue and stored back in the epilogue, return value X0 = next guest RIP.
@@ -38,6 +41,7 @@ pub struct TrState {
     // W3-1 deferred flags: a flag writer leaves NZCV live and parks the operands here;
     // the record is only emitted when a consumer, block exit, or unknown op needs it.
     pub fl_pending: bool = false
+    pub fl_recorded: bool = false
     pub fl_op: u8 = 0
     pub fl_w: u8 = 0
     pub fl_dst: u64 = 0
@@ -51,6 +55,22 @@ pub struct TrState {
     pub rax_val: u64 = 0
     // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
     pub win_abi: bool = false
+    pub vec_touched: bool = false
+}
+
+priv fn insn_uses_vec(n: lysis.ir.Insn) -> bool {
+    if n.op == .Vzeroupper || n.op == .Vzeroall {
+        return true
+    }
+    let k: u64 = 0
+    while k < n.nops.to_u64() {
+        match n.ops[k] {
+            .Xmm(_) | .Ymm(_) | .Zmm(_) | .Mm(_) | .K(_) => { return true }
+            _ => {}
+        }
+        k += 1
+    }
+    false
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -115,6 +135,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                 if st.fl_pending {
                     if kill {
                         st.fl_pending = false
+                        st.fl_recorded = false
                     } else if insn.op == .Jcc && !lysis.translate.int.can_fast_jcc(insn.cc, st) {
                         lysis.translate.int.flush_pending_lazy(mut buf, mut st)
                     } else if insn.op == .Setcc && lysis.translate.int.can_fast_cc(insn.cc, st) {
@@ -152,6 +173,11 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     handled = lysis.translate.mem.translate_mem(insn, mut buf)
                 }
                 if !handled {
+                    if !st.vec_touched && insn_uses_vec(insn) {
+                        lysis.emit.arm64.mov_imm_x(mut buf, rx(16), 1)
+                        lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), OFF_VEC_DIRTY)
+                        st.vec_touched = true
+                    }
                     handled = lysis.translate.sse.translate_sse(insn, mut buf)
                 }
                 if !handled {
@@ -239,7 +265,15 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     }
     lysis.translate.int.flush_pending(mut buf, mut st)
     let epi = buf.len()
+    lysis.emit.arm64.ldr_x(mut buf, rx(17), rx(28), OFF_VEC_DIRTY)
+    let vskip = buf.len()
+    lysis.emit.arm64.cbz_x_here(mut buf, rx(17), 0)
     lysis.translate.sse.emit_v_epilogue(mut buf)
+    let vafter = buf.len()
+    let vdelta = vafter.to_i64() - vskip.to_i64()
+    let vimm = ((vdelta >> 2) & 0x7FFFF).to_u32()
+    let vw = buf.word(vskip)
+    buf.set_word(vskip, (vw & 0xFF00_001F) | (vimm << 5))
     let gi: u64 = 0
     while gi < 16 {
         lysis.emit.arm64.stp_x(mut buf, rx(gi), rx(gi + 1), rx(28), (gi * 8).to_i64())
@@ -329,6 +363,7 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.str_x_pre(mut b, rx(20), lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.str_x_pre(mut b, rx(21), lysis.isa.arm64.sp(), -16)
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), x28, OFF_VEC_DIRTY)
     let _ = x16
 }
 

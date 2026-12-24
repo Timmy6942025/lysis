@@ -287,11 +287,10 @@ priv fn read_reg(mut b: lysis.emit.CodeBuf, out: lysis.isa.arm64.ArmReg, src: ly
     } else if w == 4 {
         lysis.emit.arm64.mov_reg_w(mut b, out, src)
     } else {
-        lysis.emit.arm64.mov_reg_w(mut b, out, src)
         if w == 2 {
-            lysis.emit.arm64.uxth_w(mut b, out, out)
+            lysis.emit.arm64.uxth_w(mut b, out, src)
         } else {
-            lysis.emit.arm64.uxtb_w(mut b, out, out)
+            lysis.emit.arm64.uxtb_w(mut b, out, src)
         }
     }
 }
@@ -357,12 +356,25 @@ priv fn ea_to_x16(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u
     lysis.translate.mem.emit_ea(mut b, m, rip, len, x16())
 }
 
+priv fn simple_base(m: lysis.isa.x86.MemOperand) -> bool {
+    let seg = lysis.isa.x86.Segment.code(m.seg)
+    !m.rip_rel && !m.has_index && m.has_base && m.disp == 0 && seg != 5 && seg != 6 && !m.vsib
+}
+
 priv fn load_mem(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, w: u8) {
+    if simple_base(m) {
+        load_at(mut b, xr(m.base), out, w)
+        return
+    }
     ea_to_x16(mut b, m, rip, len)
     load_at(mut b, x16(), out, w)
 }
 
 priv fn store_mem(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, w: u8) {
+    if simple_base(m) {
+        store_at(mut b, xr(m.base), src, w)
+        return
+    }
     let sv: u64 = src
     if sv == 16 {
         lysis.translate.mem.emit_ea(mut b, m, rip, len, x17())
@@ -932,6 +944,30 @@ priv fn mov_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
     }
     match n.ops[0] {
         .Reg(rd) => {
+            if !lysis.isa.x86.XReg.high_byte(rd) && (w == 4 || w == 8) {
+                let d = xr(rd)
+                match n.ops[1] {
+                    .Imm(v) => {
+                        if w == 8 {
+                            lysis.emit.arm64.mov_imm_x(mut b, d, v.to_u64())
+                        } else {
+                            lysis.emit.arm64.mov_imm_w(mut b, d, v.to_u32())
+                        }
+                        return true
+                    }
+                    .Reg(rs) => {
+                        if !lysis.isa.x86.XReg.high_byte(rs) {
+                            if w == 8 {
+                                lysis.emit.arm64.mov_reg_x(mut b, d, xr(rs))
+                            } else {
+                                lysis.emit.arm64.mov_reg_w(mut b, d, xr(rs))
+                            }
+                            return true
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if !load_operand(mut b, n, n.ops[1], x16(), w) {
                 return false
             }
@@ -3260,6 +3296,10 @@ priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
         return
     }
     st.fl_pending = false
+    if st.fl_recorded {
+        st.fl_recorded = false
+        return
+    }
     let z = lysis.isa.arm64.r(28)
     let t = x16()
     let u = x17()
@@ -3614,11 +3654,89 @@ priv fn set_pending(
     st.cf_pos = pos
 }
 
+/// 8/16-bit CMP/TEST with a register, immediate or memory operand, leaving NZCV live
+/// and writing the lazy record directly from X16/X17 without touching callee-saved regs.
+priv fn fast_cmp_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, mut st: lysis.translate.TrState) -> bool {
+    let w = n.prefix.op_size
+    if w != 1 && w != 2 {
+        return false
+    }
+    if n.prefix.lock {
+        return false
+    }
+    let a = x16()
+    let c = x17()
+    match n.ops[0] {
+        .Reg(rl) => {
+            read_reg_any(mut b, a, rl, w)
+            match n.ops[1] {
+                .Reg(rr) => { read_reg_any(mut b, c, rr, w) }
+                .Imm(v) => { lysis.emit.arm64.mov_imm_w(mut b, c, mask_w(v.to_u64(), w).to_u32()) }
+                .Mem(m) => {
+                    if !simple_base(m) { return false }
+                    load_at(mut b, xr(m.base), c, w)
+                }
+                _ => return false
+            }
+        }
+        .Mem(m) => {
+            match n.ops[1] {
+                .Reg(rr) => {
+                    load_mem(mut b, m, n.rip, n.len, a, w)
+                    read_reg_any(mut b, c, rr, w)
+                }
+                .Imm(v) => {
+                    load_mem(mut b, m, n.rip, n.len, a, w)
+                    lysis.emit.arm64.mov_imm_w(mut b, c, mask_w(v.to_u64(), w).to_u32())
+                }
+                _ => return false
+            }
+        }
+        _ => return false
+    }
+    let sh: u64 = if w == 1 { 24 } else { 16 }
+    let k: u8 = if op == .Cmp { 6 } else { 7 }
+    lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_LHS)
+    if op == .Cmp {
+        lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
+        lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
+        lysis.emit.arm64.subs_reg_w(mut b, a, a, c)
+        lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
+        lysis.emit.arm64.lsr_imm_w(mut b, c, c, sh)
+    } else {
+        lysis.emit.arm64.and_reg_w(mut b, a, a, c)
+        lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RESULT)
+        lysis.emit.arm64.str_x(mut b, c, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RHS)
+        lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
+        lysis.emit.arm64.tst_reg_w(mut b, a, a)
+        lysis.emit.arm64.mov_imm_x(mut b, a, k.to_u64() | (w.to_u64() << 8))
+        lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
+        st.fl_pending = true
+        st.fl_recorded = true
+        st.fl_op = k
+        st.fl_w = w
+        st.nzcv_valid = true
+        st.cf_pos = false
+        return true
+    }
+    lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.str_x(mut b, c, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RHS)
+    lysis.emit.arm64.mov_imm_x(mut b, a, k.to_u64() | (w.to_u64() << 8))
+    lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
+    st.fl_pending = true
+    st.fl_recorded = true
+    st.fl_op = k
+    st.fl_w = w
+    st.nzcv_valid = true
+    st.cf_pos = false
+    true
+}
+
 /// 8/16-bit Add/Sub/And/Or/Xor/Cmp/Test (low byte/word registers) with live NZCV and the
 /// deferred lazy record. Upper bits of the destination register are preserved on write.
 priv fn fast_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, mut st: lysis.translate.TrState) -> bool {
     if op == .Cmp || op == .Test {
-        return false
+        return fast_cmp_small(mut b, n, op, mut st)
     }
     let w = n.prefix.op_size
     if w != 1 && w != 2 {

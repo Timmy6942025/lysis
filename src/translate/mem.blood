@@ -426,12 +426,21 @@ pub fn emit_load(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u6
     emit_load_ex(mut b, m, rip, len, out, size, signed, false)
 }
 
+priv fn plain_base(m: lysis.isa.x86.MemOperand, addr32: bool) -> bool {
+    let seg = lysis.isa.x86.Segment.code(m.seg)
+    !m.rip_rel && !m.has_index && m.has_base && m.disp == 0 && !addr32 && seg != 5 && seg != 6 && !m.vsib
+}
+
 priv fn emit_load_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool, addr32: bool) -> () {
     let x16 = r(16)
     let x17 = r(17)
     let tmp = if rb(out) == 16 { x17 } else { x16 }
-    emit_ea_full(mut b, m, rip, len, tmp, addr32, true)
-    e_ldar(mut b, out, tmp, size)
+    if plain_base(m, addr32) {
+        e_ldar(mut b, out, r(lysis.isa.x86.XReg.code(m.base)), size)
+    } else {
+        emit_ea_full(mut b, m, rip, len, tmp, addr32, true)
+        e_ldar(mut b, out, tmp, size)
+    }
     if signed {
         if size <= 1 {
             lysis.emit.arm64.sxtb_w(mut b, out, out)
@@ -448,6 +457,10 @@ pub fn emit_store(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u
 
 pub fn emit_store_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, size: u8, addr32: bool) -> () {
     let x16 = r(16)
+    if plain_base(m, addr32) {
+        e_stlr(mut b, src, r(lysis.isa.x86.XReg.code(m.base)), size)
+        return
+    }
     if rb(src) == 17 {
         // The EA computation uses X17 as a scratch register; stash the value first.
         lysis.emit.arm64.sub_imm_x(mut b, r(31), r(31), 16)
