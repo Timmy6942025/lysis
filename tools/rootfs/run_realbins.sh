@@ -35,6 +35,20 @@ run_case_in() {
     echo "FAIL $name (rc=$rc expected $exp_rc)"; diff <(printf '%s\n' "$exp_out") <(printf '%s\n' "$out") | head -5
   fi
 }
+run_case_in wc_l "$TMP/in.txt" wc -l
+run_case_in wc_w "$TMP/in.txt" wc -w
+run_case_in wc_c "$TMP/in.txt" wc -c
+run_case_in md5sum_stdin "$TMP/in.txt" md5sum
+run_case_in sha256sum_stdin "$TMP/in.txt" sha256sum
+run_case head_bytes head -c 5 "$TMP/in.txt"
+run_case tail_bytes tail -c 6 "$TMP/in.txt"
+run_case echo_two echo a b
+run_case printf_multi printf '%s=%d;' a 1
+run_case basename_root basename /
+run_case dirname_root dirname /a
+run_case_in tr_delete_l "$TMP/in.txt" tr -d l
+run_case seq_single seq 4
+run_case_in cat_stdin "$TMP/in.txt" cat
 run_case echo_basic echo hello real
 run_case echo_n echo -n hi
 run_case printf_basic printf '%s %d\n' hello 42
