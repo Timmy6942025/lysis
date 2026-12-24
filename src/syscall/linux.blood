@@ -114,6 +114,19 @@ extern service Host {
     fn madvise(addr: u64, len: u64, advice: i32) -> i32 fails { std.os.Errno } = "madvise"
     fn ulock_wait(op: i32, addr: u64, val: u32, timeout_us: u64) -> i32 = "__ulock_wait"
     fn ulock_wake(op: i32, addr: u64, wake_val: u64) -> i32 = "__ulock_wake"
+    // Gate 2 dynamic-ELF glue (src/ffi/dyn_glue.c)
+    fn lysis_dyn_get_ctx() -> u64 = "lysis_dyn_get_ctx"
+    fn lysis_dyn_set_ctx(p: u64) = "lysis_dyn_set_ctx"
+    fn lysis_dyn_dlsym(name: u64) -> u64 = "lysis_dyn_dlsym"
+    fn lysis_dyn_special(name: u64) -> u64 = "lysis_dyn_special"
+    fn lysis_dyn_helper(code: u64) -> u64 = "lysis_dyn_helper"
+    fn lysis_dyn_data_value(name: u64) -> u64 = "lysis_dyn_data_value"
+    fn lysis_dyn_warn(name: u64) = "lysis_dyn_warn"
+    fn lysis_dyn_thread_entry(idx: u64) -> u64 = "lysis_dyn_thread_entry"
+    fn lysis_dyn_thread_arg(idx: u64) -> u64 = "lysis_dyn_thread_arg"
+    fn lysis_dyn_thread_stack_top(idx: u64) -> u64 = "lysis_dyn_thread_stack_top"
+    fn lysis_dyn_thread_finish(idx: u64, retval: u64) = "lysis_dyn_thread_finish"
+    fn lysis_dyn_call(fn_addr: u64, mut w: [u64]) -> u64 = "lysis_dyn_call"
 }
 
 /// Linux errno values used by the bridge.
@@ -228,6 +241,7 @@ priv fn host_err(e: std.os.Errno) -> u64 {
 /// Per-run bridge state (no Blood module globals; owned by the run loop).
 pub struct SyscallState {
     pub pid: u64
+    pub thread_idx: u64
     pub tid: u64
     pub clear_child_tid: u64
     pub brk_start: u64
@@ -250,6 +264,7 @@ pub fn SyscallState.new() -> SyscallState needs { Host } {
     let pid = Host.getpid().to_u64()
     SyscallState {
         pid: pid
+        thread_idx: 0
         tid: pid
         clear_child_tid: 0
         brk_start: 0
@@ -449,6 +464,9 @@ priv fn host_page_up(a: u64) -> u64 {
 /// Dispatch one x86-64 Linux syscall. Returns the value for RAX (`-errno` on failure).
 pub fn dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64
     needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    if nr >= lysis.loader.elf.THUNK_BASE && nr < lysis.loader.elf.THUNK_BASE + 4096 {
+        return dyn_dispatch(mut st, mut cpu, nr - lysis.loader.elf.THUNK_BASE)
+    }
     if nr == 0 { // read
         let r = try { Host.read(a0.to_i32(), a1, a2)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
         return r.to_u64()
@@ -1098,4 +1116,202 @@ priv fn do_mremap(old: u64, oldsz: u64, newsz: u64, flags: u64, newaddr: u64) ->
         return lerr(ENOMEM)
     }
     target
+}
+
+// -- Gate 2: dynamic ELF thunk dispatch -------------------------------------
+
+/// Guest x86-64 import stubs execute `mov eax, THUNK_BASE + idx; syscall; ret`.
+/// This runs the resolved host thunk for entry `idx`, or the Blood-side special action.
+priv fn dyn_dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, idx: u64) -> u64
+    needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    let ctx = Host.lysis_dyn_get_ctx()
+    if ctx == 0 { return lerr(ENOSYS) }
+    let e = ctx + 256 + idx * 32
+    let kind = lysis.ffi.raw_read_u64(e + 24)
+    if kind == 1 || kind == 26 {
+        st.exit_code = (cpu.gpr(7) & 0xFF).to_i32()
+        st.exited = true
+        return 0
+    }
+    if kind == 27 {
+        st.exit_code = (cpu.gpr(10) & 0xFF).to_i32()
+        st.exited = true
+        return 0
+    }
+    if kind == 6 {
+        // __libc_start_main(main, argc, argv, init, fini, rtld_fini): call main directly.
+        let main_fn = cpu.gpr(7)
+        let argc = cpu.gpr(6)
+        let argv = cpu.gpr(2)
+        let rsp = cpu.gpr(4)
+        let exit_stub = lysis.ffi.raw_read_u64(ctx + 56)
+        let sp = (rsp & 0xFFFF_FFFF_FFFF_FFF0) - 8
+        lysis.ffi.raw_write_u64(sp, exit_stub)
+        cpu.set_gpr(4, sp)
+        cpu.set_gpr(7, argc)
+        cpu.set_gpr(6, argv)
+        cpu.set_gpr(2, argv + (argc + 1) * 8)
+        cpu.set_rip(main_fn)
+        return 0
+    }
+    if kind == 7 {
+        if st.thread_idx > 0 { Host.lysis_dyn_thread_finish(st.thread_idx - 1, cpu.gpr(10)) }
+        st.exited = true
+        return 0
+    }
+    let arm = lysis.ffi.raw_read_u64(e + 8)
+    if arm == 0 { return lerr(ENOSYS) }
+    let _ = Host.lysis_dyn_call(arm, mut cpu.words)
+    cpu.gpr(0)
+}
+
+/// Host pthread entry: run a guest thread function to completion on this thread.
+/// C-ABI export roots may only need extern services, so this thread runs a small
+/// self-contained Tier-1 loop and its own magic-thunk dispatch using GuestMem.
+@export("lysis_guest_thread_start")
+pub fn guest_thread_start(idx: u64) -> u64 needs { lysis.ffi.Libc, Host, lysis.ffi.GuestMem } {
+    run_guest_thread(idx)
+    0
+}
+
+priv fn run_guest_thread(idx: u64) -> () needs { lysis.ffi.Libc, Host, lysis.ffi.GuestMem } {
+    let entry = Host.lysis_dyn_thread_entry(idx)
+    let arg = Host.lysis_dyn_thread_arg(idx)
+    let top = Host.lysis_dyn_thread_stack_top(idx)
+    let ctx = Host.lysis_dyn_get_ctx()
+    let sentinel = lysis.ffi.GuestMem.lysis_mem_read64(ctx + 72)
+    let cpu = lysis.runtime.Cpu.new()
+    let sp = (top & 0xFFFF_FFFF_FFFF_FFF0) - 8
+    lysis.ffi.GuestMem.lysis_mem_write64(sp, sentinel)
+    cpu.set_rip(entry)
+    cpu.set_gpr(4, sp)
+    cpu.set_gpr(7, arg)
+    cpu.set_rflags(0x202)
+    let st = SyscallState.new()
+    st.thread_idx = idx + 1
+    let .Some(reg) = lysis.runtime.alloc_code(256 * 1024) else { return }
+    let off: u64 = 0
+    let hints: [u64; 512] = [0; 512]
+    let hosts: [u64; 512] = [0; 512]
+    let buf = lysis.emit.CodeBuf.new()
+    let codebuf: [u8; 1024] = [0; 1024]
+    while !st.exited {
+        let rip = cpu.rip()
+        if rip == 0 { break }
+        let slot = (rip >> 2) & 511
+        let hostv: u64 = 0
+        if hints[slot] == rip {
+            hostv = hosts[slot]
+        } else {
+            let page_left = 4096 - (rip & 4095)
+            let n = if page_left > 1024 { 1024 } else { page_left }
+            let i: u64 = 0
+            while i < n {
+                codebuf[i] = lysis.ffi.GuestMem.lysis_mem_read8(rip + i).to_u8()
+                i += 1
+            }
+            match lysis.translate.translate_block(codebuf[0..n], rip, mut buf) {
+                .Ok(blk) => {
+                    let clen = blk.code_len.to_u64()
+                    if clen == 0 || clen > reg.len { break }
+                    if off + clen > reg.len { off = 0 }
+                    lysis.ffi.Libc.pthread_jit_write_protect_np(0)
+                    let k: u64 = 0
+                    while k < clen {
+                        lysis.ffi.GuestMem.lysis_mem_write8(reg.base + off + k, lysis.emit.CodeBuf.byte_at(buf, k).to_u64())
+                        k += 1
+                    }
+                    lysis.ffi.Libc.pthread_jit_write_protect_np(1)
+                    lysis.ffi.Libc.sys_icache_invalidate(reg.base + off, clen)
+                    hostv = reg.base + off
+                    off += ((clen + 15) / 16) * 16
+                    hints[slot] = rip
+                    hosts[slot] = hostv
+                }
+                .Err(e) => { break }
+            }
+        }
+        let next = Host.lysis_dyn_call(hostv, mut cpu.words)
+        cpu.set_rip(next)
+        if cpu.syscall_pending() != 0 {
+            cpu.set_syscall_pending(0)
+            let _ = dispatch_thread(mut st, mut cpu)
+        }
+    }
+    if st.thread_idx > 0 && !st.exited {
+        Host.lysis_dyn_thread_finish(st.thread_idx - 1, cpu.gpr(0))
+    }
+}
+
+/// Minimal syscall bridge for guest worker threads (extern services only).
+priv fn dispatch_thread(mut st: SyscallState, mut cpu: lysis.runtime.Cpu) -> u64 needs { Host, lysis.ffi.Libc, lysis.ffi.GuestMem } {
+    let nr = cpu.gpr(0)
+    if nr >= lysis.loader.elf.THUNK_BASE && nr < lysis.loader.elf.THUNK_BASE + 4096 {
+        let r = dyn_dispatch_thread(mut st, mut cpu, nr - lysis.loader.elf.THUNK_BASE)
+        cpu.set_gpr(0, r)
+        return r
+    }
+    if nr == 0 {
+        let r = try { Host.read(cpu.gpr(7).to_i32(), cpu.gpr(6), cpu.gpr(2))? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        cpu.set_gpr(0, r.to_u64())
+        return r.to_u64()
+    }
+    if nr == 1 {
+        let r = try { Host.write(cpu.gpr(7).to_i32(), cpu.gpr(6), cpu.gpr(2))? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        cpu.set_gpr(0, r.to_u64())
+        return r.to_u64()
+    }
+    if nr == 60 || nr == 231 {
+        st.exit_code = (cpu.gpr(7) & 0xFF).to_i32()
+        st.exited = true
+        cpu.set_gpr(0, 0)
+        return 0
+    }
+    if nr == 24 || nr == 186 || nr == 202 || nr == 218 || nr == 158 || nr == 10 || nr == 14 || nr == 13 || nr == 273 {
+        cpu.set_gpr(0, 0)
+        return 0
+    }
+    if nr == 228 {
+        cpu.set_gpr(0, 0)
+        return 0
+    }
+    if nr == 12 {
+        cpu.set_gpr(0, 0)
+        return 0
+    }
+    let r = lerr(ENOSYS)
+    cpu.set_gpr(0, r)
+    r
+}
+
+/// Thunk dispatch for worker threads: Host + GuestMem only.
+priv fn dyn_dispatch_thread(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, idx: u64) -> u64 needs { Host, lysis.ffi.GuestMem } {
+    let ctx = Host.lysis_dyn_get_ctx()
+    if ctx == 0 { return lerr(ENOSYS) }
+    let e = ctx + 256 + idx * 32
+    let kind = lysis.ffi.GuestMem.lysis_mem_read64(e + 24)
+    if kind == 1 || kind == 26 {
+        st.exit_code = (cpu.gpr(7) & 0xFF).to_i32()
+        st.exited = true
+        return 0
+    }
+    if kind == 27 {
+        st.exit_code = (cpu.gpr(10) & 0xFF).to_i32()
+        st.exited = true
+        return 0
+    }
+    if kind == 7 {
+        if st.thread_idx > 0 { Host.lysis_dyn_thread_finish(st.thread_idx - 1, cpu.gpr(10)) }
+        st.exited = true
+        return 0
+    }
+    if kind == 6 {
+        // A worker thread calling __libc_start_main is not meaningful; ignore.
+        st.exited = true
+        return 0
+    }
+    let arm = lysis.ffi.GuestMem.lysis_mem_read64(e + 8)
+    if arm == 0 { return lerr(ENOSYS) }
+    let _ = Host.lysis_dyn_call(arm, mut cpu.words)
+    cpu.gpr(0)
 }

@@ -130,3 +130,11 @@ pub fn raw_read_cstr(p: u64, max_len: u64) -> str needs { std.Unsafe } {
         std.Malformed { .. } => { return "" }
     }
 }
+
+// Gate 2: raw guest-memory accessors for C-ABI @export roots (no std.Unsafe there).
+pub shareable extern service GuestMem {
+    fn lysis_mem_read64(p: u64) -> u64 = "lysis_mem_read64"
+    fn lysis_mem_write64(p: u64, v: u64) = "lysis_mem_write64"
+    fn lysis_mem_read8(p: u64) -> u64 = "lysis_mem_read8"
+    fn lysis_mem_write8(p: u64, v: u64) = "lysis_mem_write8"
+}

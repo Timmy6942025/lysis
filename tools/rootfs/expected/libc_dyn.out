@@ -1,0 +1,5 @@
+str heap-ok len 7 cmp 0
+realloc xxxxx
+calloc sum 140
+snprintf 99:sn atoi 314 strtol 255
+isalpha 1 toupper a

@@ -29,3 +29,6 @@ target/
 
 # checked-in qemu oracle expectations for the kernel corpus
 !tests/differential/expected/*.out
+
+# Gate 2 expected outputs (oracle captures)
+!tools/rootfs/expected/*.out
