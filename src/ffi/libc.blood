@@ -11,6 +11,7 @@ extern service Libc {
     fn dlopen(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen"
     fn dlsym(handle: u64, sym: std.ffi.CStr) -> u64 = "dlsym"
     fn write(fd: i32, buf: [u8]) -> i64 = "write"
+    fn lysis_dyn_thread_count() -> u64 = "lysis_dyn_thread_count"
 }
 
 /// Raw native call: the first parameter is the target address, which is not passed to the
