@@ -994,3 +994,22 @@ test "avx2 256-bit integer paired lanes" {
         }
     }
 }
+
+test "VEX decoder integration: vaddps xmm0, xmm1, xmm2" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [0xC5, 0xF0, 0x58, 0xC2]
+            match lysis.decode.decode_one(code, 0x1000) {
+                .Ok(insn) => {
+                    let cpu = lysis.runtime.Cpu.new()
+                    set_xmm(mut cpu, 1, 0x400000003F800000, 0x4080000040400000)
+                    set_xmm(mut cpu, 2, 0x400000003F800000, 0x4080000040400000)
+                    assert run_insn(insn, mut cpu)
+                    assert get_xmm_lo(cpu, 0) == 0x4080000040000000
+                    assert get_xmm_hi(cpu, 0) == 0x4100000040C00000
+                }
+                .Err(_) => assert false
+            }
+        }
+    }
+}
