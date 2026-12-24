@@ -1,0 +1,60 @@
+/// FP/SIMD encodings the ABI thunk generator needs but the spine emitter does not carry.
+/// Kept in the thunk seam so Wave-1 encoder work can add forms to `emit/arm64.blood`
+/// without conflicting with this file. All register arguments are raw 0..31 numbers.
+namespace lysis.thunk.arm64_ext
+
+priv fn bits(n: u64) -> u32 {
+    (n & 31).to_u32()
+}
+
+/// LDR Qt, [Xn, #byte_off] (128-bit, scaled by 16).
+@overflow(wrap)
+pub fn ldr_q(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, byte_off: u64) {
+    let imm12 = ((byte_off >> 4) & 4095).to_u32()
+    b.emit32(0x3DC0_0000 | (imm12 << 10) | (bits(rn) << 5) | bits(vt))
+}
+
+/// STR Qt, [Xn, #byte_off] (128-bit, scaled by 16).
+@overflow(wrap)
+pub fn str_q(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, byte_off: u64) {
+    let imm12 = ((byte_off >> 4) & 4095).to_u32()
+    b.emit32(0x3D80_0000 | (imm12 << 10) | (bits(rn) << 5) | bits(vt))
+}
+
+/// LDR Dt, [Xn, #byte_off] (64-bit scalar, scaled by 8).
+@overflow(wrap)
+pub fn ldr_d(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, byte_off: u64) {
+    let imm12 = ((byte_off >> 3) & 4095).to_u32()
+    b.emit32(0xFD40_0000 | (imm12 << 10) | (bits(rn) << 5) | bits(vt))
+}
+
+/// STR Dt, [Xn, #byte_off] (64-bit scalar, scaled by 8).
+@overflow(wrap)
+pub fn str_d(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, byte_off: u64) {
+    let imm12 = ((byte_off >> 3) & 4095).to_u32()
+    b.emit32(0xFD00_0000 | (imm12 << 10) | (bits(rn) << 5) | bits(vt))
+}
+
+/// FMOV Dd, Dn (64-bit scalar register move).
+@overflow(wrap)
+pub fn fmov_d(mut b: lysis.emit.CodeBuf, vd: u64, vn: u64) {
+    b.emit32(0x1E60_4000 | (bits(vn) << 5) | bits(vd))
+}
+
+/// FADD Dd, Dn, Dm.
+@overflow(wrap)
+pub fn fadd_d(mut b: lysis.emit.CodeBuf, vd: u64, vn: u64, vm: u64) {
+    b.emit32(0x1E60_2800 | (bits(vm) << 16) | (bits(vn) << 5) | bits(vd))
+}
+
+/// FMOV Xd, Dn (scalar bit transfer, FP register to general register).
+@overflow(wrap)
+pub fn fmov_x_from_d(mut b: lysis.emit.CodeBuf, xd: u64, vn: u64) {
+    b.emit32(0x9E66_0000 | (bits(vn) << 5) | bits(xd))
+}
+
+/// FMOV Dd, Xn (scalar bit transfer, general register to FP register).
+@overflow(wrap)
+pub fn fmov_d_from_x(mut b: lysis.emit.CodeBuf, vd: u64, xn: u64) {
+    b.emit32(0x9E67_0000 | (bits(xn) << 5) | bits(vd))
+}

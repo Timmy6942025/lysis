@@ -1,0 +1,727 @@
+/// ABI thunk tests: emitted ARM64 thunks call hand-emitted AAPCS64 helpers, real macOS C
+/// functions resolved through `dlsym`, and guest-shaped callbacks.
+namespace lysis.tests
+
+priv fn x(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(n)
+}
+
+priv fn sp_reg() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.sp()
+}
+
+priv fn call_thunk(pc: u64, mut cpu: lysis.runtime.Cpu) -> u64 needs { lysis.ffi.Jit } {
+    lysis.ffi.Jit.call_indirect(pc, mut cpu.words)
+}
+
+priv fn call_raw(pc: u64, mut st: [u64]) -> u64 needs { lysis.ffi.Jit } {
+    lysis.ffi.Jit.call_indirect(pc, mut st)
+}
+
+// ---------------------------------------------------------------------------
+// Hand-emitted AAPCS64 helper functions (the "native" side of a thunk).
+// ---------------------------------------------------------------------------
+
+priv fn emit_sum3(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.add_reg_x(mut b, x(0), x(0), x(1))
+    lysis.emit.arm64.add_reg_x(mut b, x(0), x(0), x(2))
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+priv fn emit_sum10(mut b: lysis.emit.CodeBuf) {
+    let i: u64 = 1
+    while i < 8 {
+        lysis.emit.arm64.add_reg_x(mut b, x(0), x(0), x(i))
+        i += 1
+    }
+    lysis.emit.arm64.ldr_x(mut b, x(16), sp_reg(), 0)
+    lysis.emit.arm64.add_reg_x(mut b, x(0), x(0), x(16))
+    lysis.emit.arm64.ldr_x(mut b, x(16), sp_reg(), 8)
+    lysis.emit.arm64.add_reg_x(mut b, x(0), x(0), x(16))
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+priv fn emit_add2d(mut b: lysis.emit.CodeBuf) {
+    lysis.thunk.arm64_ext.fadd_d(mut b, 0, 0, 1)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+priv fn emit_add2d_pair(mut b: lysis.emit.CodeBuf) {
+    lysis.thunk.arm64_ext.fadd_d(mut b, 1, 0, 1)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+priv fn emit_int_float(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.add_reg_x(mut b, x(0), x(0), x(1))
+    lysis.thunk.arm64_ext.fadd_d(mut b, 0, 0, 1)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+priv fn emit_pair_int(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.add_reg_x(mut b, x(1), x(0), x(0))
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+priv fn emit_struct_add(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.add_reg_x(mut b, x(16), x(0), x(1))
+    lysis.emit.arm64.str_x(mut b, x(16), x(8), 0)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Fake guest function (block ABI): RAX = RDI + RSI; returns next RIP 0.
+priv fn emit_guest_add2(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 56)
+    lysis.emit.arm64.ldr_x(mut b, x(10), x(0), 48)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(9), x(10))
+    lysis.emit.arm64.str_x(mut b, x(11), x(0), 0)
+    lysis.emit.arm64.movz_x(mut b, x(0), 0, 0)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Fake guest function: XMM0 = XMM0 + XMM1; returns next RIP 0.
+priv fn emit_guest_add2d(mut b: lysis.emit.CodeBuf) {
+    lysis.thunk.arm64_ext.ldr_d(mut b, 16, 0, 192)
+    lysis.thunk.arm64_ext.ldr_d(mut b, 17, 0, 208)
+    lysis.thunk.arm64_ext.fadd_d(mut b, 16, 16, 17)
+    lysis.thunk.arm64_ext.str_d(mut b, 16, 0, 192)
+    lysis.emit.arm64.movz_x(mut b, x(0), 0, 0)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Fake guest function: RAX = sum of six guest int regs + three stack args.
+priv fn emit_guest_sum9(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 56)
+    lysis.emit.arm64.ldr_x(mut b, x(10), x(0), 48)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(9), x(10))
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 16)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(9))
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 8)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(9))
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 64)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(9))
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 72)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(9))
+    lysis.emit.arm64.ldr_x(mut b, x(9), x(0), 32)
+    lysis.emit.arm64.ldr_x(mut b, x(10), x(9), 8)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(10))
+    lysis.emit.arm64.ldr_x(mut b, x(10), x(9), 16)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(10))
+    lysis.emit.arm64.ldr_x(mut b, x(10), x(9), 24)
+    lysis.emit.arm64.add_reg_x(mut b, x(11), x(11), x(10))
+    lysis.emit.arm64.str_x(mut b, x(11), x(0), 0)
+    lysis.emit.arm64.movz_x(mut b, x(0), 0, 0)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+// ---------------------------------------------------------------------------
+// Forward integer marshaling
+// ---------------------------------------------------------------------------
+
+test "sysv thunk: rdi/rsi/rdx -> x0/x1/x2" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            match lysis.runtime.alloc_code(4096) {
+                .Some(code) => {
+                    defer lysis.runtime.free_region(code)
+                    let hb = lysis.emit.CodeBuf.new()
+                    emit_sum3(mut hb)
+                    lysis.runtime.write_code_buf(code, 256, hb)
+                    let tb = lysis.emit.CodeBuf.new()
+                    lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 3, 0, lysis.thunk.abi.RetKind.Int)
+                    lysis.runtime.write_code_buf(code, 0, tb)
+                    let cpu = lysis.runtime.Cpu.new()
+                    cpu.set_gpr(7, 1)
+                    cpu.set_gpr(6, 2)
+                    cpu.set_gpr(2, 3)
+                    let r = call_thunk(code.base, mut cpu)
+                    assert r == 6
+                    assert cpu.gpr(0) == 6
+                }
+                .None => assert false
+            }
+        }
+    }
+}
+
+test "sysv thunk: 10 int args use stack slots and host overflow" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(data)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_sum10(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 10, 0, lysis.thunk.abi.RetKind.Int)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let rsp = data.base + 2048
+            lysis.runtime.write_u64(data, 2048, 0)
+            lysis.runtime.write_u64(data, 2056, 7)
+            lysis.runtime.write_u64(data, 2064, 8)
+            lysis.runtime.write_u64(data, 2072, 9)
+            lysis.runtime.write_u64(data, 2080, 10)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(4, rsp)
+            cpu.set_gpr(7, 1)
+            cpu.set_gpr(6, 2)
+            cpu.set_gpr(2, 3)
+            cpu.set_gpr(1, 4)
+            cpu.set_gpr(8, 5)
+            cpu.set_gpr(9, 6)
+            let r = call_thunk(code.base, mut cpu)
+            assert r == 55
+            assert cpu.gpr(0) == 55
+        }
+    }
+}
+
+test "ms thunk: rcx/rdx/r8/r9 then rsp+40 skips shadow space" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(data)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_sum10(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_ms_thunk(mut tb, code.base + 256, 10, 0, lysis.thunk.abi.RetKind.Int)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let rsp = data.base + 2048
+            lysis.runtime.write_u64(data, 2048, 0)
+            lysis.runtime.write_u64(data, 2056, 999)
+            lysis.runtime.write_u64(data, 2064, 999)
+            lysis.runtime.write_u64(data, 2072, 999)
+            lysis.runtime.write_u64(data, 2080, 999)
+            lysis.runtime.write_u64(data, 2088, 5)
+            lysis.runtime.write_u64(data, 2096, 6)
+            lysis.runtime.write_u64(data, 2104, 7)
+            lysis.runtime.write_u64(data, 2112, 8)
+            lysis.runtime.write_u64(data, 2120, 9)
+            lysis.runtime.write_u64(data, 2128, 10)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(4, rsp)
+            cpu.set_gpr(1, 1)
+            cpu.set_gpr(2, 2)
+            cpu.set_gpr(8, 3)
+            cpu.set_gpr(9, 4)
+            let r = call_thunk(code.base, mut cpu)
+            assert r == 55
+        }
+    }
+}
+
+test "int pair return: rax and rdx" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_pair_int(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 1, 0, lysis.thunk.abi.RetKind.IntPair)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, 21)
+            let _ = call_thunk(code.base, mut cpu)
+            assert cpu.gpr(0) == 21
+            assert cpu.gpr(2) == 42
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Floating point
+// ---------------------------------------------------------------------------
+
+test "sysv float args and double return" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_add2d(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 0, 2, lysis.thunk.abi.RetKind.Float)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_xmm_lo(0, 0x3FF8_0000_0000_0000)
+            cpu.set_xmm_lo(1, 0x4002_0000_0000_0000)
+            let _ = call_thunk(code.base, mut cpu)
+            assert cpu.xmm_lo(0) == 0x400E_0000_0000_0000
+        }
+    }
+}
+
+test "float pair return: xmm0 and xmm1" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_add2d_pair(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 0, 2, lysis.thunk.abi.RetKind.FloatPair)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_xmm_lo(0, 0x3FF8_0000_0000_0000)
+            cpu.set_xmm_lo(1, 0x4002_0000_0000_0000)
+            let _ = call_thunk(code.base, mut cpu)
+            assert cpu.xmm_lo(0) == 0x3FF8_0000_0000_0000
+            assert cpu.xmm_lo(1) == 0x400E_0000_0000_0000
+        }
+    }
+}
+
+test "mixed int and float args and IntFloat return" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_int_float(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 2, 2, lysis.thunk.abi.RetKind.IntFloat)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, 40)
+            cpu.set_gpr(6, 2)
+            cpu.set_xmm_lo(0, 0x3FF8_0000_0000_0000)
+            cpu.set_xmm_lo(1, 0x4002_0000_0000_0000)
+            let _ = call_thunk(code.base, mut cpu)
+            assert cpu.gpr(0) == 42
+            assert cpu.xmm_lo(0) == 0x400E_0000_0000_0000
+        }
+    }
+}
+
+test "ms thunk float args in xmm0/xmm1" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_add2d(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_ms_thunk(mut tb, code.base + 256, 0, 2, lysis.thunk.abi.RetKind.Float)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_xmm_lo(0, 0x3FF8_0000_0000_0000)
+            cpu.set_xmm_lo(1, 0x4002_0000_0000_0000)
+            let _ = call_thunk(code.base, mut cpu)
+            assert cpu.xmm_lo(0) == 0x400E_0000_0000_0000
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Struct returns (hidden pointer)
+// ---------------------------------------------------------------------------
+
+test "sysv struct return uses hidden pointer and returns it in rax" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(data)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_struct_add(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, code.base + 256, 2, 0, lysis.thunk.abi.RetKind.Struct)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let hidden = data.base + 128
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, hidden)
+            cpu.set_gpr(6, 40)
+            cpu.set_gpr(2, 2)
+            let r = call_thunk(code.base, mut cpu)
+            assert r == hidden
+            assert cpu.gpr(0) == hidden
+            assert lysis.runtime.read_u64(data, 128) == 42
+        }
+    }
+}
+
+test "ms struct return uses rcx hidden pointer" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(data)
+            let hb = lysis.emit.CodeBuf.new()
+            emit_struct_add(mut hb)
+            lysis.runtime.write_code_buf(code, 256, hb)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_ms_thunk(mut tb, code.base + 256, 2, 0, lysis.thunk.abi.RetKind.Struct)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let hidden = data.base + 192
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(1, hidden)
+            cpu.set_gpr(2, 39)
+            cpu.set_gpr(8, 3)
+            let r = call_thunk(code.base, mut cpu)
+            assert r == hidden
+            assert cpu.gpr(0) == hidden
+            assert lysis.runtime.read_u64(data, 192) == 42
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real macOS libc/libm targets through dlsym
+// ---------------------------------------------------------------------------
+
+test "real C strlen via dlsym" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(data)
+            let handle = lysis.ffi.Libc.dlopen(c"/usr/lib/libSystem.B.dylib", 2)
+            assert handle != 0
+            let target = lysis.ffi.Libc.dlsym(handle, c"strlen")
+            assert target != 0
+            lysis.runtime.write_byte(data, 64, 0x68)
+            lysis.runtime.write_byte(data, 65, 0x65)
+            lysis.runtime.write_byte(data, 66, 0x6C)
+            lysis.runtime.write_byte(data, 67, 0x6C)
+            lysis.runtime.write_byte(data, 68, 0x6F)
+            lysis.runtime.write_byte(data, 69, 0)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, target, 1, 0, lysis.thunk.abi.RetKind.Int)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base + 64)
+            let r = call_thunk(code.base, mut cpu)
+            assert r == 5
+            assert cpu.gpr(0) == 5
+        }
+    }
+}
+
+test "real C sqrt (double arg and return) via dlsym" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            let handle = lysis.ffi.Libc.dlopen(c"/usr/lib/libSystem.B.dylib", 2)
+            let target = lysis.ffi.Libc.dlsym(handle, c"sqrt")
+            assert target != 0
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_sysv_thunk(mut tb, target, 0, 1, lysis.thunk.abi.RetKind.Float)
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_xmm_lo(0, 0x4022_0000_0000_0000)
+            let _ = call_thunk(code.base, mut cpu)
+            assert cpu.xmm_lo(0) == 0x4008_0000_0000_0000
+        }
+    }
+}
+
+test "real C variadic snprintf via dlsym (sysv, AL = vector count)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(data)
+            let handle = lysis.ffi.Libc.dlopen(c"/usr/lib/libSystem.B.dylib", 2)
+            let target = lysis.ffi.Libc.dlsym(handle, c"snprintf")
+            assert target != 0
+            // fmt at data+256: "%d %.1f\0"
+            lysis.runtime.write_byte(data, 256, 0x25)
+            lysis.runtime.write_byte(data, 257, 0x64)
+            lysis.runtime.write_byte(data, 258, 0x20)
+            lysis.runtime.write_byte(data, 259, 0x25)
+            lysis.runtime.write_byte(data, 260, 0x2E)
+            lysis.runtime.write_byte(data, 261, 0x31)
+            lysis.runtime.write_byte(data, 262, 0x66)
+            lysis.runtime.write_byte(data, 263, 0)
+            let tb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_varargs_thunk(mut tb, lysis.thunk.abi.VarargsSig {
+                abi: .SysV
+                target: target
+                fixed_int: 3
+                fixed_fp: 0
+                var_int: 1
+                var_fp: 1
+                ret: lysis.thunk.abi.RetKind.Int
+                stack_varargs: true
+            })
+            lysis.runtime.write_code_buf(code, 0, tb)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base + 512)
+            cpu.set_gpr(6, 64)
+            cpu.set_gpr(2, data.base + 256)
+            cpu.set_gpr(1, 42)
+            cpu.set_xmm_lo(0, 0x400C_0000_0000_0000)
+            let r = call_thunk(code.base, mut cpu)
+            assert r == 6
+            assert lysis.runtime.read_u64(data, 512) == 0x0000_352E_3320_3234
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reverse direction: native AAPCS64 caller -> guest callback
+// ---------------------------------------------------------------------------
+
+test "callback thunk: native args land in guest rdi/rsi and result returns" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(mem) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(mem)
+            let cpu_ptr = mem.base
+            let guest_stack = mem.base + 2048
+            let gb = lysis.emit.CodeBuf.new()
+            emit_guest_add2(mut gb)
+            lysis.runtime.write_code_buf(code, 512, gb)
+            let cb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_callback(mut cb, lysis.thunk.abi.CallbackSig {
+                guest_pc: code.base + 512
+                cpu_ptr: cpu_ptr
+                guest_stack: guest_stack
+                abi: .SysV
+                n_int: 2
+                n_fp: 0
+                ret: lysis.thunk.abi.RetKind.Int
+                varargs: false
+            })
+            lysis.runtime.write_code_buf(code, 0, cb)
+            let callb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.sub_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.str_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(0), 20)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(1), 22)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(16), code.base)
+            lysis.emit.arm64.blr(mut callb, x(16))
+            lysis.emit.arm64.ldr_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.add_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.ret_default(mut callb)
+            lysis.runtime.write_code_buf(code, 256, callb)
+            let st: [u64; 2] = [0, 0]
+            let r = call_raw(code.base + 256, mut st)
+            assert r == 42
+            assert lysis.runtime.read_u64(mem, 0) == 42
+        }
+    }
+}
+
+test "callback thunk: float args and double return" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(mem) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(mem)
+            let cpu_ptr = mem.base
+            let gb = lysis.emit.CodeBuf.new()
+            emit_guest_add2d(mut gb)
+            lysis.runtime.write_code_buf(code, 512, gb)
+            let cb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_callback(mut cb, lysis.thunk.abi.CallbackSig {
+                guest_pc: code.base + 512
+                cpu_ptr: cpu_ptr
+                guest_stack: mem.base + 2048
+                abi: .SysV
+                n_int: 0
+                n_fp: 2
+                ret: lysis.thunk.abi.RetKind.Float
+                varargs: false
+            })
+            lysis.runtime.write_code_buf(code, 0, cb)
+            // caller: D0 = 1.5, D1 = 2.25 via a constants area at mem+4096
+            lysis.runtime.write_u64(mem, 4096, 0x3FF8_0000_0000_0000)
+            lysis.runtime.write_u64(mem, 4104, 0x4002_0000_0000_0000)
+            let callb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.sub_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.str_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(17), mem.base + 4096)
+            lysis.thunk.arm64_ext.ldr_d(mut callb, 0, 17, 0)
+            lysis.thunk.arm64_ext.ldr_d(mut callb, 1, 17, 8)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(16), code.base)
+            lysis.emit.arm64.blr(mut callb, x(16))
+            lysis.thunk.arm64_ext.fmov_x_from_d(mut callb, 0, 0)
+            lysis.emit.arm64.ldr_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.add_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.ret_default(mut callb)
+            lysis.runtime.write_code_buf(code, 256, callb)
+            let st: [u64; 2] = [0, 0]
+            let r = call_raw(code.base + 256, mut st)
+            assert r == 0x400E_0000_0000_0000
+        }
+    }
+}
+
+test "callback thunk: 9 int args, guest stack gets overflow" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(mem) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(mem)
+            let gb = lysis.emit.CodeBuf.new()
+            emit_guest_sum9(mut gb)
+            lysis.runtime.write_code_buf(code, 512, gb)
+            let cb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_callback(mut cb, lysis.thunk.abi.CallbackSig {
+                guest_pc: code.base + 512
+                cpu_ptr: mem.base
+                guest_stack: mem.base + 2048
+                abi: .SysV
+                n_int: 9
+                n_fp: 0
+                ret: lysis.thunk.abi.RetKind.Int
+                varargs: false
+            })
+            lysis.runtime.write_code_buf(code, 0, cb)
+            let callb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.sub_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.str_x(mut callb, x(30), sp_reg(), 8)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(9), 9)
+            lysis.emit.arm64.str_x(mut callb, x(9), sp_reg(), 0)
+            let ai: u64 = 0
+            while ai < 8 {
+                lysis.emit.arm64.mov_imm_x(mut callb, x(ai), ai + 1)
+                ai += 1
+            }
+            lysis.emit.arm64.mov_imm_x(mut callb, x(16), code.base)
+            lysis.emit.arm64.blr(mut callb, x(16))
+            lysis.emit.arm64.ldr_x(mut callb, x(30), sp_reg(), 8)
+            lysis.emit.arm64.add_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.ret_default(mut callb)
+            lysis.runtime.write_code_buf(code, 256, callb)
+            let st: [u64; 2] = [0, 0]
+            let r = call_raw(code.base + 256, mut st)
+            assert r == 45
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Thunk cache
+// ---------------------------------------------------------------------------
+
+test "thunk cache round trip and signature distinction" {
+    let c = lysis.thunk.abi.ThunkCache.new()
+    let k1 = lysis.thunk.abi.thunk_key(.SysV, 0x1000, 2, 0, .Int, false)
+    let k2 = lysis.thunk.abi.thunk_key(.MS, 0x1000, 2, 0, .Int, false)
+    let k3 = lysis.thunk.abi.thunk_key(.SysV, 0x1000, 2, 1, .Float, false)
+    assert c.lookup(k1).is_none()
+    c.insert(k1, 0xABCD)
+    c.insert(k2, 0x1234)
+    c.insert(k3, 0x5678)
+    assert c.len() == 3
+    assert c.lookup(k1) == .Some(0xABCD)
+    assert c.lookup(k2) == .Some(0x1234)
+    assert c.lookup(k3) == .Some(0x5678)
+    let k4 = lysis.thunk.abi.thunk_key(.SysV, 0x1000, 2, 0, .Int, true)
+    assert c.lookup(k4).is_none()
+    c.insert(k1, 0xDEAD)
+    assert c.lookup(k1) == .Some(0xDEAD)
+    assert c.len() == 3
+}
+
+test "callback thunk: sysv varargs sets guest AL = vector register count" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(mem) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(mem)
+            let gb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.movz_x(mut gb, x(0), 0, 0)
+            lysis.emit.arm64.ret_default(mut gb)
+            lysis.runtime.write_code_buf(code, 512, gb)
+            let cb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_callback(mut cb, lysis.thunk.abi.CallbackSig {
+                guest_pc: code.base + 512
+                cpu_ptr: mem.base
+                guest_stack: mem.base + 2048
+                abi: .SysV
+                n_int: 0
+                n_fp: 2
+                ret: lysis.thunk.abi.RetKind.Int
+                varargs: true
+            })
+            lysis.runtime.write_code_buf(code, 0, cb)
+            let callb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.sub_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.str_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(16), code.base)
+            lysis.emit.arm64.blr(mut callb, x(16))
+            lysis.emit.arm64.ldr_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.add_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.ret_default(mut callb)
+            lysis.runtime.write_code_buf(code, 256, callb)
+            let st: [u64; 2] = [0, 0]
+            let r = call_raw(code.base + 256, mut st)
+            assert r == 2
+        }
+    }
+}
+
+test "callback thunk: struct return hidden pointer round trips through x8" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(code) = lysis.runtime.alloc_code(4096) else { assert false; return }
+            let .Some(mem) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(code)
+            defer lysis.runtime.free_region(mem)
+            let gb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.ldr_x(mut gb, x(9), x(0), 56)
+            lysis.emit.arm64.ldr_x(mut gb, x(10), x(0), 48)
+            lysis.emit.arm64.ldr_x(mut gb, x(11), x(0), 16)
+            lysis.emit.arm64.add_reg_x(mut gb, x(10), x(10), x(11))
+            lysis.emit.arm64.str_x(mut gb, x(10), x(9), 0)
+            lysis.emit.arm64.str_x(mut gb, x(9), x(0), 0)
+            lysis.emit.arm64.movz_x(mut gb, x(0), 0, 0)
+            lysis.emit.arm64.ret_default(mut gb)
+            lysis.runtime.write_code_buf(code, 512, gb)
+            let hidden = mem.base + 640
+            let cb = lysis.emit.CodeBuf.new()
+            lysis.thunk.abi.emit_callback(mut cb, lysis.thunk.abi.CallbackSig {
+                guest_pc: code.base + 512
+                cpu_ptr: mem.base
+                guest_stack: mem.base + 2048
+                abi: .SysV
+                n_int: 2
+                n_fp: 0
+                ret: lysis.thunk.abi.RetKind.Struct
+                varargs: false
+            })
+            lysis.runtime.write_code_buf(code, 0, cb)
+            let callb = lysis.emit.CodeBuf.new()
+            lysis.emit.arm64.sub_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.str_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(8), hidden)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(0), 40)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(1), 2)
+            lysis.emit.arm64.mov_imm_x(mut callb, x(16), code.base)
+            lysis.emit.arm64.blr(mut callb, x(16))
+            lysis.emit.arm64.mov_reg_x(mut callb, x(0), x(8))
+            lysis.emit.arm64.ldr_x(mut callb, x(30), sp_reg(), 0)
+            lysis.emit.arm64.add_imm_x(mut callb, sp_reg(), sp_reg(), 16)
+            lysis.emit.arm64.ret_default(mut callb)
+            lysis.runtime.write_code_buf(code, 256, callb)
+            let st: [u64; 2] = [0, 0]
+            let r = call_raw(code.base + 256, mut st)
+            assert r == hidden
+            assert lysis.runtime.read_u64(mem, 640) == 42
+        }
+    }
+}
