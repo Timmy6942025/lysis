@@ -1,0 +1,5 @@
+before flush 123
+fputs line
+X
+fwrite line
+after flush 2.5

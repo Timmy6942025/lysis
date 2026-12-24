@@ -13,5 +13,5 @@ JIT SysV → AAPCS64 thunk (`docs/decisions/0006-dynamic-elf-thunks.md`).
 
 ```sh
 tools/rootfs/fetch_rootfs.sh && tools/rootfs/build_dyn.sh
-tools/rootfs/run_tests.sh ./lysis   # dynamic-elf-pass: 5/5
+tools/rootfs/run_tests.sh ./lysis   # dynamic-elf-pass: 6/6
 ```
