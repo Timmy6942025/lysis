@@ -1,0 +1,247 @@
+[
+ {
+  "name": "alu.add32_flags",
+  "family": "alu",
+  "asm": "movl $0x7fffffff, %eax\nmovl $1, %ebx\naddl %ebx, %eax\nseto %cl\nsetc %dl\nsetz %sil\nsets %dil\nsetp %r8b"
+ },
+ {
+  "name": "alu.add64_carry",
+  "family": "alu",
+  "asm": "movabsq $0xffffffffffffffff, %rax\nmovl $1, %ebx\naddq %rbx, %rax\nsetc %cl\nsetz %dl\nseto %sil\nsets %dil"
+ },
+ {
+  "name": "alu.sub32_borrow",
+  "family": "alu",
+  "asm": "movl $5, %eax\nmovl $7, %ebx\nsubl %ebx, %eax\nsetc %cl\nsets %dl\nseto %sil\nsetl %dil"
+ },
+ {
+  "name": "alu.sub64_signed",
+  "family": "alu",
+  "asm": "movabsq $0x8000000000000000, %rax\nmovl $1, %ebx\nsubq %rbx, %rax\nseto %cl\nsetc %dl\nsets %sil\nsetg %dil"
+ },
+ {
+  "name": "alu.adc_sbb",
+  "family": "alu",
+  "asm": "movl $0xffffffff, %eax\nmovl $10, %ebx\naddl $1, %eax\nadcl $5, %ebx\nsetc %cl\nmovl $0, %edx\nmovl $0xffffffff, %esi\naddl $1, %esi\nsbbl $3, %edx\nsetc %r8b"
+ },
+ {
+  "name": "alu.logic",
+  "family": "alu",
+  "asm": "movl $0xf0f0f0f0, %eax\nmovl $0x0ff00ff0, %ebx\nandl %ebx, %eax\nmovl %eax, %ecx\norl %ebx, %eax\nxorl %ecx, %eax\nsetz %dl\nsetc %sil\nseto %dil\nsetp %r8b"
+ },
+ {
+  "name": "alu.test",
+  "family": "alu",
+  "asm": "movl $0x80000000, %eax\nmovl $0x80000000, %ebx\ntestl %ebx, %eax\nsets %cl\nsetz %dl\nsetc %sil\nseto %dil\nsetp %r8b"
+ },
+ {
+  "name": "alu.neg_not",
+  "family": "alu",
+  "asm": "movl $5, %eax\nnegl %eax\nsetc %cl\nsets %dl\nseto %sil\nmovl $0x0f0f0f0f, %ebx\nnotl %ebx"
+ },
+ {
+  "name": "alu.inc_dec",
+  "family": "alu",
+  "asm": "movl $0x7fffffff, %eax\nincl %eax\nseto %cl\nsets %dl\nmovl $0, %ebx\ndecl %ebx\nsetz %sil\nsets %dil"
+ },
+ {
+  "name": "alu.cmp_cond_a",
+  "family": "cond",
+  "asm": "movl $5, %eax\nmovl $7, %ebx\ncmpl %ebx, %eax\nseto %cl\nsetno %dl\nsetb %sil\nsetae %dil\nsete %r8b\nsetne %r9b\nsetbe %r10b\nseta %r11b\nsets %r12b\nsetns %r13b\nsetp %r14b\nsetnp %r15b"
+ },
+ {
+  "name": "alu.cmp_cond_b",
+  "family": "cond",
+  "asm": "movl $5, %eax\nmovl $7, %ebx\ncmpl %ebx, %eax\nsetl %cl\nsetge %dl\nsetle %sil\nsetg %dil\nmovl $7, %eax\ncmpl %ebx, %eax\nsetl %r8b\nsetge %r9b\nsetle %r10b\nsetg %r11b"
+ },
+ {
+  "name": "alu.cmov",
+  "family": "cmov",
+  "asm": "movl $5, %eax\nmovl $7, %ebx\ncmpl %ebx, %eax\nmovl $0, %ecx\nmovl $1, %edx\ncmovl %edx, %ecx\nmovl $0, %esi\nmovl $1, %edi\ncmovge %edi, %esi\nmovl $0, %r9d\nmovl $9, %r8d\ncmove %r8d, %r9d"
+ },
+ {
+  "name": "alu.lea",
+  "family": "lea",
+  "asm": "movabsq $0x1000, %rbx\nmovl $5, %ecx\nleal 7(%rbx,%rcx,4), %eax\nleaq 16(%rbx,%rcx,8), %rdx"
+ },
+ {
+  "name": "alu.movzx_movsx",
+  "family": "extend",
+  "asm": "movl $0xdeadbeef, %eax\nmovzbl %al, %ecx\nmovsbl %al, %edx\nmovzwl %ax, %esi\nmovswl %ax, %edi"
+ },
+ {
+  "name": "alu.xchg",
+  "family": "atomics",
+  "asm": "movl $0x11111111, %eax\nmovl $0x22222222, %ebx\nxchgl %ebx, %eax\nmovabsq $0x123456789abcdef0, %rcx\nxchgq %rcx, %rdx"
+ },
+ {
+  "name": "alu.bswap",
+  "family": "bits",
+  "asm": "movl $0x11223344, %eax\nbswapl %eax\nmovabsq $0x0102030405060708, %rbx\nbswapq %rbx"
+ },
+ {
+  "name": "alu.imul",
+  "family": "mul",
+  "asm": "movl $7, %eax\nmovl $9, %ebx\nimull %ebx, %eax\nmovl $100000, %ecx\nmovl $-3, %edx\nimull %edx, %ecx\nseto %sil\nmovabsq $0x100000000, %r8\nmovl $3, %r9d\nimulq %r9, %r8"
+ },
+ {
+  "name": "alu.mul_hi",
+  "family": "mul",
+  "asm": "movl $0xffffffff, %eax\nmovl $0xffffffff, %ebx\nmull %ebx"
+ },
+ {
+  "name": "alu.div",
+  "family": "mul",
+  "asm": "movl $100, %eax\nmovl $0, %edx\nmovl $7, %ecx\ndivl %ecx\nmovl %edx, %r8d\nmovl $0xfffffff9, %eax\ncltd\nmovl $2, %ecx\nidivl %ecx"
+ },
+ {
+  "name": "alu.shifts",
+  "family": "shift",
+  "asm": "movl $0x80000001, %eax\nmovl $4, %ecx\nshll %cl, %eax\nsetc %dl\nmovl $0x80000001, %ebx\nshrl $4, %ebx\nsetc %sil\nmovl $0x80000001, %edi\nsarl $4, %edi\nsetc %r8b"
+ },
+ {
+  "name": "alu.rotates",
+  "family": "shift",
+  "asm": "movl $0x80000001, %eax\nmovl $1, %ecx\nroll %cl, %eax\nsetc %dl\nrorl %cl, %eax\nmovl $0x12345678, %ebx\nroll $8, %ebx\nrorw $4, %bx"
+ },
+ {
+  "name": "alu.bit_ops",
+  "family": "bits",
+  "asm": "movl $0, %eax\nbtsl $5, %eax\nbtl $5, %eax\nsetc %cl\nbtrl $5, %eax\nbtl $5, %eax\nsetc %dl\nbtsl $7, %eax\nbtl $7, %eax\nsetc %sil"
+ },
+ {
+  "name": "alu.bit_scan",
+  "family": "bits",
+  "asm": "movl $0x00ff0000, %eax\nbsfl %eax, %ecx\nbsrl %eax, %edx\nmovl $0x0f0f0f0f, %esi\npopcntl %esi, %edi\nlzcntl %esi, %r8d\ntzcntl %esi, %r9d"
+ },
+ {
+  "name": "alu.xadd_cmpxchg",
+  "family": "atomics",
+  "asm": "movl $5, %eax\nmovl $9, %ebx\nxaddl %ebx, %eax\nmovl $14, %eax\nmovl $14, %ebx\nmovl $99, %ecx\ncmpxchgl %ecx, %ebx\nmovl $7, %eax\nmovl $8, %edx\nmovl $77, %esi\ncmpxchgl %esi, %edx"
+ },
+ {
+  "name": "alu.string_stosb",
+  "family": "string",
+  "asm": "subq $32, %rsp\nmovq %rsp, %rdi\nmovl $0x41424344, %eax\nmovl $4, %ecx\ncld\nrep stosb\nmovl (%rsp), %edx\naddq $32, %rsp"
+ },
+ {
+  "name": "alu.stack_push_pop",
+  "family": "stack",
+  "asm": "movabsq $0x1122334455667788, %rax\npushq %rax\nmovabsq $0xdeadbeef, %rbx\npushq %rbx\npopq %rcx\npopq %rdx"
+ },
+ {
+  "name": "alu.loop_sum",
+  "family": "control",
+  "asm": "movl $0, %eax\nmovl $10, %ecx\nLsum:\naddl %ecx, %eax\nsubl $1, %ecx\njnz Lsum"
+ },
+ {
+  "name": "alu.call_ret",
+  "family": "control",
+  "asm": "movl $40, %eax\ncall Linner\naddl $1, %eax\njmp Ldone\nLinner:\naddl $2, %eax\nret\nLdone:"
+ },
+ {
+  "name": "alu.jcc_taken",
+  "family": "control",
+  "asm": "movl $1, %eax\ncmpl %eax, %eax\nje Lyes\nmovl $0, %eax\njmp Lout\nLyes:\nmovl $42, %eax\nLout:"
+ },
+ {
+  "name": "alu.jcc_not_taken",
+  "family": "control",
+  "asm": "movl $1, %eax\nmovl $2, %ebx\ncmpl %ebx, %eax\nje Lbad\nmovl $42, %eax\njmp Lout2\nLbad:\nmovl $0, %eax\nLout2:"
+ },
+ {
+  "name": "sse.paddd",
+  "family": "sse",
+  "asm": "movl $1, %eax\nmovd %eax, %xmm0\nmovl $2, %ebx\nmovd %ebx, %xmm1\npaddd %xmm1, %xmm0\nmovd %xmm0, %ecx"
+ },
+ {
+  "name": "sse.pxor",
+  "family": "sse",
+  "asm": "movabsq $0x0123456789abcdef, %rax\nmovq %rax, %xmm0\nmovabsq $0x1111111111111111, %rbx\nmovq %rbx, %xmm1\npxor %xmm1, %xmm0\nmovq %xmm0, %rcx"
+ },
+ {
+  "name": "sse.movdqu_paddd",
+  "family": "sse",
+  "asm": "subq $32, %rsp\nmovl $3, %eax\nmovd %eax, %xmm0\nmovdqu %xmm0, (%rsp)\nmovdqu (%rsp), %xmm1\nmovd %xmm1, %ecx\naddq $32, %rsp"
+ },
+ {
+  "name": "sse.pcmpeqb",
+  "family": "sse",
+  "asm": "movl $0x41414141, %eax\nmovd %eax, %xmm0\nmovl $0x41424141, %ebx\nmovd %ebx, %xmm1\npcmpeqb %xmm1, %xmm0\nmovd %xmm0, %ecx"
+ },
+ {
+  "name": "sse.psubb",
+  "family": "sse",
+  "asm": "movl $10, %eax\nmovd %eax, %xmm0\nmovl $3, %ebx\nmovd %ebx, %xmm1\npsubb %xmm1, %xmm0\nmovd %xmm0, %ecx"
+ },
+ {
+  "name": "alu.movsxd",
+  "family": "extend",
+  "asm": "movl $0xdeadbeef, %eax\nmovslq %eax, %r8"
+ },
+ {
+  "name": "alu.add32_basic",
+  "family": "alu",
+  "asm": "movl $7, %eax\nmovl $5, %ebx\naddl %ebx, %eax"
+ },
+ {
+  "name": "alu.sub32_basic",
+  "family": "alu",
+  "asm": "movl $7, %eax\nmovl $5, %ebx\nsubl %ebx, %eax"
+ },
+ {
+  "name": "alu.and32_basic",
+  "family": "alu",
+  "asm": "movl $0xf0f0f0f0, %eax\nmovl $0x0ff00ff0, %ebx\nandl %ebx, %eax"
+ },
+ {
+  "name": "alu.or32_basic",
+  "family": "alu",
+  "asm": "movl $0xf0f0f0f0, %eax\nmovl $0x0ff00ff0, %ebx\norl %ebx, %eax"
+ },
+ {
+  "name": "alu.xor32_basic",
+  "family": "alu",
+  "asm": "movl $0xf0f0f0f0, %eax\nmovl $0x0ff00ff0, %ebx\nxorl %ebx, %eax"
+ },
+ {
+  "name": "alu.neg32_basic",
+  "family": "alu",
+  "asm": "movl $5, %eax\nnegl %eax"
+ },
+ {
+  "name": "alu.not32_basic",
+  "family": "alu",
+  "asm": "movl $0x0f0f0f0f, %eax\nnotl %eax"
+ },
+ {
+  "name": "alu.shl32_basic",
+  "family": "shift",
+  "asm": "movl $0x80000001, %eax\nmovl $4, %ecx\nshll %cl, %eax"
+ },
+ {
+  "name": "alu.shr32_basic",
+  "family": "shift",
+  "asm": "movl $0x80000001, %eax\nshrl $4, %eax"
+ },
+ {
+  "name": "alu.sar32_basic",
+  "family": "shift",
+  "asm": "movl $0x80000001, %eax\nsarl $4, %eax"
+ },
+ {
+  "name": "alu.test32_basic",
+  "family": "alu",
+  "asm": "movl $0x80000000, %eax\nmovl $0x80000000, %ebx\ntestl %ebx, %eax"
+ },
+ {
+  "name": "alu.cmp_jcc_eq",
+  "family": "control",
+  "asm": "movl $5, %eax\ncmpl $5, %eax\nje Ltaken\nmovl $0, %ebx\njmp Lout\nLtaken:\nmovl $1, %ebx\nLout:"
+ },
+ {
+  "name": "alu.cmp_jcc_lt",
+  "family": "control",
+  "asm": "movl $5, %eax\ncmpl $7, %eax\njl Ltaken\nmovl $0, %ebx\njmp Lout\nLtaken:\nmovl $1, %ebx\nLout:"
+ }
+]

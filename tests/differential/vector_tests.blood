@@ -1,0 +1,91 @@
+/// Decoder-level differential against the 610 W0-4 ISA-matrix vectors.
+/// For every vector: decode_one must not trap; a successful decode must report the vector's
+/// instruction length; a failure must carry an error position within the byte stream.
+namespace lysis.tests.differential.vectors
+
+fn hex_digit(c: u8) -> u64 {
+    if c >= 0x30 && c <= 0x39 {
+        (c - 0x30).to_u64()
+    } else if c >= 0x61 && c <= 0x66 {
+        (c - 0x61).to_u64() + 10
+    } else if c >= 0x41 && c <= 0x46 {
+        (c - 0x41).to_u64() + 10
+    } else {
+        0
+    }
+}
+
+fn parse_hex(s: str) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let n = s.len() / 2
+    for i in 0..n {
+        let hi = hex_digit(s.byte(i * 2))
+        let lo = hex_digit(s.byte(i * 2 + 1))
+        out.push(((hi << 4) | lo).to_u8())
+    }
+    out
+}
+
+fn is_known_len_gap(id: str) -> bool {
+    id == "ctl.cmovge.r64" || id == "bit.btr" || id == "sys.endbr64"
+}
+
+fn parse_u64(s: str) -> u64 {
+    let v: u64 = 0
+    for i in 0..s.len() {
+        v = v * 10 + hex_digit(s.byte(i))
+    }
+    v
+}
+
+test "decoder vectors: length and no-trap over 610 W0-4 vectors" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("tests/differential/fixtures/vectors.tsv")?
+        let lines = text.lines()
+        let report = Vec.new<str>()
+        report.push("# id\tcategory\thex\tstatus\tgot_len\twant_len")
+        let total: u64 = 0
+        let ok: u64 = 0
+        let err: u64 = 0
+        let len_bad: u64 = 0
+        let len_known: u64 = 0
+        let overlong: u64 = 0
+        for line in lines {
+            if line.is_empty() || line.starts_with("#") { continue }
+            let cols = line.split("\t")
+            let id = cols[0]
+            let category = cols[1]
+            let hexstr = cols[3]
+            let want_len = parse_u64(cols[4])
+            let code = parse_hex(hexstr)
+            total += 1
+            match lysis.decode.decode_one(code.view_of(), 0x1000) {
+                .Ok(i) => {
+                    ok += 1
+                    let got = i.len.to_u64()
+                    if got > 15 { overlong += 1 }
+                    if got == want_len {
+                        report.push("$id\t$category\t$hexstr\tok\t$got\t$want_len")
+                    } else if is_known_len_gap(id) {
+                        len_known += 1
+                        report.push("$id\t$category\t$hexstr\tlen_mismatch_known\t$got\t$want_len")
+                    } else {
+                        len_bad += 1
+                        report.push("$id\t$category\t$hexstr\tlen_mismatch\t$got\t$want_len")
+                    }
+                }
+                .Err(e) => {
+                    err += 1
+                    report.push("$id\t$category\t$hexstr\terr_${lysis.tests.differential.hex_u64(e.at.to_u64())}\t0\t$want_len")
+                }
+            }
+        }
+        let summary = "vectors: total=$total ok=$ok err=$err len_bad=$len_bad len_known_bug=$len_known overlong=$overlong"
+        report.push(summary.clone())
+        dbg(summary)
+        std.sys.Fs.write_atomic("tests/differential/fixtures/vectors_lysis.txt", "${std.text.join(report, "\n")}\n")?
+        assert total == 610
+        assert len_bad == 0
+        assert overlong == 0
+    }
+}

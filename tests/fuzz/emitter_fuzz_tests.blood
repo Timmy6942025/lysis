@@ -1,0 +1,100 @@
+/// ARM64 emitter fuzzing: random encoder sequences must stay inside the 4 KiB CodeBuf, emit
+/// whole 32-bit words, and be deterministic for identical parameters.
+namespace lysis.tests.fuzz.emitter
+
+fn reg_of(v: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(v & 31)
+}
+
+fn cond_of(v: u64) -> lysis.isa.arm64.Cond {
+    match v & 15 {
+        0 => .Eq
+        1 => .Ne
+        2 => .Cs
+        3 => .Cc
+        4 => .Mi
+        5 => .Pl
+        6 => .Vs
+        7 => .Vc
+        8 => .Hi
+        9 => .Ls
+        10 => .Ge
+        11 => .Lt
+        12 => .Gt
+        13 => .Le
+        14 => .Al
+        _ => .Nv
+    }
+}
+
+fn emit_one(mut b: lysis.emit.CodeBuf, op: u64, r1: u64, r2: u64, r3: u64, imm: u64) {
+    let d = reg_of(r1)
+    let n = reg_of(r2)
+    let m = reg_of(r3)
+    match op % 22 {
+        0 => lysis.emit.arm64.mov_imm_x(mut b, d, imm)
+        1 => lysis.emit.arm64.mov_imm_w(mut b, d, imm.to_u32())
+        2 => lysis.emit.arm64.add_reg_x(mut b, d, n, m)
+        3 => lysis.emit.arm64.sub_reg_w(mut b, d, n, m)
+        4 => lysis.emit.arm64.ands_reg_x(mut b, d, n, m)
+        5 => lysis.emit.arm64.orr_reg_w(mut b, d, n, m)
+        6 => lysis.emit.arm64.eor_reg_x(mut b, d, n, m)
+        7 => lysis.emit.arm64.lsl_imm_x(mut b, d, n, imm % 64)
+        8 => lysis.emit.arm64.lsr_imm_w(mut b, d, n, imm % 32)
+        9 => lysis.emit.arm64.asr_imm_x(mut b, d, n, imm % 64)
+        10 => lysis.emit.arm64.mul_x(mut b, d, n, m)
+        11 => lysis.emit.arm64.udiv_x(mut b, d, n, m)
+        12 => lysis.emit.arm64.ldr_x(mut b, d, n, (imm % 4096) * 8)
+        13 => lysis.emit.arm64.str_x(mut b, d, n, (imm % 4096) * 8)
+        14 => lysis.emit.arm64.ldar_x(mut b, d, n)
+        15 => lysis.emit.arm64.stlr_x(mut b, d, n)
+        16 => lysis.emit.arm64.dmb_ish(mut b)
+        17 => lysis.emit.arm64.cset_w(mut b, d, cond_of(imm))
+        18 => lysis.emit.arm64.nop(mut b)
+        19 => lysis.emit.arm64.cmp_reg_x(mut b, n, m)
+        20 => lysis.emit.arm64.sxtw_x(mut b, d, n)
+        _ => lysis.emit.arm64.csel_x(mut b, d, n, m, cond_of(imm))
+    }
+}
+
+fn emit_seq(mut b: lysis.emit.CodeBuf, params: [u64]) {
+    for i in 0..(params.len() / 5) {
+        let o = i * 5
+        emit_one(mut b, params[o], params[o + 1], params[o + 2], params[o + 3], params[o + 4])
+    }
+}
+
+test "emitter fuzz: random sequences stay in buffer and are deterministic" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let count = t.uint_span(1, 300)
+    let params = Vec.new<u64>()
+    for i in 0..count {
+        let _ = i
+        params.push(t.draw<u64>())
+        params.push(t.draw<u64>())
+        params.push(t.draw<u64>())
+        params.push(t.draw<u64>())
+        params.push(t.draw<u64>())
+    }
+    let b1 = lysis.emit.CodeBuf.new()
+    let b2 = lysis.emit.CodeBuf.new()
+    emit_seq(mut b1, params.view_of())
+    emit_seq(mut b2, params.view_of())
+    assert b1.len() <= lysis.emit.BUF_CAP
+    assert b1.len() % 4 == 0
+    assert b1.len() == b2.len()
+    for i in 0..b1.len() {
+        assert b1.byte_at(i) == b2.byte_at(i)
+    }
+}
+
+test "emitter fuzz: overfilling the buffer is a silent no-op" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b = lysis.emit.CodeBuf.new()
+    for i in 0..150u64 {
+        emit_one(mut b, t.uint_span(0, 21), t.uint_span(0, 31), t.uint_span(0, 31), t.uint_span(0, 31), t.draw<u64>())
+        let _ = i
+    }
+    assert b.len() <= lysis.emit.BUF_CAP
+    assert b.len() % 4 == 0
+}

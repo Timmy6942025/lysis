@@ -1,0 +1,108 @@
+/// verify.spec model of the lazy-EFLAGS state machine.
+/// State is `(kind, width, lhs, rhs)`; every reachable state must materialize the same
+/// arithmetic RFLAGS bits whether computed directly from the operands (`ref_flags`) or from the
+/// recorded lazy result (`lazy_flags`). The operand domain is the edge-value set below so the
+/// exhaustive walk stays small enough for `blood test`.
+namespace lysis.verify.eflags_model
+
+@derive(Copy, Eq, Hash)
+pub struct LazyState {
+    pub kind: u8
+    pub w: u8
+    pub lhs: u64
+    pub rhs: u64
+}
+
+@derive(Copy, Eq)
+pub enum LazyAct {
+    Set { kind: u8, w: u8, lhs: u64, rhs: u64 }
+}
+
+@derive(Copy)
+pub struct LazyFlagsModel {}
+
+const EDGE_COUNT: u64 = 5
+
+priv fn edge(i: u64) -> u64 {
+    match i % EDGE_COUNT {
+        0 => 0,
+        1 => 1,
+        2 => 0x80,
+        3 => 0x1FF,
+        _ => 0xFFFF_FFFF_FFFF_FFFF
+    }
+}
+
+priv fn is_commutative_two(kind: u8) -> bool {
+    match kind {
+        1 => true
+        2 => true
+        3 => true
+        4 => false
+        5 => false
+        6 => true
+        7 => true
+        _ => false
+    }
+}
+
+impl verify.Named<LazyAct> for LazyFlagsModel {
+    fn action_name(m: LazyFlagsModel, a: LazyAct) -> str {
+        let _ = m
+        match a {
+            .Set { kind, w, lhs, rhs } => "set k$kind w$w a$lhs b$rhs"
+        }
+    }
+}
+
+impl verify.Model<LazyState, LazyAct> for LazyFlagsModel {
+    fn init(m: LazyFlagsModel, mut out: Vec<LazyState>) {
+        let _ = m
+        out.push(LazyState { kind: 1, w: 8, lhs: 0, rhs: 0 })
+    }
+
+    fn actions(m: LazyFlagsModel, s: LazyState, mut out: Vec<LazyAct>) {
+        let _ = m
+        let _ = s
+        for kind in 1..=7u64 {
+            let k = kind.to_u8()
+            for wi in 0..2u64 {
+                let w: u8 = if wi == 0 { 8 } else { 64 }
+                if is_commutative_two(k) {
+                    for i in 0..EDGE_COUNT {
+                        for j in 0..EDGE_COUNT {
+                            out.push(LazyAct.Set { kind: k, w: w, lhs: edge(i), rhs: edge(j) })
+                        }
+                    }
+                } else {
+                    for i in 0..EDGE_COUNT {
+                        out.push(LazyAct.Set { kind: k, w: w, lhs: edge(i), rhs: 0 })
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(m: LazyFlagsModel, s: LazyState, a: LazyAct) -> Option<LazyState> {
+        let _ = m
+        let _ = s
+        match a {
+            .Set { kind, w, lhs, rhs } => .Some(LazyState { kind: kind, w: w, lhs: lhs, rhs: rhs })
+        }
+    }
+
+    fn check(m: LazyFlagsModel, s: LazyState, mut broken: Vec<verify.FailureId>) {
+        let _ = m
+        let mask = lysis.verify.eflags.width_mask(s.w)
+        let res = lysis.verify.eflags.masked_result(s.kind, s.w, s.lhs, s.rhs)
+        let direct = lysis.verify.eflags.ref_flags(s.kind, s.w, s.lhs, s.rhs)
+        let lazy = lysis.verify.eflags.lazy_flags(s.kind, s.w, res, s.lhs, s.rhs)
+        if (direct & lysis.verify.eflags.ARITH_MASK) != (lazy & lysis.verify.eflags.ARITH_MASK) {
+            broken.push(verify.FailureId.invariant("lazy_eflags.materialize", verify.FailureKind.Custom("lazy materializer differs from direct reference")))
+        }
+        // Result must be confined to the operand width.
+        if (res & ~mask) != 0 {
+            broken.push(verify.FailureId.invariant("lazy_eflags.width", verify.FailureKind.Custom("result exceeds width")))
+        }
+    }
+}

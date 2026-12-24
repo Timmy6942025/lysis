@@ -1,0 +1,611 @@
+# id	category	tier	hex	length	intel
+int.add.r8	integer	1	00d8	2	add al, bl
+int.add.r32	integer	1	01d8	2	add eax, ebx
+int.add.r64	integer	1	4801d8	3	add rax, rbx
+int.add.mem.r32	integer	1	0107	2	add dword ptr [rdi], eax
+int.add.imm8.r64	integer	1	4883c07f	4	add rax, 0x7f
+int.add.imm32.r32	integer	1	0578563412	5	add eax, 0x12345678
+int.add.acc.al	integer	1	0412	2	add al, 0x12
+int.adc.r32	integer	1	11d8	2	adc eax, ebx
+int.adc.imm8.r64	integer	1	4883d001	4	adc rax, 1
+int.sub.r32	integer	1	29d8	2	sub eax, ebx
+int.sbb.r64	integer	1	4819d8	3	sbb rax, rbx
+int.cmp.r32	integer	1	39d8	2	cmp eax, ebx
+int.cmp.mem.imm	integer	1	833f05	3	cmp dword ptr [rdi], 5
+int.and.r32	integer	1	21d8	2	and eax, ebx
+int.or.r8	integer	1	08d8	2	or al, bl
+int.xor.r64	integer	1	4831c0	3	xor rax, rax
+int.test.r32	integer	1	85d8	2	test eax, ebx
+int.test.acc	integer	1	a901000000	5	test eax, 0x1
+int.test.imm8.mem	integer	1	f60701	3	test byte ptr [rdi], 1
+int.inc.r32	integer	1	ffc0	2	inc eax
+int.inc.mem.lock	integer	1	f0ff07	3	lock inc dword ptr [rdi]
+int.dec.r32	integer	1	ffc8	2	dec eax
+int.neg.r32	integer	1	f7d8	2	neg eax
+int.not.r64	integer	1	48f7d0	3	not rax
+int.mul.r64	integer	1	48f7e3	3	mul rbx
+int.imul.r32	integer	1	f7eb	2	imul ebx
+int.imul.2op	integer	1	0fafc3	3	imul eax, ebx
+int.imul.3op.imm8	integer	1	486bc305	4	imul rax, rbx, 5
+int.imul.3op.imm32	integer	1	69c378563412	6	imul eax, ebx, 0x12345678
+int.div.r32	integer	1	f7f1	2	div ecx
+int.idiv.r8	integer	1	f6fb	2	idiv bl
+int.cdq	integer	1	99	1	cdq
+int.cqo	integer	1	4899	2	cqo
+int.cwde	integer	1	98	1	cwde
+int.movsx.byte	integer	1	0fbe07	3	movsx eax, byte ptr [rdi]
+int.movzx.byte	integer	1	0fb607	3	movzx eax, byte ptr [rdi]
+int.movsxd	integer	1	4863c3	3	movsxd rax, ebx
+int.lea.sib	integer	1	8d44b708	4	lea eax, [rdi+rsi*4+8]
+int.lea.rip	integer	1	488d0534120000	7	lea rax, [rip+0x1234]
+mov.r32	integer	1	89d8	2	mov eax, ebx
+mov.r64	integer	1	4889d8	3	mov rax, rbx
+mov.r8	integer	1	88d8	2	mov al, bl
+mov.imm64	integer	1	48b88877665544332211	10	movabs rax, 0x1122334455667788
+mov.mem.imm32	integer	1	c70778563412	6	mov dword ptr [rdi], 0x12345678
+mov.mem.imm8	integer	1	c6077f	3	mov byte ptr [rdi], 0x7f
+mov.r8.hi	integer	1	88fc	2	mov ah, bh
+mov.r8.spl	integer	1	4088fc	3	mov spl, dil
+mov.r8.rex	integer	1	4588c8	3	mov r8b, r9b
+mov.ext.reg	integer	1	4d89da	3	mov r10, r11
+mov.moffs64	integer	1	488b042588776655	8	mov rax, qword ptr [0x1122334455667788]
+mov.rip.rel	integer	1	488b0510000000	7	mov rax, qword ptr [rip+0x10]
+mov.abs.sib	integer	1	8b042578563412	7	mov eax, dword ptr [0x12345678]
+mov.sib.nobase	integer	1	8b048d10000000	7	mov eax, dword ptr [rcx*4+0x10]
+mov.sib.r12	integer	1	418b0424	4	mov eax, dword ptr [r12]
+mov.disp8.rbp	integer	1	8b4500	3	mov eax, dword ptr [rbp]
+mov.disp8.r13	integer	1	418b4500	4	mov eax, dword ptr [r13]
+mov.sib.rsp	integer	1	8b0424	3	mov eax, dword ptr [rsp]
+mov.fs	integer	1	64488b042528000000	9	mov rax, qword ptr fs:[0x28]
+mov.gs	integer	1	658b042530000000	8	mov eax, dword ptr gs:[0x30]
+mov.addrsize32	integer	1	67488b044b	5	mov rax, qword ptr [ebx+ecx*2]
+mov.opsize16	integer	1	668b07	3	mov ax, word ptr [rdi]
+xchg.reg.rax	integer	1	4891	2	xchg rax, rcx
+xchg.mem	integer	1	8707	2	xchg dword ptr [rdi], eax
+push.r64	integer	1	50	1	push rax
+push.r8	integer	1	4150	2	push r8
+push.imm8	integer	1	6a7f	2	push 0x7f
+push.imm32	integer	1	6878563412	5	push 0x12345678
+pop.r64	integer	1	5f	1	pop rdi
+push.rbp	integer	1	55	1	push rbp
+pushfq	integer	1	9c	1	pushfq
+popfq	integer	1	9d	1	popfq
+push.fs	integer	1	660fa0	3	push fs
+pop.gs	integer	1	660fa9	3	pop gs
+leave	integer	1	c9	1	leave
+enter	integer	1	c8100000	4	enter 0x10, 0
+ctl.jmp.rel8	control	1	eb00	2	jmp 1f 1:
+ctl.jz.rel8	control	1	7400	2	jz 1f 1:
+ctl.jnz.rel32	control	1	7500	2	jnz 1f 1:
+ctl.call.rel32	control	1	e800000000	5	call 1f 1:
+ctl.jmp.rax	control	1	ffe0	2	jmp rax
+ctl.jmp.mem	control	1	ff6008	3	jmp qword ptr [rax+8]
+ctl.call.rax	control	1	ffd0	2	call rax
+ctl.ret	control	1	c3	1	ret
+ctl.ret.imm16	control	1	c20800	3	ret 8
+ctl.jrcxz	control	1	e300	2	jrcxz 1f 1:
+ctl.loop	control	1	e200	2	loop 1f 1:
+ctl.loope	control	1	e100	2	loope 1f 1:
+ctl.loopne	control	1	e000	2	loopne 1f 1:
+ctl.jo.rel32	control	1	7000	2	jo 1f 1:
+ctl.jno.rel32	control	1	7100	2	jno 1f 1:
+ctl.jb.rel32	control	1	7200	2	jb 1f 1:
+ctl.jae.rel32	control	1	7300	2	jae 1f 1:
+ctl.je.rel32	control	1	7400	2	je 1f 1:
+ctl.jbe.rel32	control	1	7600	2	jbe 1f 1:
+ctl.ja.rel32	control	1	7700	2	ja 1f 1:
+ctl.js.rel32	control	1	7800	2	js 1f 1:
+ctl.jns.rel32	control	1	7900	2	jns 1f 1:
+ctl.jp.rel32	control	1	7a00	2	jp 1f 1:
+ctl.jnp.rel32	control	1	7b00	2	jnp 1f 1:
+ctl.jl.rel32	control	1	7c00	2	jl 1f 1:
+ctl.jge.rel32	control	1	7d00	2	jge 1f 1:
+ctl.jle.rel32	control	1	7e00	2	jle 1f 1:
+ctl.jg.rel32	control	1	7f00	2	jg 1f 1:
+ctl.cmovz	control	1	0f44c3	3	cmovz eax, ebx
+ctl.cmovge.r64	control	1	480f4dc3	4	cmovge rax, rbx
+ctl.setz	control	1	0f94c0	3	setz al
+ctl.setb.mem	control	1	0f9207	3	setb byte ptr [rdi]
+flag.stc	control	1	f9	1	stc
+flag.clc	control	1	f8	1	clc
+flag.cmc	control	1	f5	1	cmc
+flag.cld	control	1	fc	1	cld
+flag.std	control	1	fd	1	std
+flag.cli	control	1	fa	1	cli
+flag.sti	control	1	fb	1	sti
+flag.sahf	control	1	9e	1	sahf
+flag.lahf	control	1	9f	1	lahf
+bit.bt.reg	integer	1	0fa3d8	3	bt eax, ebx
+bit.bt.imm	integer	1	0fbae001	4	bt eax, 1
+bit.bts.mem	integer	1	0fba2f05	4	bts dword ptr [rdi], 5
+bit.btr	integer	1	480fb3c8	4	btr rax, rcx
+bit.btc.mem	integer	1	480fba3f03	5	btc qword ptr [rdi], 3
+bit.bsf	integer	1	0fbcc3	3	bsf eax, ebx
+bit.bsr.r64	integer	1	480fbdc3	4	bsr rax, rbx
+bit.tzcnt	integer	2	f30fbcc3	4	tzcnt eax, ebx
+bit.lzcnt	integer	2	f30fbdc3	4	lzcnt eax, ebx
+bit.popcnt	integer	2	f30fb8c3	4	popcnt eax, ebx
+bit.bswap32	integer	1	0fc8	2	bswap eax
+bit.bswap64	integer	1	480fc8	3	bswap rax
+bit.cmpxchg	integer	1	0fb10f	3	cmpxchg dword ptr [rdi], ecx
+bit.cmpxchg16b	integer	2	480fc70f	4	cmpxchg16b xmmword ptr [rdi]
+bit.xadd	integer	1	0fc107	3	xadd dword ptr [rdi], eax
+bit.lockadd	integer	1	f0480107	4	lock add qword ptr [rdi], rax
+shift.shl.imm	integer	1	c1e004	3	shl eax, 4
+shift.shl.cl.r64	integer	1	48d3e0	3	shl rax, cl
+shift.shr.1	integer	1	d1e8	2	shr eax, 1
+shift.sar.imm	integer	1	c1f81f	3	sar eax, 31
+shift.rol.imm	integer	1	c1c008	3	rol eax, 8
+shift.ror.cl.r64	integer	1	48d3c8	3	ror rax, cl
+shift.rcl.1	integer	1	d1d0	2	rcl eax, 1
+shift.rcr.imm	integer	1	c1d804	3	rcr eax, 4
+shift.shld.imm	integer	1	0fa4c804	4	shld eax, ecx, 4
+shift.shrd.cl	integer	1	480fadc8	4	shrd rax, rcx, cl
+str.movsb	string	1	a4	1	movsb
+str.rep.movsb	string	1	f3a4	2	rep movsb
+str.rep.movsq	string	1	f348a5	3	rep movsq
+str.stosb	string	1	aa	1	stosb
+str.rep.stosq	string	1	f348ab	3	rep stosq
+str.lodsb	string	1	ac	1	lodsb
+str.scasb	string	1	ae	1	scasb
+str.repe.scasb	string	1	f3ae	2	repe scasb
+str.cmpsb	string	1	a6	1	cmpsb
+str.repne.cmpsb	string	1	f2a6	2	repne cmpsb
+str.movs.seg.fs	string	1	64a4	2	movsb (FS segment override on source)
+sys.syscall	system	1	0f05	2	syscall
+sys.cpuid	system	1	0fa2	2	cpuid
+sys.rdtsc	system	1	0f31	2	rdtsc
+sys.rdtscp	system	1	0f01f9	3	rdtscp
+sys.lfence	system	1	0faee8	3	lfence
+sys.mfence	system	1	0faef0	3	mfence
+sys.sfence	system	1	0faef8	3	sfence
+sys.clflush	system	1	0fae3f	3	clflush byte ptr [rdi]
+sys.prefetch	system	1	0f180f	3	prefetcht0 byte ptr [rdi]
+sys.nop	system	1	90	1	nop
+sys.pause	system	1	f390	2	pause
+sys.endbr64	system	1	f30f1efa	4	endbr64
+sys.endbr32	system	1	f30f1efb	4	endbr32
+sys.ud2	system	1	0f0b	2	ud2
+sys.xgetbv	system	2	0f01d0	3	xgetbv
+sys.xsetbv	system	3	0f01d1	3	xsetbv
+sys.rdmsr	system	3	0f32	2	rdmsr
+sys.wrmsr	system	3	0f30	2	wrmsr
+sys.hlt	system	3	f4	1	hlt
+sys.movcr0	system	3	0f20c0	3	mov rax, cr0
+sys.movdr	system	3	0f21c0	3	mov rax, dr0
+pf.rex.nop	prefix	1	4090	2	nop (REX prefix 40 ignored/benign)
+pf.66.add16	prefix	1	6601d8	3	add ax, bx
+pf.66.rexw.add16	prefix	1	664801d8	4	add rax, rbx (REX.W takes precedence over 0x66)
+pf.rex.order	prefix	1	486601d8	4	add ax, bx (REX before legacy 66 is ignored)
+pf.66.0f.addpd	prefix	1	660f58c1	4	addpd xmm0, xmm1
+pf.f2.0f.addsd	prefix	1	f20f58c1	4	addsd xmm0, xmm1
+pf.f3.0f.addss	prefix	1	f30f58c1	4	addss xmm0, xmm1
+pf.np.0f.addps	prefix	1	0f58c1	3	addps xmm0, xmm1
+pf.f3.66.addpd	prefix	1	f3660f58c1	5	addss xmm0, xmm1 (F3 takes precedence over 66)
+pf.66.f3.addss	prefix	1	66f30f58c1	5	addss xmm0, xmm1 (F3 wins over 66, any order)
+pf.66.f2.addsd	prefix	1	66f20f58c1	5	addsd xmm0, xmm1 (F2 wins over 66)
+pf.f3.f2.addsd	prefix	1	f3f20f58c1	5	addsd xmm0, xmm1 (later F2 wins over F3)
+pf.f2.f3.addss	prefix	1	f2f30f58c1	5	addss xmm0, xmm1 (later F3 wins over F2)
+pf.lock.bad.reg	prefix	1	f001d8	3	lock add eax, ebx (LOCK on register destination: #UD at execution)
+pf.lock.xadd	prefix	1	f00fc107	4	lock xadd dword ptr [rdi], eax
+pf.lock.btr.mem	prefix	1	f00fba3703	5	lock btr dword ptr [rdi], 3
+pf.seg.ds	prefix	1	3e8b00	3	mov eax, dword ptr [rax] (DS override ignored in 64-bit)
+pf.seg.cs.jz	prefix	1	2e7400	3	jz .+2 (CS override ignored)
+pf.addrsize32	prefix	1	678b00	3	mov eax, dword ptr [eax]
+pf.opsize32.insn-trunc	prefix	1	0f58	2	(truncated: addps needs a ModRM byte)
+pf.truncated.vex2	prefix	1	c5	1	(truncated VEX2 prefix)
+pf.truncated.0f38	prefix	1	660f38	3	(truncated 0F38 map)
+pf.invalid.push.es	prefix	1	06	1	(invalid in 64-bit: PUSH ES)
+pf.invalid.string	prefix	1	d6	1	(invalid in 64-bit: SALC)
+pf.invalid.aam	prefix	1	d40a	2	(invalid in 64-bit: AAM imm8)
+sse.movaps.rr	sse	1	0f28c1	3	movaps xmm0, xmm1
+sse.movaps.mem	sse	1	0f2807	3	movaps xmm0, xmmword ptr [rdi]
+sse.movups.mem	sse	1	0f104708	4	movups xmm0, xmmword ptr [rdi+8]
+sse.movdqa	sse	1	660f6fc1	4	movdqa xmm0, xmm1
+sse.movdqu.mem	sse	1	f30f6f4701	5	movdqu xmm0, xmmword ptr [rdi+1]
+sse.movapd	sse	1	660f28c1	4	movapd xmm0, xmm1
+sse.movsd.scalar	sse	1	f20f10c1	4	movsd xmm0, xmm1
+sse.movss.scalar	sse	1	f30f10c1	4	movss xmm0, xmm1
+sse.movq.xmm.r64	sse	1	66480f6ec0	5	movq xmm0, rax
+sse.movd.xmm.r32	sse	1	660f6ec0	4	movd xmm0, eax
+sse.movq.r64.xmm	sse	1	66480f7ec0	5	movq rax, xmm0
+sse.movd.r32.xmm	sse	1	660f7ec0	4	movd eax, xmm0
+sse.movq.xmm.xmm	sse	1	f30f7ec1	4	movq xmm0, xmm1
+sse.movhlps	sse	1	0f12c1	3	movhlps xmm0, xmm1
+sse.movlps.mem	sse	1	0f1207	3	movlps xmm0, qword ptr [rdi]
+sse.movhps.mem	sse	1	0f1607	3	movhps xmm0, qword ptr [rdi]
+sse.movlhps	sse	1	0f16c1	3	movlhps xmm0, xmm1
+sse.movmskps	sse	1	0f50c0	3	movmskps eax, xmm0
+sse.movmskpd	sse	1	660f50c0	4	movmskpd eax, xmm0
+sse.pmovmskb	sse	1	660fd7c0	4	pmovmskb eax, xmm0
+sse.addps	sse	1	0f58c1	3	addps xmm0, xmm1
+sse.addpd	sse	1	660f58c1	4	addpd xmm0, xmm1
+sse.addss	sse	1	f30f58c1	4	addss xmm0, xmm1
+sse.addsd	sse	1	f20f58c1	4	addsd xmm0, xmm1
+sse.subps	sse	1	0f5cc1	3	subps xmm0, xmm1
+sse.mulps	sse	1	0f59c1	3	mulps xmm0, xmm1
+sse.divpd	sse	1	660f5ec1	4	divpd xmm0, xmm1
+sse.sqrtss	sse	1	f30f51c1	4	sqrtss xmm0, xmm1
+sse.sqrtsd	sse	1	f20f51c1	4	sqrtsd xmm0, xmm1
+sse.maxps	sse	1	0f5fc1	3	maxps xmm0, xmm1
+sse.minpd	sse	1	660f5dc1	4	minpd xmm0, xmm1
+sse.rcpps	sse	1	0f53c1	3	rcpps xmm0, xmm1
+sse.rsqrtps	sse	1	0f52c1	3	rsqrtps xmm0, xmm1
+sse.andps	sse	1	0f54c1	3	andps xmm0, xmm1
+sse.andnps	sse	1	0f55c1	3	andnps xmm0, xmm1
+sse.orps	sse	1	0f56c1	3	orps xmm0, xmm1
+sse.xorps	sse	1	0f57c0	3	xorps xmm0, xmm0
+sse.andpd	sse	1	660f54c1	4	andpd xmm0, xmm1
+sse2.pxor	sse	1	660fefc1	4	pxor xmm0, xmm1
+sse2.pand	sse	1	660fdbc1	4	pand xmm0, xmm1
+sse2.pandn	sse	1	660fdfc1	4	pandn xmm0, xmm1
+sse2.por	sse	1	660febc1	4	por xmm0, xmm1
+sse2.paddb	sse	1	660ffcc1	4	paddb xmm0, xmm1
+sse2.paddd	sse	1	660ffec1	4	paddd xmm0, xmm1
+sse2.paddq	sse	1	660fd4c1	4	paddq xmm0, xmm1
+sse2.psubb	sse	1	660ff8c1	4	psubb xmm0, xmm1
+sse2.pmuludq	sse	1	660ff4c1	4	pmuludq xmm0, xmm1
+sse2.pmaddwd	sse	1	660ff5c1	4	pmaddwd xmm0, xmm1
+sse2.pavgb	sse	1	660fe0c1	4	pavgb xmm0, xmm1
+sse2.psadbw	sse	1	660ff6c1	4	psadbw xmm0, xmm1
+sse2.pminub	sse	1	660fdac1	4	pminub xmm0, xmm1
+sse2.pmaxub	sse	1	660fdec1	4	pmaxub xmm0, xmm1
+sse2.pcmpeqb	sse	1	660f74c1	4	pcmpeqb xmm0, xmm1
+sse2.pcmpeqd	sse	1	660f76c1	4	pcmpeqd xmm0, xmm1
+sse2.pcmpgtb	sse	1	660f64c1	4	pcmpgtb xmm0, xmm1
+sse.shufps	sse	1	0fc6c11b	4	shufps xmm0, xmm1, 0x1b
+sse.shufpd	sse	1	660fc6c101	5	shufpd xmm0, xmm1, 1
+sse.pshufd	sse	1	660f70c11b	5	pshufd xmm0, xmm1, 0x1b
+sse.pshuflw	sse	1	f20f70c11b	5	pshuflw xmm0, xmm1, 0x1b
+sse.pshufhw	sse	1	f30f70c11b	5	pshufhw xmm0, xmm1, 0x1b
+sse.punpcklbw	sse	1	660f60c1	4	punpcklbw xmm0, xmm1
+sse.punpcklwd	sse	1	660f61c1	4	punpcklwd xmm0, xmm1
+sse.punpckldq	sse	1	660f62c1	4	punpckldq xmm0, xmm1
+sse.punpcklqdq	sse	1	660f6cc1	4	punpcklqdq xmm0, xmm1
+sse.punpckhqdq	sse	1	660f6dc1	4	punpckhqdq xmm0, xmm1
+sse.unpcklps	sse	1	0f14c1	3	unpcklps xmm0, xmm1
+sse.unpckhpd	sse	1	660f15c1	4	unpckhpd xmm0, xmm1
+sse.movshdup	sse	2	f30f16c1	4	movshdup xmm0, xmm1
+sse.movsldup	sse	2	f30f12c1	4	movsldup xmm0, xmm1
+sse.movddup	sse	2	f20f12c1	4	movddup xmm0, xmm1
+sse.psrlw.imm	sse	1	660f71d004	5	psrlw xmm0, 4
+sse.psraw.imm	sse	1	660f71e004	5	psraw xmm0, 4
+sse.pslld.imm	sse	1	660f72f004	5	pslld xmm0, 4
+sse.psrldq.imm	sse	1	660f73d804	5	psrldq xmm0, 4
+sse.punpck.regcount	sse	1	660fd3c1	4	psrlq xmm0, xmm1
+sse.psllq.imm	sse	1	660f73f001	5	psllq xmm0, 1
+sse.ucomiss	sse	1	0f2ec1	3	ucomiss xmm0, xmm1
+sse.ucomisd	sse	1	660f2ec1	4	ucomisd xmm0, xmm1
+sse.comiss	sse	1	0f2fc1	3	comiss xmm0, xmm1
+sse.comisd	sse	1	660f2fc1	4	comisd xmm0, xmm1
+sse.cmpps	sse	1	0fc2c100	4	cmpps xmm0, xmm1, 0
+sse.cmppd	sse	1	660fc2c102	5	cmppd xmm0, xmm1, 2
+sse.cmpss	sse	1	f30fc2c101	5	cmpss xmm0, xmm1, 1
+sse.cmpsd	sse	1	f20fc2c101	5	cmpsd xmm0, xmm1, 1
+sse.cvtsi2sd.r32	sse	1	f20f2ac0	4	cvtsi2sd xmm0, eax
+sse.cvtsi2sd.r64	sse	1	f2480f2ac0	5	cvtsi2sd xmm0, rax
+sse.cvtsi2ss.r32	sse	1	f30f2ac0	4	cvtsi2ss xmm0, eax
+sse.cvttsd2si.r32	sse	1	f20f2cc0	4	cvttsd2si eax, xmm0
+sse.cvttss2si.r64	sse	1	f3480f2cc0	5	cvttss2si rax, xmm0
+sse.cvtsd2si.r32	sse	1	f20f2dc0	4	cvtsd2si eax, xmm0
+sse.cvtsd2ss	sse	1	f20f5ac1	4	cvtsd2ss xmm0, xmm1
+sse.cvtss2sd	sse	1	f30f5ac1	4	cvtss2sd xmm0, xmm1
+sse.cvtps2pd	sse	1	0f5ac1	3	cvtps2pd xmm0, xmm1
+sse.cvtpd2ps	sse	1	660f5ac1	4	cvtpd2ps xmm0, xmm1
+sse.cvtdq2ps	sse	1	0f5bc1	3	cvtdq2ps xmm0, xmm1
+sse.cvtps2dq	sse	1	660f5bc1	4	cvtps2dq xmm0, xmm1
+sse.cvttps2dq	sse	1	f30f5bc1	4	cvttps2dq xmm0, xmm1
+sse.cvtdq2pd	sse	1	f30fe6c1	4	cvtdq2pd xmm0, xmm1
+sse.cvtpd2dq	sse	1	f20fe6c1	4	cvtpd2dq xmm0, xmm1
+sse.cvttpd2dq	sse	1	660fe6c1	4	cvttpd2dq xmm0, xmm1
+sse.movntdq	sse	2	660fe707	4	movntdq xmmword ptr [rdi], xmm0
+sse.movntpd	sse	2	660f2b07	4	movntpd xmmword ptr [rdi], xmm0
+sse.movntps	sse	2	0f2b07	3	movntps xmmword ptr [rdi], xmm0
+sse.prefetchnta	sse	2	0f1807	3	prefetchnta byte ptr [rdi]
+sse.lddqu	sse	2	f20ff007	4	lddqu xmm0, xmmword ptr [rdi]
+sse3.addsubpd	sse	2	660fd0c1	4	addsubpd xmm0, xmm1
+sse3.addsubps	sse	2	f20fd0c1	4	addsubps xmm0, xmm1
+sse3.haddpd	sse	2	660f7cc1	4	haddpd xmm0, xmm1
+sse3.haddps	sse	2	f20f7cc1	4	haddps xmm0, xmm1
+sse3.hsubps	sse	2	f20f7dc1	4	hsubps xmm0, xmm1
+sse3.lddqu2	sse	2	f20f1207	4	movddup xmm0, qword ptr [rdi]
+ssse3.pshufb	sse	2	660f3800c1	5	pshufb xmm0, xmm1
+ssse3.pshufb.mmx	sse	2	0f3800c1	4	pshufb mm0, mm1
+ssse3.phaddw	sse	2	660f3801c1	5	phaddw xmm0, xmm1
+ssse3.phaddd	sse	2	660f3802c1	5	phaddd xmm0, xmm1
+ssse3.pmaddubsw	sse	2	660f3804c1	5	pmaddubsw xmm0, xmm1
+ssse3.psignb	sse	2	660f3808c1	5	psignb xmm0, xmm1
+ssse3.palignr	sse	2	660f3a0fc104	6	palignr xmm0, xmm1, 4
+ssse3.pabsb	sse	2	660f381cc1	5	pabsb xmm0, xmm1
+sse41.ptest	sse	2	660f3817c1	5	ptest xmm0, xmm1
+sse41.blendps	sse	2	660f3a0cc105	6	blendps xmm0, xmm1, 5
+sse41.blendpd	sse	2	660f3a0dc101	6	blendpd xmm0, xmm1, 1
+sse41.pblendw	sse	2	660f3a0ec1aa	6	pblendw xmm0, xmm1, 0xaa
+sse41.pblendvb	sse	2	660f3810c1	5	pblendvb xmm0, xmm1
+sse41.blendvps	sse	2	660f3814c1	5	blendvps xmm0, xmm1
+sse41.blendvpd	sse	2	660f3815c1	5	blendvpd xmm0, xmm1
+sse41.roundps	sse	2	660f3a08c100	6	roundps xmm0, xmm1, 0
+sse41.roundpd	sse	2	660f3a09c101	6	roundpd xmm0, xmm1, 1
+sse41.roundss	sse	2	660f3a0ac102	6	roundss xmm0, xmm1, 2
+sse41.roundsd	sse	2	660f3a0bc103	6	roundsd xmm0, xmm1, 3
+sse41.dpps	sse	2	660f3a40c1f1	6	dpps xmm0, xmm1, 0xf1
+sse41.dppd	sse	2	660f3a41c131	6	dppd xmm0, xmm1, 0x31
+sse41.extractps	sse	2	660f3a17c001	6	extractps eax, xmm0, 1
+sse41.insertps	sse	2	660f3a21c110	6	insertps xmm0, xmm1, 0x10
+sse41.pextrb	sse	2	660f3a14c001	6	pextrb eax, xmm0, 1
+sse41.pextrw	sse	2	660fc5c001	5	pextrw eax, xmm0, 1
+sse41.pextrd	sse	2	660f3a16c001	6	pextrd eax, xmm0, 1
+sse41.pinsrb	sse	2	660f3a20c001	6	pinsrb xmm0, eax, 1
+sse41.pinsrw	sse	2	660fc4c001	5	pinsrw xmm0, eax, 1
+sse41.pinsrd	sse	2	660f3a22c001	6	pinsrd xmm0, eax, 1
+sse41.pmovsxbw	sse	2	660f3820c1	5	pmovsxbw xmm0, xmm1
+sse41.pmovzxbw	sse	2	660f3830c1	5	pmovzxbw xmm0, xmm1
+sse41.pmovzxdq	sse	2	660f3835c1	5	pmovzxdq xmm0, xmm1
+sse41.pmulld	sse	2	660f3840c1	5	pmulld xmm0, xmm1
+sse41.pmuldq	sse	2	660f3828c1	5	pmuldq xmm0, xmm1
+sse41.pcmpeqq	sse	2	660f3829c1	5	pcmpeqq xmm0, xmm1
+sse41.pminsb	sse	2	660f3838c1	5	pminsb xmm0, xmm1
+sse41.pminud	sse	2	660f383bc1	5	pminud xmm0, xmm1
+sse41.pmaxsd	sse	2	660f383dc1	5	pmaxsd xmm0, xmm1
+sse41.phminposuw	sse	2	660f3841c1	5	phminposuw xmm0, xmm1
+sse41.packusdw	sse	2	660f382bc1	5	packusdw xmm0, xmm1
+sse41.mpsadbw	sse	2	660f3a42c100	6	mpsadbw xmm0, xmm1, 0
+sse42.pcmpgtq	sse	2	660f3837c1	5	pcmpgtq xmm0, xmm1
+sse42.crc32.b	sse	2	f20f38f0c3	5	crc32 eax, bl
+sse42.crc32.d	sse	2	f20f38f1c3	5	crc32 eax, ebx
+sse42.crc32.q	sse	2	f2480f38f1c3	6	crc32 rax, rbx
+sse42.pcmpistri	sse	2	660f3a63c100	6	pcmpistri xmm0, xmm1, 0
+sse42.pcmpistrm	sse	2	660f3a62c100	6	pcmpistrm xmm0, xmm1, 0
+sse42.pcmpestri	sse	2	660f3a61c100	6	pcmpestri xmm0, xmm1, 0
+sse42.pcmpestrm	sse	2	660f3a60c100	6	pcmpestrm xmm0, xmm1, 0
+aes.aesenc	aes	3	660f38dcc1	5	aesenc xmm0, xmm1
+aes.aesenclast	aes	3	660f38ddc1	5	aesenclast xmm0, xmm1
+aes.aesdec	aes	3	660f38dec1	5	aesdec xmm0, xmm1
+aes.aesdeclast	aes	3	660f38dfc1	5	aesdeclast xmm0, xmm1
+aes.aesimc	aes	3	660f38dbc1	5	aesimc xmm0, xmm1
+aes.aeskeygenassist	aes	3	660f3adfc101	6	aeskeygenassist xmm0, xmm1, 1
+aes.pclmulqdq	aes	3	660f3a44c100	6	pclmulqdq xmm0, xmm1, 0
+mmx.movq.mm.mm	mmx	2	0f6fc1	3	movq mm0, mm1
+mmx.paddd	mmx	2	0ffec1	3	paddd mm0, mm1
+mmx.paddb	mmx	2	0ffcc1	3	paddb mm0, mm1
+mmx.emms	mmx	2	0f77	2	emms
+mmx.movd.mm.r32	mmx	2	0f6ec0	3	movd mm0, eax
+mmx.movd.r32.mm	mmx	2	0f7ec0	3	movd eax, mm0
+mmx.pmovmskb	mmx	2	0fd7c0	3	pmovmskb eax, mm0
+mmx.pcmpeqb	mmx	2	0f74c1	3	pcmpeqb mm0, mm1
+mmx.pavgb	mmx	2	0fe0c1	3	pavgb mm0, mm1
+mmx.pshufw	mmx	2	0f70c11b	4	pshufw mm0, mm1, 0x1b
+mmx.pinsrw	mmx	2	0fc4c001	4	pinsrw mm0, eax, 1
+mmx.psad	mmx	2	0ff6c1	3	psadbw mm0, mm1
+x87.fadd.st1	x87	3	d8c1	2	fadd st(0), st(1)
+x87.faddp	x87	3	dec1	2	faddp st(1), st(0)
+x87.fadd.m32	x87	3	d807	2	fadd dword ptr [rdi]
+x87.fadd.m64	x87	3	dc07	2	fadd qword ptr [rdi]
+x87.fiadd	x87	3	da07	2	fiadd dword ptr [rdi]
+x87.fsub.st	x87	3	dce9	2	fsub st(1), st(0)
+x87.fsubr.st	x87	3	dce1	2	fsubr st(1), st(0)
+x87.fmul.st	x87	3	d8c9	2	fmul st(0), st(1)
+x87.fdiv.st	x87	3	d8f1	2	fdiv st(0), st(1)
+x87.fdivrp	x87	3	def1	2	fdivrp st(1), st(0)
+x87.fld1	x87	3	d9e8	2	fld1
+x87.fldz	x87	3	d9ee	2	fldz
+x87.fldpi	x87	3	d9eb	2	fldpi
+x87.fldl2t	x87	3	d9e9	2	fldl2t
+x87.fld.st1	x87	3	d9c1	2	fld st(1)
+x87.fld.m64	x87	3	dd07	2	fld qword ptr [rdi]
+x87.fld.m32	x87	3	d907	2	fld dword ptr [rdi]
+x87.fld.m80	x87	3	db2f	2	fld tbyte ptr [rdi]
+x87.fild.m64	x87	3	df2f	2	fild qword ptr [rdi]
+x87.fistp.m64	x87	3	df3f	2	fistp qword ptr [rdi]
+x87.fstp.m64	x87	3	dd1f	2	fstp qword ptr [rdi]
+x87.fstp.m80	x87	3	db3f	2	fstp tbyte ptr [rdi]
+x87.fisttp.m64	x87	3	dd0f	2	fisttp qword ptr [rdi]
+x87.fcom.st	x87	3	d8d1	2	fcom st(1)
+x87.fcomp	x87	3	d8d9	2	fcomp st(1)
+x87.fcompp	x87	3	ded9	2	fcompp
+x87.fcomi	x87	3	dbf1	2	fcomi st(0), st(1)
+x87.fucomip	x87	3	dfe9	2	fucomip st(0), st(1)
+x87.fnstsw	x87	3	dfe0	2	fnstsw ax
+x87.fstcw	x87	3	d93f	2	fnstcw word ptr [rdi]
+x87.fldcw	x87	3	d92f	2	fldcw word ptr [rdi]
+x87.fxsave	x87	3	0fae07	3	fxsave [rdi]
+x87.fxrstor	x87	3	0fae0f	3	fxrstor [rdi]
+x87.fnclex	x87	3	dbe2	2	fnclex
+x87.fninit	x87	3	dbe3	2	fninit
+x87.fxch	x87	3	d9c9	2	fxch st(1)
+x87.fsqrt	x87	3	d9fa	2	fsqrt
+x87.fabs	x87	3	d9e1	2	fabs
+x87.fchs	x87	3	d9e0	2	fchs
+x87.fsin	x87	3	d9fe	2	fsin
+x87.fcos	x87	3	d9ff	2	fcos
+x87.fpatan	x87	3	d9f3	2	fpatan
+x87.f2xm1	x87	3	d9f0	2	f2xm1
+x87.fcmovb	x87	3	dac1	2	fcmovb st(0), st(1)
+x87.fcmovnbe	x87	3	dbd1	2	fcmovnbe st(0), st(1)
+x87.ftst	x87	3	d9e4	2	ftst
+x87.fxam	x87	3	d9e5	2	fxam
+x87.fscale	x87	3	d9fd	2	fscale
+x87.fprem	x87	3	d9f8	2	fprem
+x87.fwait	x87	3	9b	1	fwait
+x87.fdecstp	x87	3	d9f6	2	fdecstp
+x87.fincstp	x87	3	d9f7	2	fincstp
+x87.fst.sw	x87	3	ddd1	2	fst st(1)
+x87.fstp.st	x87	3	ddd9	2	fstp st(1)
+x87.fldenv	x87	3	d927	2	fldenv [rdi]
+x87.fnstenv	x87	3	d937	2	fnstenv [rdi]
+x87.fbld	x87	3	df27	2	fbld tbyte ptr [rdi]
+x87.fbstp	x87	3	df37	2	fbstp tbyte ptr [rdi]
+x87.fsincos	x87	3	d9fb	2	fsincos
+x87.fyl2x	x87	3	d9f1	2	fyl2x
+x87.ffree	x87	3	ddc1	2	ffree st(1)
+vex.vaddps.128	vex	2	c5f058c2	4	vaddps xmm0, xmm1, xmm2
+vex.vaddps.256	vex	2	c5f458c2	4	vaddps ymm0, ymm1, ymm2
+vex.vaddps.mem	vex	2	c5f05807	4	vaddps xmm0, xmm1, xmmword ptr [rdi]
+vex.vaddps.r8	vex	2	c4413058c2	5	vaddps xmm8, xmm9, xmm10
+vex.vaddps.ymm.r8	vex	2	c4413458c2	5	vaddps ymm8, ymm9, ymm10
+vex.vaddpd.256	vex	2	c5f558c2	4	vaddpd ymm0, ymm1, ymm2
+vex.vaddsd.scalar	vex	2	c5f358c2	4	vaddsd xmm0, xmm1, xmm2
+vex.vaddss.scalar	vex	2	c5f258c2	4	vaddss xmm0, xmm1, xmm2
+vex.vsubps.256	vex	2	c5f45cc2	4	vsubps ymm0, ymm1, ymm2
+vex.vmulps	vex	2	c5f459c2	4	vmulps ymm0, ymm1, ymm2
+vex.vdivps	vex	2	c5f45ec2	4	vdivps ymm0, ymm1, ymm2
+vex.vsqrtps	vex	2	c5fc51c1	4	vsqrtps ymm0, ymm1
+vex.vmaxps	vex	2	c5f45fc2	4	vmaxps ymm0, ymm1, ymm2
+vex.vandps	vex	2	c5f454c2	4	vandps ymm0, ymm1, ymm2
+vex.vandnps	vex	2	c5f055c2	4	vandnps xmm0, xmm1, xmm2
+vex.vorps	vex	2	c5f056c2	4	vorps xmm0, xmm1, xmm2
+vex.vxorps	vex	2	c5fc57c0	4	vxorps ymm0, ymm0, ymm0
+vex.vpxor	vex	2	c5f5efc2	4	vpxor ymm0, ymm1, ymm2
+vex.vpand	vex	2	c5f5dbc2	4	vpand ymm0, ymm1, ymm2
+vex.vpandn	vex	2	c5f5dfc2	4	vpandn ymm0, ymm1, ymm2
+vex.vpor	vex	2	c5f1ebc2	4	vpor xmm0, xmm1, xmm2
+vex.vpaddd	vex	2	c5f5fec2	4	vpaddd ymm0, ymm1, ymm2
+vex.vpsubd	vex	2	c5f5fac2	4	vpsubd ymm0, ymm1, ymm2
+vex.vpmulld	vex	2	c4e27540c2	5	vpmulld ymm0, ymm1, ymm2
+vex.vpmuldq	vex	2	c4e27528c2	5	vpmuldq ymm0, ymm1, ymm2
+vex.vpcmpeqd	vex	2	c5f576c2	4	vpcmpeqd ymm0, ymm1, ymm2
+vex.vpcmpgtd	vex	2	c5f566c2	4	vpcmpgtd ymm0, ymm1, ymm2
+vex.vcomiss	vex	2	c5f82fc1	4	vcomiss xmm0, xmm1
+vex.vucomisd	vex	2	c5f92ec1	4	vucomisd xmm0, xmm1
+vex.vpcmpeqq	vex	2	c4e27529c2	5	vpcmpeqq ymm0, ymm1, ymm2
+vex.vptest	vex	2	c4e27d17c1	5	vptest ymm0, ymm1
+vex.vtestps	vex	2	c4e2790ec1	5	vtestps xmm0, xmm1
+vex.vmovaps	vex	2	c5fc28c1	4	vmovaps ymm0, ymm1
+vex.vmovups.mem	vex	2	c5fc104720	5	vmovups ymm0, ymmword ptr [rdi+32]
+vex.vmovdqa	vex	2	c5fd6fc1	4	vmovdqa ymm0, ymm1
+vex.vmovdqu	vex	2	c5fe6f07	4	vmovdqu ymm0, ymmword ptr [rdi]
+vex.vmovd.expand	vex	2	c5f96ec0	4	vmovd xmm0, eax
+vex.vmovq.xmm	vex	2	c4e1f96ec0	5	vmovq xmm0, rax
+vex.vmovq.mem	vex	2	c5f9d607	4	vmovq qword ptr [rdi], xmm0
+vex.vmovdqa.mem	vex	2	c5f97f07	4	vmovdqa xmmword ptr [rdi], xmm0
+vex.vmovss	vex	2	c5f210c2	4	vmovss xmm0, xmm1, xmm2
+vex.vmovsd	vex	2	c5f310c2	4	vmovsd xmm0, xmm1, xmm2
+vex.vmovhlps	vex	2	c5f012c2	4	vmovhlps xmm0, xmm1, xmm2
+vex.vmovntdq	vex	2	c5fde707	4	vmovntdq ymmword ptr [rdi], ymm0
+vex.vmovntdqa	vex	2	c4e27d2a07	5	vmovntdqa ymm0, ymmword ptr [rdi]
+vex.vlddqu	vex	2	c5fff007	4	vlddqu ymm0, ymmword ptr [rdi]
+vex.vpmovmskb	vex	2	c5fdd7c1	4	vpmovmskb eax, ymm1
+vex.vmaskmovps	vex	2	c4e2752c07	5	vmaskmovps ymm0, ymm1, ymmword ptr [rdi]
+vex.vshufps	vex	2	c5f4c6c21b	5	vshufps ymm0, ymm1, ymm2, 0x1b
+vex.vpshufd	vex	2	c5fd70c11b	5	vpshufd ymm0, ymm1, 0x1b
+vex.vpshufb	vex	2	c4e27500c2	5	vpshufb ymm0, ymm1, ymm2
+vex.vpshufhw	vex	2	c5fe70c11b	5	vpshufhw ymm0, ymm1, 0x1b
+vex.vpshuflw	vex	2	c5ff70c11b	5	vpshuflw ymm0, ymm1, 0x1b
+vex.vperm2f128	vex	2	c4e37506c220	6	vperm2f128 ymm0, ymm1, ymm2, 0x20
+vex.vperm2i128	vex	2	c4e37546c220	6	vperm2i128 ymm0, ymm1, ymm2, 0x20
+vex.vinsertf128	vex	2	c4e37518c201	6	vinsertf128 ymm0, ymm1, xmm2, 1
+vex.vextractf128	vex	2	c4e37d19c801	6	vextractf128 xmm0, ymm1, 1
+vex.vinserti128	vex	2	c4e37538c201	6	vinserti128 ymm0, ymm1, xmm2, 1
+vex.vextracti128	vex	2	c4e37d39c801	6	vextracti128 xmm0, ymm1, 1
+vex.vpermd	vex	2	c4e27536c2	5	vpermd ymm0, ymm1, ymm2
+vex.vpermps	vex	2	c4e27516c2	5	vpermps ymm0, ymm1, ymm2
+vex.vpermq	vex	2	c4e3fd00c11b	6	vpermq ymm0, ymm1, 0x1b
+vex.vpermpd	vex	2	c4e3fd01c11b	6	vpermpd ymm0, ymm1, 0x1b
+vex.vpermilps	vex	2	c4e37d04c11b	6	vpermilps ymm0, ymm1, 0x1b
+vex.vpermilps.var	vex	2	c4e2750cc2	5	vpermilps ymm0, ymm1, ymm2
+evex.vpermpd.256.var	evex	3	62f2f52816c2	6	vpermpd ymm0, ymm1, ymm2
+vex.vblendps	vex	2	c4e3750cc25a	6	vblendps ymm0, ymm1, ymm2, 0x5a
+vex.vblendvps	vex	2	c4e3754ac230	6	vblendvps ymm0, ymm1, ymm2, ymm3
+vex.vpblendw	vex	2	c4e3750ec2aa	6	vpblendw ymm0, ymm1, ymm2, 0xaa
+vex.vpblendd	vex	2	c4e37502c2f0	6	vpblendd ymm0, ymm1, ymm2, 0xf0
+vex.vpalignr	vex	2	c4e3750fc204	6	vpalignr ymm0, ymm1, ymm2, 4
+vex.vbroadcastss	vex	2	c4e27d1807	5	vbroadcastss ymm0, dword ptr [rdi]
+vex.vbroadcastsd	vex	2	c4e27d1907	5	vbroadcastsd ymm0, qword ptr [rdi]
+vex.vbroadcasti128	vex	2	c4e27d5a07	5	vbroadcasti128 ymm0, xmmword ptr [rdi]
+vex.vpbroadcastd	vex	2	c4e27d5807	5	vpbroadcastd ymm0, dword ptr [rdi]
+vex.vpbroadcastb	vex	2	c4e27d7807	5	vpbroadcastb ymm0, byte ptr [rdi]
+vex.vpbroadcastw	vex	2	c4e27d7907	5	vpbroadcastw ymm0, word ptr [rdi]
+vex.vpbroadcastq	vex	2	c4e27d5907	5	vpbroadcastq ymm0, qword ptr [rdi]
+vex.vpsllvd	vex	2	c4e27547c2	5	vpsllvd ymm0, ymm1, ymm2
+vex.vpsravd	vex	2	c4e27546c2	5	vpsravd ymm0, ymm1, ymm2
+vex.vpsllvq	vex	2	c4e2f547c2	5	vpsllvq ymm0, ymm1, ymm2
+vex.vpslld.imm	vex	2	c5fd72f104	5	vpslld ymm0, ymm1, 4
+vex.vpsrldq.imm	vex	2	c5fd73d904	5	vpsrldq ymm0, ymm1, 4
+vex.vpmovsxbw	vex	2	c4e27d20c1	5	vpmovsxbw ymm0, xmm1
+vex.vpmovzxbw	vex	2	c4e27d30c1	5	vpmovzxbw ymm0, xmm1
+vex.vpackusdw	vex	2	c4e2752bc2	5	vpackusdw ymm0, ymm1, ymm2
+vex.vphaddd	vex	2	c4e27502c2	5	vphaddd ymm0, ymm1, ymm2
+vex.vpsadbw	vex	2	c5f5f6c2	4	vpsadbw ymm0, ymm1, ymm2
+vex.vroundps	vex	2	c4e37d08c100	6	vroundps ymm0, ymm1, 0
+vex.vdpps	vex	2	c4e37540c2f1	6	vdpps ymm0, ymm1, ymm2, 0xf1
+vex.vroundss	vex	2	c4e3710ac200	6	vroundss xmm0, xmm1, xmm2, 0
+vex.vinsertps	vex	2	c4e37121c210	6	vinsertps xmm0, xmm1, xmm2, 0x10
+vex.vpinsrq	vex	2	c4e3f122c001	6	vpinsrq xmm0, xmm1, rax, 1
+vex.vpextrq	vex	2	c4e3f916c001	6	vpextrq rax, xmm0, 1
+vex.vcvtsi2sd	vex	2	c4e1f32ac0	5	vcvtsi2sd xmm0, xmm1, rax
+vex.vcvtss2sd	vex	2	c5f25ac2	4	vcvtss2sd xmm0, xmm1, xmm2
+vex.vcvtsd2ss	vex	2	c5f35ac2	4	vcvtsd2ss xmm0, xmm1, xmm2
+vex.vcvtdq2ps	vex	2	c5fc5bc1	4	vcvtdq2ps ymm0, ymm1
+vex.vzeroupper	vex	2	c5f877	3	vzeroupper
+vex.vzeroall	vex	2	c5fc77	3	vzeroall
+vex.vldmxcsr	vex	2	c5f8ae17	4	vldmxcsr dword ptr [rdi]
+vex.vstmxcsr	vex	2	c5f8ae1f	4	vstmxcsr dword ptr [rdi]
+vex.vgatherdps	vex	2	c4e26d92048f	6	vgatherdps ymm0, dword ptr [rdi+ymm1*4], ymm2
+vex.vgatherdpd	vex	2	c4e2ed92048f	6	vgatherdpd ymm0, qword ptr [rdi+xmm1*4], ymm2
+vex.vpgatherdd	vex	2	c4e26d90048f	6	vpgatherdd ymm0, dword ptr [rdi+ymm1*4], ymm2
+vex.vpgatherdq	vex	2	c4e2ed90048f	6	vpgatherdq ymm0, qword ptr [rdi+xmm1*4], ymm2
+vex.vpgatherqd	vex	2	c4e26d91048f	6	vpgatherqd xmm0, dword ptr [rdi+ymm1*4], xmm2
+vex.vpgatherqq	vex	2	c4e2ed91048f	6	vpgatherqq ymm0, qword ptr [rdi+ymm1*4], ymm2
+fma.vfmadd213ps.128	fma	2	c4e271a8c2	5	vfmadd213ps xmm0, xmm1, xmm2
+fma.vfmadd213ps.256	fma	2	c4e275a8c2	5	vfmadd213ps ymm0, ymm1, ymm2
+fma.vfmadd132ps	fma	2	c4e27598c2	5	vfmadd132ps ymm0, ymm1, ymm2
+fma.vfmadd231ps	fma	2	c4e275b8c2	5	vfmadd231ps ymm0, ymm1, ymm2
+fma.vfmsub213ps	fma	2	c4e275aac2	5	vfmsub213ps ymm0, ymm1, ymm2
+fma.vfnmadd213ps	fma	2	c4e275acc2	5	vfnmadd213ps ymm0, ymm1, ymm2
+fma.vfnmsub213ps	fma	2	c4e275aec2	5	vfnmsub213ps ymm0, ymm1, ymm2
+fma.vfmaddsub213ps	fma	2	c4e275a6c2	5	vfmaddsub213ps ymm0, ymm1, ymm2
+fma.vfmsubadd213ps	fma	2	c4e275a7c2	5	vfmsubadd213ps ymm0, ymm1, ymm2
+fma.vfmadd213pd	fma	2	c4e2f5a8c2	5	vfmadd213pd ymm0, ymm1, ymm2
+fma.vfmadd213ss	fma	2	c4e271a9c2	5	vfmadd213ss xmm0, xmm1, xmm2
+fma.vfmadd213sd	fma	2	c4e2f1a9c2	5	vfmadd213sd xmm0, xmm1, xmm2
+fma.vfmadd132ss	fma	2	c4e27199c2	5	vfmadd132ss xmm0, xmm1, xmm2
+fma.vfmadd231sd	fma	2	c4e2f1b9c2	5	vfmadd231sd xmm0, xmm1, xmm2
+bmi.andn	bmi	2	c4e260f2c1	5	andn eax, ebx, ecx
+bmi.andn.r64	bmi	2	c4e2e0f2c1	5	andn rax, rbx, rcx
+bmi.bextr	bmi	2	c4e270f7c3	5	bextr eax, ebx, ecx
+bmi.blsi	bmi	2	c4e278f3db	5	blsi eax, ebx
+bmi.blsmsk	bmi	2	c4e278f3d3	5	blsmsk eax, ebx
+bmi.blsr	bmi	2	c4e278f3cb	5	blsr eax, ebx
+bmi.blsr.r64	bmi	2	c4e2f8f3cb	5	blsr rax, rbx
+bmi.bzhi	bmi	2	c4e270f5c3	5	bzhi eax, ebx, ecx
+bmi.mulx	bmi	2	c4e263f6c1	5	mulx eax, ebx, ecx
+bmi.mulx.r64	bmi	2	c4e2e3f6c1	5	mulx rax, rbx, rcx
+bmi.pdep	bmi	2	c4e263f5c1	5	pdep eax, ebx, ecx
+bmi.pext	bmi	2	c4e262f5c1	5	pext eax, ebx, ecx
+bmi.rorx	bmi	2	c4e37bf0c307	6	rorx eax, ebx, 7
+bmi.sarx	bmi	2	c4e272f7c3	5	sarx eax, ebx, ecx
+bmi.shlx	bmi	2	c4e271f7c3	5	shlx eax, ebx, ecx
+bmi.shrx	bmi	2	c4e273f7c3	5	shrx eax, ebx, ecx
+bmi.tzcnt	bmi	2	f30fbcc3	4	tzcnt eax, ebx
+vaes.vaesenc	aes	3	c4e271dcc2	5	vaesenc xmm0, xmm1, xmm2
+vaes.vaesdec	aes	3	c4e271dec2	5	vaesdec xmm0, xmm1, xmm2
+vaes.vaeskeygenassist	aes	3	c4e379dfc101	6	vaeskeygenassist xmm0, xmm1, 1
+vaes.vpclmulqdq	aes	3	c4e37144c200	6	vpclmulqdq xmm0, xmm1, xmm2, 0
+evex.vaddps.zmm	evex	3	62f1744858c2	6	vaddps zmm0, zmm1, zmm2
+evex.vaddps.k1	evex	3	62f1744958c2	6	vaddps zmm0{k1}, zmm1, zmm2
+evex.vaddps.k1z	evex	3	62f174c958c2	6	vaddps zmm0{k1}{z}, zmm1, zmm2
+evex.vaddps.disp8	evex	3	62f17448584701	7	vaddps zmm0, zmm1, zmmword ptr [rdi+64]
+evex.vaddps.disp8.noscaled	evex	3	62f17448584703	7	vaddps zmm0, zmm1, zmmword ptr [rdi+0x40+128]
+evex.vaddps.broadcast	evex	3	62f174585807	6	vaddps zmm0, zmm1, dword ptr [rdi]{1to16}
+evex.vaddps.round	evex	3	62f1741858c2	6	vaddps zmm0, zmm1, zmm2, {rn-sae}
+evex.vaddpd.zmm	evex	3	62f1f54858c2	6	vaddpd zmm0, zmm1, zmm2
+evex.vaddps.xmm.k1	evex	3	62f1740958c2	6	vaddps xmm0{k1}, xmm1, xmm2
+evex.vaddss.xmm	evex	3	62f1760958c2	6	vaddss xmm0{k1}, xmm1, xmm2
+evex.vpaddd.zmm	evex	3	62f17548fec2	6	vpaddd zmm0, zmm1, zmm2
+evex.vpxord.zmm	evex	3	62f17548efc2	6	vpxord zmm0, zmm1, zmm2
+evex.vpternlogd	evex	3	62f3754825c296	7	vpternlogd zmm0, zmm1, zmm2, 0x96
+evex.vmovdqu32	evex	3	62f17e486fc1	6	vmovdqu32 zmm0, zmm1
+evex.vmovdqa64	evex	3	62f1fd486fc1	6	vmovdqa64 zmm0, zmm1
+evex.vpermd	evex	3	62f2754836c2	6	vpermd zmm0, zmm1, zmm2
+evex.vpshufb	evex	3	62f2754800c2	6	vpshufb zmm0, zmm1, zmm2
+evex.vpcmpeqd.k	evex	3	62f17d4876c9	6	vpcmpeqd k1, zmm0, zmm1
+evex.vpcmpd.k	evex	3	62f37d481fc900	7	vpcmpd k1, zmm0, zmm1, 0
+evex.vpbroadcastd.zmm	evex	3	62f27d485807	6	vpbroadcastd zmm0, dword ptr [rdi]
+evex.vgatherdps.zmm	evex	3	62f27d4992048f	7	vgatherdps zmm0{k1}, dword ptr [rdi+zmm1*4]
+evex.vscatterdps	evex	3	62f27d49a2048f	7	vscatterdps dword ptr [rdi+zmm1*4]{k1}, zmm0
+evex.kmovq	evex	3	c4e1fb92c8	5	kmovq k1, rax
+evex.kaddw	evex	3	c5ec4acb	4	kaddw k1, k2, k3
+evex.vrcp14ps	evex	3	62f27d484cc1	6	vrcp14ps zmm0, zmm1
+evex.vpconflictq	evex	3	62f2fd48c4c1	6	vpconflictq zmm0, zmm1
+evex.vplzcntd	evex	3	62f27d4844c1	6	vplzcntd zmm0, zmm1
+evex.vfmadd213ps.zmm	evex	3	62f27548a8c2	6	vfmadd213ps zmm0, zmm1, zmm2

@@ -1,0 +1,232 @@
+/// Reference x86-64 EFLAGS semantics and the lazy-EFLAGS materializer model.
+/// Kinds match `lysis.runtime` (`FLAGS_ADD = 1` .. `FLAGS_TEST = 7`).
+/// Flag bits use the architectural RFLAGS positions; `ARITH_MASK` selects the arithmetic flags
+/// (CF, PF, AF, ZF, SF, OF) — the ones lysis materializes from NZCV/lazy state.
+namespace lysis.verify.eflags
+
+pub const CF: u64 = 0x1
+pub const PF: u64 = 0x4
+pub const AF: u64 = 0x10
+pub const ZF: u64 = 0x40
+pub const SF: u64 = 0x80
+pub const OF: u64 = 0x800
+pub const ARITH_MASK: u64 = 0x8D5
+
+pub const K_ADD: u8 = 1
+pub const K_SUB: u8 = 2
+pub const K_LOGIC: u8 = 3
+pub const K_INC: u8 = 4
+pub const K_DEC: u8 = 5
+pub const K_CMP: u8 = 6
+pub const K_TEST: u8 = 7
+
+/// Width in bits (8, 16, 32, 64).
+pub fn width_mask(w: u8) -> u64 {
+    if w >= 64 { 0xFFFF_FFFF_FFFF_FFFF } else { (1 << w.to_u64()) - 1 }
+}
+
+priv fn sign_bit(w: u8) -> u64 {
+    1 << (w.to_u64() - 1)
+}
+
+@overflow(wrap)
+priv fn add_w(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+@overflow(wrap)
+priv fn sub_w(a: u64, b: u64) -> u64 {
+    a - b
+}
+
+priv fn parity8(v: u64) -> bool {
+    let x = v & 0xFF
+    x = x ^ (x >> 4)
+    x = x ^ (x >> 2)
+    x = x ^ (x >> 1)
+    (x & 1) == 0
+}
+
+/// Carry out of bit `w-1` for a + b (both masked to w bits).
+priv fn carry_add(a: u64, b: u64, w: u8) -> bool {
+    let m = width_mask(w)
+    let ma = a & m
+    let mb = b & m
+    if w >= 64 {
+        add_w(ma, mb) < ma
+    } else {
+        add_w(ma, mb) > m
+    }
+}
+
+pub fn masked_result(kind: u8, w: u8, lhs: u64, rhs: u64) -> u64 {
+    let m = width_mask(w)
+    let a = lhs & m
+    let b = rhs & m
+    match kind {
+        K_ADD => add_w(a, b) & m,
+        K_SUB => sub_w(a, b) & m,
+        K_CMP => sub_w(a, b) & m,
+        K_LOGIC => a & b,
+        K_TEST => a & b,
+        K_INC => add_w(a, 1) & m,
+        K_DEC => sub_w(a, 1) & m,
+        _ => 0
+    }
+}
+
+priv fn pack(cf: bool, pf: bool, af: bool, zf: bool, sf: bool, of: bool) -> u64 {
+    let f: u64 = 0
+    if cf { f |= CF }
+    if pf { f |= PF }
+    if af { f |= AF }
+    if zf { f |= ZF }
+    if sf { f |= SF }
+    if of { f |= OF }
+    f
+}
+
+/// Direct (reference) x86 flags from operands. INC/DEC report CF = 0: callers keep the prior CF.
+pub fn ref_flags(kind: u8, w: u8, lhs: u64, rhs: u64) -> u64 {
+    let m = width_mask(w)
+    let a = lhs & m
+    let b = rhs & m
+    let sb = sign_bit(w)
+    let res = masked_result(kind, w, a, b)
+    let zf = res == 0
+    let sf = (res & sb) != 0
+    let pf = parity8(res)
+    let af = (((a ^ b) ^ res) & 0x10) != 0
+    match kind {
+        K_ADD => {
+            let cf = carry_add(a, b, w)
+            let of = ((a & sb) == (b & sb)) && ((res & sb) != (a & sb))
+            pack(cf, pf, af, zf, sf, of)
+        }
+        K_SUB => {
+            let cf = a < b
+            let of = ((a & sb) != (b & sb)) && ((res & sb) != (a & sb))
+            pack(cf, pf, af, zf, sf, of)
+        }
+        K_CMP => {
+            let cf = a < b
+            let of = ((a & sb) != (b & sb)) && ((res & sb) != (a & sb))
+            pack(cf, pf, af, zf, sf, of)
+        }
+        K_LOGIC | K_TEST => {
+            pack(false, pf, af, zf, sf, false)
+        }
+        K_INC => {
+            let of = res == sb
+            pack(false, pf, af, zf, sf, of)
+        }
+        K_DEC => {
+            let of = a == sb
+            pack(false, pf, af, zf, sf, of)
+        }
+        _ => 0
+    }
+}
+
+/// Lazy materializer: reconstructs the same flags from the recorded result and operands.
+pub fn lazy_flags(kind: u8, w: u8, result: u64, lhs: u64, rhs: u64) -> u64 {
+    let m = width_mask(w)
+    let a = lhs & m
+    let b = rhs & m
+    let sb = sign_bit(w)
+    let res = result & m
+    let zf = res == 0
+    let sf = (res & sb) != 0
+    let pf = parity8(res)
+    let af = (((a ^ b) ^ res) & 0x10) != 0
+    match kind {
+        K_ADD => {
+            let cf = carry_add(a, b, w)
+            let of = ((a & sb) == (b & sb)) && ((res & sb) != (a & sb))
+            pack(cf, pf, af, zf, sf, of)
+        }
+        K_SUB => {
+            let cf = a < b
+            let of = ((a & sb) != (b & sb)) && ((res & sb) != (a & sb))
+            pack(cf, pf, af, zf, sf, of)
+        }
+        K_CMP => {
+            let cf = a < b
+            let of = ((a & sb) != (b & sb)) && ((res & sb) != (a & sb))
+            pack(cf, pf, af, zf, sf, of)
+        }
+        K_LOGIC | K_TEST => {
+            pack(false, pf, af, zf, sf, false)
+        }
+        K_INC => {
+            let of = res == sb
+            pack(false, pf, af, zf, sf, of)
+        }
+        K_DEC => {
+            let of = res == (sb - 1)
+            pack(false, pf, af, zf, sf, of)
+        }
+        _ => 0
+    }
+}
+
+/// Evaluates an x86 condition code (0..15, the low nibble of Jcc/CMOVcc/SETcc) against flags.
+pub fn eval_cond(cc: u8, flags: u64) -> bool {
+    let cf = (flags & CF) != 0
+    let pf = (flags & PF) != 0
+    let zf = (flags & ZF) != 0
+    let sf = (flags & SF) != 0
+    let of = (flags & OF) != 0
+    match cc & 15 {
+        0 => of
+        1 => !of
+        2 => cf
+        3 => !cf
+        4 => zf
+        5 => !zf
+        6 => cf || zf
+        7 => !cf && !zf
+        8 => sf
+        9 => !sf
+        10 => pf
+        11 => !pf
+        12 => sf != of
+        13 => sf == of
+        14 => zf || (sf != of)
+        15 => !zf && (sf == of)
+        _ => false
+    }
+}
+
+/// The predicated result of ADD/SUB with carry: `lhs op rhs op carry_in`.
+priv fn carry_operand(kind: u8, carry_in: bool) -> u64 {
+    match kind {
+        K_ADD => if carry_in { 1 } else { 0 },
+        K_SUB => if carry_in { 1 } else { 0 },
+        _ => 0
+    }
+}
+
+/// ADC / SBB result + flags, matching a two-instruction `add` + `adc` chain.
+pub fn adc_sbb(carry_in: bool, w: u8, lhs: u64, rhs: u64, is_sbb: bool) -> (u64, u64) {
+    let m = width_mask(w)
+    let c = carry_operand(if is_sbb { K_SUB } else { K_ADD }, carry_in)
+    let a = lhs & m
+    let b = rhs & m
+    let res = if is_sbb { sub_w(sub_w(a, b), c) & m } else { add_w(add_w(a, b), c) & m }
+    let flags = if is_sbb {
+        // SBB borrows when a < b + c (extended width avoids the wrap in b + c).
+        let total = b + c
+        let cf = a < total
+        let sb = sign_bit(w)
+        let of = ((a & sb) != (b & sb)) && ((res & sb) != (a & sb))
+        pack(cf, parity8(res), (((a ^ b ^ res) & 0x10) != 0), res == 0, (res & sb) != 0, of)
+    } else {
+        let total = add_w(b, c)
+        let cf = carry_add(a, total, w)
+        let sb = sign_bit(w)
+        let of = ((a & sb) == (b & sb)) && ((res & sb) != (a & sb))
+        pack(cf, parity8(res), (((a ^ b ^ res) & 0x10) != 0), res == 0, (res & sb) != 0, of)
+    }
+    (res, flags & ARITH_MASK)
+}
