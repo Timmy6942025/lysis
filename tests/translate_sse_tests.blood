@@ -1,0 +1,996 @@
+/// SSE/AVX → NEON lowering tests: construct Insn values, run translate_sse through a
+/// minimal JIT block with XMM/YMM state synced to Cpu, and check results.
+namespace lysis.tests
+
+priv fn pnone() -> lysis.isa.x86.Prefix {
+    lysis.isa.x86.Prefix.none()
+}
+
+priv fn xmm(n: u64) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.Xmm(lysis.isa.x86.Xmm(n & 15))
+}
+
+priv fn ymm(n: u64) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.Ymm(lysis.isa.x86.Ymm(n & 15))
+}
+
+priv fn immo(v: i64) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.Imm(v)
+}
+
+priv fn regop(r: lysis.isa.x86.XReg) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.Reg(r)
+}
+
+priv fn memop(base: lysis.isa.x86.XReg, disp: i64, size: u8) -> lysis.isa.x86.Operand {
+    lysis.isa.x86.Operand.Mem(lysis.isa.x86.MemOperand {
+        base: base
+        index: .Rax
+        has_index: false
+        scale: 0
+        disp: disp
+        seg: .None
+        size: size
+        rip_rel: false
+    })
+}
+
+priv fn mk(op: lysis.ir.OpKind, ops: [lysis.isa.x86.Operand; 4], nops: u8) -> lysis.ir.Insn {
+    lysis.ir.Insn {
+        len: 4
+        nops: nops
+        src_size: 0
+        op: op
+        cc: .E
+        prefix: pnone()
+        ops: ops
+        imm: 0
+        disp: 0
+        rip: 0x1000
+    }
+}
+
+priv fn mk_vex(op: lysis.ir.OpKind, ops: [lysis.isa.x86.Operand; 4], nops: u8, is256: bool) -> lysis.ir.Insn {
+    let p = lysis.isa.x86.Prefix.none()
+    p.vex = 3
+    p.l = if is256 { 1 } else { 0 }
+    lysis.ir.Insn {
+        len: 4
+        nops: nops
+        src_size: 0
+        op: op
+        cc: .E
+        prefix: p
+        ops: ops
+        imm: 0
+        disp: 0
+        rip: 0x1000
+    }
+}
+
+priv fn run_insn(insn: lysis.ir.Insn, mut cpu: lysis.runtime.Cpu) -> bool
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+    let .Some(regv) = lysis.runtime.alloc_code(4096) else { return false }
+    defer lysis.runtime.free_region(regv)
+    let buf = lysis.emit.CodeBuf.new()
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.mov_reg_x(mut buf, x28, lysis.isa.arm64.r(0))
+    for i in 0..16 {
+        lysis.emit.arm64.ldr_x(mut buf, lysis.isa.arm64.r(i), x28, i * 8)
+    }
+    lysis.translate.sse.emit_v_prologue(mut buf)
+    let ok = lysis.translate.sse.translate_sse(insn, mut buf)
+    if !ok { return false }
+    lysis.translate.sse.emit_v_epilogue(mut buf)
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(i), x28, i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut buf, lysis.isa.arm64.r(17))
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(17), x28, 144)
+    lysis.emit.arm64.mov_imm_x(mut buf, lysis.isa.arm64.r(16), 0)
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.r(16), x28, 128)
+    lysis.emit.arm64.mov_reg_x(mut buf, lysis.isa.arm64.r(0), lysis.isa.arm64.r(16))
+    lysis.emit.arm64.ret_default(mut buf)
+    lysis.runtime.write_code_buf(regv, 0, buf)
+    let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+    true
+}
+
+priv fn set_xmm(mut cpu: lysis.runtime.Cpu, i: u64, lo: u64, hi: u64) {
+    cpu.set_xmm_lo(i, lo)
+    cpu.set_xmm_hi(i, hi)
+}
+
+priv fn get_xmm_lo(cpu: lysis.runtime.Cpu, i: u64) -> u64 {
+    cpu.xmm_lo(i)
+}
+
+priv fn get_xmm_hi(cpu: lysis.runtime.Cpu, i: u64) -> u64 {
+    cpu.xmm_hi(i)
+}
+
+priv fn set_ymm_upper(mut cpu: lysis.runtime.Cpu, i: u64, lo: u64, hi: u64) {
+    cpu.words[56 + i * 2] = lo
+    cpu.words[56 + i * 2 + 1] = hi
+}
+
+priv fn get_ymm_upper_lo(cpu: lysis.runtime.Cpu, i: u64) -> u64 {
+    cpu.words[56 + i * 2]
+}
+
+priv fn get_ymm_upper_hi(cpu: lysis.runtime.Cpu, i: u64) -> u64 {
+    cpu.words[56 + i * 2 + 1]
+}
+
+test "movaps reg-reg copies 128 bits, preserves ymm upper" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x1111222233334444, 0x5555666677778888)
+            set_xmm(mut cpu, 0, 0, 0)
+            set_ymm_upper(mut cpu, 0, 0xAAAA, 0xBBBB)
+            let n = mk(.Movaps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x1111222233334444
+            assert get_xmm_hi(cpu, 0) == 0x5555666677778888
+            assert get_ymm_upper_lo(cpu, 0) == 0xAAAA
+        }
+    }
+}
+
+test "addps adds four floats" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            // [1.0, 2.0] low and [3.0, 4.0] high
+            set_xmm(mut cpu, 0, 0x400000003F800000, 0x4080000040400000)
+            // [10.0, 20.0], [30.0, 40.0]
+            set_xmm(mut cpu, 1, 0x41A0000041200000, 0x4220000041F00000)
+            let n = mk(.Addps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x41B0000041300000
+            assert get_xmm_hi(cpu, 0) == 0x4230000042040000
+        }
+    }
+}
+
+test "movups xmm0, [rdi] loads and prints output" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0, 0x400000003F800000)
+            lysis.runtime.write_u64(data, 8, 0x4080000040400000)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base)
+            let m = memop(.Rdi, 0, 16)
+            let n = mk(.Movups, [xmm(0), m, xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x400000003F800000
+            assert get_xmm_hi(cpu, 0) == 0x4080000040400000
+        }
+    }
+}
+
+test "movups [rdi], xmm0 stores 16 bytes" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base)
+            set_xmm(mut cpu, 0, 0x1122334455667788, 0x99AABBCCDDEEFF00)
+            let m = memop(.Rdi, 0, 16)
+            let n = mk(.Movups, [m, xmm(0), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert lysis.runtime.read_u64(data, 0) == 0x1122334455667788
+            assert lysis.runtime.read_u64(data, 8) == 0x99AABBCCDDEEFF00
+        }
+    }
+}
+
+test "addss legacy preserves upper bits of dest" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0xDEADBEEF3F800000, 0xCAFEBABE12345678)
+            set_xmm(mut cpu, 1, 0x0000000040000000, 0x0)
+            let n = mk(.Addss, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0xDEADBEEF40400000
+            assert get_xmm_hi(cpu, 0) == 0xCAFEBABE12345678
+        }
+    }
+}
+
+test "vex vaddss 3-operand copies upper from src1 and zeros ymm upper" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0, 0)
+            set_xmm(mut cpu, 1, 0xAAAA00003F800000, 0xBBBBCCCCDDDDEEEE)
+            set_xmm(mut cpu, 2, 0x0000000040000000, 0x0)
+            set_ymm_upper(mut cpu, 0, 0x1234, 0x5678)
+            let n = mk_vex(.Addss, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false)
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0xAAAA000040400000
+            assert get_xmm_hi(cpu, 0) == 0xBBBBCCCCDDDDEEEE
+            assert get_ymm_upper_lo(cpu, 0) == 0
+            assert get_ymm_upper_hi(cpu, 0) == 0
+        }
+    }
+}
+
+test "minps NaN and zero semantics follow x86" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            // a = [1.0, NaN, 2.0, 0.0], b = [2.0, 5.0, -1.0, -0.0]
+            set_xmm(mut cpu, 0, 0x7FC000003F800000, 0x0000000040000000)
+            set_xmm(mut cpu, 1, 0x40A0000040000000, 0x80000000BF800000)
+            let n = mk(.Minps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            // lane0 min(1,2)=1; lane1 NaN->b=5; lane2 min(2,-1)=-1; lane3 min(+0,-0)=-0
+            assert get_xmm_lo(cpu, 0) == 0x40A000003F800000
+            assert get_xmm_hi(cpu, 0) == 0x80000000BF800000
+        }
+    }
+}
+
+test "cmpps imm predicates" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x400000003F800000, 0x4080000040400000) // 1,2,3,4
+            set_xmm(mut cpu, 1, 0x400000003F800000, 0x4040000040800000) // 1,2,4,3
+            let n = mk(.Cmpps, [xmm(0), xmm(1), immo(0), xmm(0)], 3)
+            assert run_insn(n, mut cpu)
+            // eq: lane0 true, lane1 true, lane2 false, lane3 false
+            assert get_xmm_lo(cpu, 0) == 0xFFFFFFFFFFFFFFFF
+            assert get_xmm_hi(cpu, 0) == 0x0
+        }
+    }
+}
+
+test "vaddps ymm adds both halves" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x400000003F800000, 0x4080000040400000) // 1,2,3,4
+            set_ymm_upper(mut cpu, 1, 0x40C0000040A00000, 0x4100000040E00000) // 5,6,7,8
+            set_xmm(mut cpu, 2, 0x7F8000007F800000, 0x7F80000041000000) // 10,10,10,10? use simple
+            // Use 1.0 everywhere for easy expectation: 0x3F800000
+            set_xmm(mut cpu, 2, 0x3F8000003F800000, 0x3F8000003F800000)
+            set_ymm_upper(mut cpu, 2, 0x3F8000003F800000, 0x3F8000003F800000)
+            let n = mk_vex(.Addps, [ymm(0), ymm(1), ymm(2), ymm(0)], 3, true)
+            assert run_insn(n, mut cpu)
+            // +1 each: 2,3,4,5 ; 6,7,8,9
+            assert get_xmm_lo(cpu, 0) == 0x4040000040000000
+            assert get_xmm_hi(cpu, 0) == 0x40A0000040800000
+            assert get_ymm_upper_lo(cpu, 0) == 0x40E0000040C00000
+            assert get_ymm_upper_hi(cpu, 0) == 0x4110000041000000
+        }
+    }
+}
+
+test "comiss sets x86-compatible nzcv (less, equal, greater, unordered)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // 1.0 vs 2.0 → less: nibble 0
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x3F800000, 0)
+            set_xmm(mut cpu, 1, 0x40000000, 0)
+            let n = mk(.Comiss, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(n, mut cpu)
+            assert (cpu.nzcv() >> 28) == 0
+            // equal: 6
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x3F800000, 0)
+            set_xmm(mut cpu2, 1, 0x3F800000, 0)
+            assert run_insn(mk(.Comiss, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert (cpu2.nzcv() >> 28) == 6
+            // greater: 2
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0x40000000, 0)
+            set_xmm(mut cpu3, 1, 0x3F800000, 0)
+            assert run_insn(mk(.Comiss, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert (cpu3.nzcv() >> 28) == 2
+            // unordered: 4
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 0, 0x7FC00000, 0)
+            set_xmm(mut cpu4, 1, 0x3F800000, 0)
+            assert run_insn(mk(.Ucomiss, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu4)
+            assert (cpu4.nzcv() >> 28) == 4
+        }
+    }
+}
+
+test "cvt: cvtsi2ss, cvttss2si, cvtps2pd, cvtpd2ps, cvtdq2ps, cvtps2dq" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // cvtsi2ss xmm0, eax with eax=42
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 42)
+            set_xmm(mut cpu, 0, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+            let n = mk(.Cvtsi2ss, [xmm(0), regop(.Rax), xmm(0), xmm(0)], 2)
+            let p = pnone()
+            let ins = lysis.ir.Insn { len: 4, nops: 2, src_size: 0, op: .Cvtsi2ss, cc: .E, prefix: p, ops: [xmm(0), regop(.Rax), xmm(0), xmm(0)], imm: 0, disp: 0, rip: 0x1000 }
+            assert run_insn(ins, mut cpu)
+            // 42.0f = 0x42280000; upper preserved
+            assert (get_xmm_lo(cpu, 0) & 0xFFFFFFFF) == 0x42280000
+            assert get_xmm_hi(cpu, 0) == 0xFFFFFFFFFFFFFFFF
+            let _ = n
+
+            // cvttss2si eax, xmm0 where xmm0 = -2.9f = 0xC039999A -> -2
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0xC039999A, 0)
+            let ins2 = lysis.ir.Insn { len: 4, nops: 2, src_size: 0, op: .Cvttss2si, cc: .E, prefix: p, ops: [regop(.Rax), xmm(0), xmm(0), xmm(0)], imm: 0, disp: 0, rip: 0x1000 }
+            assert run_insn(ins2, mut cpu2)
+            assert cpu2.gpr(0) == 0xFFFFFFFE
+
+            // cvtps2pd xmm0, xmm1 with [1.0, 2.0] → [1.0d, 2.0d]
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 1, 0x400000003F800000, 0)
+            let ins3 = mk(.Cvtps2pd, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(ins3, mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0x3FF0000000000000
+            assert get_xmm_hi(cpu3, 0) == 0x4000000000000000
+
+            // cvtpd2ps xmm0, xmm1 [1.0d, 2.0d] → [1.0f, 2.0f, 0, 0]
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 1, 0x3FF0000000000000, 0x4000000000000000)
+            let ins4 = mk(.Cvtpd2ps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(ins4, mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x400000003F800000
+            assert get_xmm_hi(cpu4, 0) == 0
+
+            // cvtdq2ps xmm0, xmm1 [-1, 2, 3, 4] → floats
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 1, 0x00000002FFFFFFFF, 0x0000000400000003)
+            let ins5 = mk(.Cvtdq2ps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(ins5, mut cpu5)
+            assert get_xmm_lo(cpu5, 0) == 0x40000000BF800000
+            assert get_xmm_hi(cpu5, 0) == 0x4080000040400000
+
+            // cvtps2dq xmm0, xmm1 [1.5, 2.5, -1.5, -2.5] → [2, 2, -2, -2] (nearest even)
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 1, 0x402000003FC00000, 0xC0200000BFC00000)
+            let ins6 = mk(.Cvtps2dq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(ins6, mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0x0000000200000002
+            assert get_xmm_hi(cpu6, 0) == 0xFFFFFFFEFFFFFFFE
+
+            // cvttps2dq xmm0, xmm1 [1.9, -1.9] → 1, -1
+            let cpu7 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu7, 1, 0xBFF333333FF33333, 0)
+            let ins7 = mk(.Cvttps2dq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(ins7, mut cpu7)
+            assert (get_xmm_lo(cpu7, 0) & 0xFFFFFFFF) == 1
+            assert ((get_xmm_lo(cpu7, 0) >> 32) & 0xFFFFFFFF) == 0xFFFFFFFF
+        }
+    }
+}
+
+test "packed integer: padd/psub/pmull/pmaddwd/pcmpeq/pcmpgt/pabs/minmax" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // paddb: bytes [1,2,3,4,5,6,7,8] + [10..] = [11..]
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x0807060504030201, 0)
+            set_xmm(mut cpu, 1, 0x0101010101010101, 0x0101010101010101)
+            let ins = mk(.Paddb, [xmm(0), xmm(1), xmm(0), xmm(0)], 2)
+            assert run_insn(ins, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x0908070605040302
+            assert get_xmm_hi(cpu, 0) == 0x0101010101010101
+
+            // pmullw: 4 * 5 = 20
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x0004000400040004, 0)
+            set_xmm(mut cpu2, 1, 0x0005000500050005, 0)
+            assert run_insn(mk(.Pmullw, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x0014001400140014
+
+            // pmaddwd: [1,2,3,4] * [5,6,7,8] = [5+12, 21+32] = [17, 53]
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0x0004000300020001, 0)
+            set_xmm(mut cpu3, 1, 0x0008000700060005, 0)
+            assert run_insn(mk(.Pmaddwd, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert (get_xmm_lo(cpu3, 0) & 0xFFFFFFFF) == 17
+            assert ((get_xmm_lo(cpu3, 0) >> 32) & 0xFFFFFFFF) == 53
+            assert get_xmm_hi(cpu3, 0) == 0
+
+            // pcmpeqd: [1,2] == [1,3] → [-1, 0]
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 0, 0x0000000200000001, 0)
+            set_xmm(mut cpu4, 1, 0x0000000300000001, 0)
+            assert run_insn(mk(.Pcmpeqd, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x00000000FFFFFFFF
+
+            // pabsd: -5 -> 5
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 0, 0, 0)
+            set_xmm(mut cpu5, 1, 0xFFFFFFFB00000005, 0)
+            assert run_insn(mk(.Pabsd, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu5)
+            assert get_xmm_lo(cpu5, 0) == 0x0000000500000005
+
+            // pminsw: signed min
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 0, 0xFFFFFFFE00000005, 0)
+            set_xmm(mut cpu6, 1, 0x0000000100000003, 0)
+            assert run_insn(mk(.Pminsw, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0xFFFFFFFE00000003
+        }
+    }
+}
+
+test "pack/unpack: packuswb, punpcklbw, punpckhqdq" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // punpcklbw: interleave low bytes
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x0F0E0D0C0B0A0908, 0)
+            set_xmm(mut cpu, 1, 0x1F1E1D1C1B1A1918, 0)
+            assert run_insn(mk(.Punpcklbw, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x1B0B1A0A19091808
+
+            // packuswb: 8H src1 (low half) + 8H src2 (high half) saturated to bytes
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x0004000300020001, 0x0008000700060005)
+            set_xmm(mut cpu2, 1, 0x000C000B000A0009, 0x0010000F000E000D)
+            assert run_insn(mk(.Packuswb, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x0807060504030201
+            assert get_xmm_hi(cpu2, 0) == 0x100F0E0D0C0B0A09
+
+            // punpckhqdq
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0xAAAAAAAAAAAAAAAA, 0xBBBBBBBBBBBBBBBB)
+            set_xmm(mut cpu3, 1, 0x1111111111111111, 0x2222222222222222)
+            assert run_insn(mk(.Punpckhqdq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0xBBBBBBBBBBBBBBBB
+            assert get_xmm_hi(cpu3, 0) == 0x2222222222222222
+        }
+    }
+}
+
+test "shifts: pslld/psrld/psrad imm, psllw reg, pslldq/psrldq, palignr" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x0000000100000001, 0x0000000100000001)
+            assert run_insn(mk(.Pslld, [xmm(0), immo(4), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x0000001000000010
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x8000000080000000, 0)
+            assert run_insn(mk(.Psrad, [xmm(0), immo(4), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0xF8000000F8000000
+
+            // psllw with xmm count = 2
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0x0001000200030004, 0)
+            set_xmm(mut cpu3, 1, 2, 0)
+            assert run_insn(mk(.Psllw, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0x00040008000C0010
+
+            // pslldq/psrldq
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 0, 0x0102030405060708, 0x090A0B0C0D0E0F10)
+            assert run_insn(mk(.Pslldq, [xmm(0), immo(2), xmm(0), xmm(0)], 2), mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x0304050607080000
+            assert get_xmm_hi(cpu4, 0) == 0x0B0C0D0E0F100102
+
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 0, 0x0102030405060708, 0x090A0B0C0D0E0F10)
+            assert run_insn(mk(.Psrldq, [xmm(0), immo(3), xmm(0), xmm(0)], 2), mut cpu5)
+            assert get_xmm_lo(cpu5, 0) == 0x0E0F100102030405
+            assert get_xmm_hi(cpu5, 0) == 0x000000090A0B0C0D
+
+            // palignr xmm0, xmm1, 8: concat(dst, src) >> 8 bytes
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 0, 0x1111111111111111, 0x2222222222222222)
+            set_xmm(mut cpu6, 1, 0x3333333333333333, 0x4444444444444444)
+            assert run_insn(mk(.Palignr, [xmm(0), xmm(1), immo(8), xmm(0)], 3), mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0x4444444444444444
+            assert get_xmm_hi(cpu6, 0) == 0x1111111111111111
+        }
+    }
+}
+
+
+
+test "shuffles: pshufd, pshufb, pshuflw, shufps, shufpd, unpcklps" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // pshufd 0x1B reverses lanes [1,2,3,4] → [4,3,2,1]
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x400000003F800000, 0x4080000040400000) // lanes [1,2,3,4]
+            assert run_insn(mk(.Pshufd, [xmm(0), xmm(1), immo(0x1B), xmm(0)], 3), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x4040000040800000
+            assert get_xmm_hi(cpu, 0) == 0x3F80000040000000
+
+            // pshufb: table low bytes 08..0F; index picks with zeros
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x0F0E0D0C0B0A0908, 0x1716151413121110)
+            set_xmm(mut cpu2, 1, 0x8006FF048002FF00, 0x8080808080808080)
+            assert run_insn(mk(.Pshufb, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x000E000C000A0008
+            assert get_xmm_hi(cpu2, 0) == 0
+
+            // pshuflw 0x1B reverses low 4 words, keeps high words
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0x0004000300020001, 0x0008000700060005)
+            assert run_insn(mk(.Pshuflw, [xmm(0), immo(0x1B), xmm(0), xmm(0)], 2), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0x0001000200030004
+            assert get_xmm_hi(cpu3, 0) == 0x0008000700060005
+
+            // shufps 0x1B with tiny lane ids
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 0, 0x000000A1000000A0, 0x000000A3000000A2)
+            set_xmm(mut cpu4, 1, 0x000000B1000000B0, 0x000000B3000000B2)
+            assert run_insn(mk(.Shufps, [xmm(0), xmm(1), immo(0x1B), xmm(0)], 3), mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x000000A2000000A3
+            assert get_xmm_hi(cpu4, 0) == 0x000000B0000000B1
+
+            // shufpd imm=1: lane0 = dst[1], lane1 = src[0]
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 0, 0xD0, 0xD1)
+            set_xmm(mut cpu5, 1, 0xE0, 0xE1)
+            assert run_insn(mk(.Shufpd, [xmm(0), xmm(1), immo(1), xmm(0)], 3), mut cpu5)
+            assert get_xmm_lo(cpu5, 0) == 0xD1
+            assert get_xmm_hi(cpu5, 0) == 0xE0
+
+            // unpcklps: [A0,A1,A2,A3] with [B0,B1,B2,B3] → [A0,B0,A1,B1]
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 0, 0x000000A1000000A0, 0x000000A3000000A2)
+            set_xmm(mut cpu6, 1, 0x000000B1000000B0, 0x000000B3000000B2)
+            assert run_insn(mk(.Unpcklps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0x000000B0000000A0
+            assert get_xmm_hi(cpu6, 0) == 0x000000B1000000A1
+        }
+    }
+}
+
+test "movmskps, pmovmskb, ptest, pinsrb/pextrd, insertps" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x3F800000BF800000, 0x3F800000BF800000)
+            assert run_insn(mk(.Movmskps, [regop(.Rax), xmm(0), xmm(0), xmm(0)], 2), mut cpu)
+            assert cpu.gpr(0) == 5
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x0000008000800080, 0)
+            assert run_insn(mk(.Pmovmskb, [regop(.Rax), xmm(0), xmm(0), xmm(0)], 2), mut cpu2)
+            assert cpu2.gpr(0) == 0x15
+
+            // ptest: dst&src == 0, (~dst)&src != 0 → Z=1, CF=0 → nibble 6
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0x0F, 0)
+            set_xmm(mut cpu3, 1, 0xF0, 0)
+            assert run_insn(mk(.Ptest, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert (cpu3.nzcv() >> 28) == 6
+            // ptest: A != 0 (ZF=0), B == 0 (CF=1 → ARM C=0) → nibble 0
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 0, 0xFF, 0)
+            set_xmm(mut cpu4, 1, 0x0F, 0)
+            assert run_insn(mk(.Ptest, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu4)
+            assert (cpu4.nzcv() >> 28) == 0
+
+            // pinsrb xmm0, eax, 2 with eax=0xAB
+            let cpu5 = lysis.runtime.Cpu.new()
+            cpu5.set_gpr(0, 0xAB)
+            assert run_insn(mk(.Pinsrb, [xmm(0), regop(.Rax), immo(2), xmm(0)], 3), mut cpu5)
+            assert (get_xmm_lo(cpu5, 0) & 0xFFFFFFFF) == 0x00AB0000
+
+            // pextrd eax, xmm1, 2
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 1, 0x2222222211111111, 0x4444444433333333)
+            assert run_insn(mk(.Pextrd, [regop(.Rax), xmm(1), immo(2), xmm(0)], 3), mut cpu6)
+            assert cpu6.gpr(0) == 0x33333333
+
+            // insertps imm 0x61: count_s=1, count_d=2, zero lane0
+            let cpu7 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu7, 0, 0x0000004400000333, 0x0000011100000222)
+            set_xmm(mut cpu7, 1, 0, 0xCC)
+            assert run_insn(mk(.Insertps, [xmm(0), xmm(1), immo(0x61), xmm(0)], 3), mut cpu7)
+            assert get_xmm_lo(cpu7, 0) == 0x000000CC00000000
+            assert get_xmm_hi(cpu7, 0) == 0x0000011100000222
+        }
+    }
+}
+
+test "blend, round, dpp, hadd/hsub, addsub" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // blendps imm 0b0101
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x000000A1000000A0, 0x000000A3000000A2)
+            set_xmm(mut cpu, 1, 0x000000B1000000B0, 0x000000B3000000B2)
+            assert run_insn(mk(.Blendps, [xmm(0), xmm(1), immo(5), xmm(0)], 3), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x000000A1000000B0
+            assert get_xmm_hi(cpu, 0) == 0x000000A3000000B2
+
+            // pblendw imm 0b1010
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x0002000100040003, 0x0006000500080007)
+            let im = immo(0xA)
+            let _ = im
+            // Use words [1,2,3,4,5,6,7,8] in src2 (xmm1 would need dst old = xmm0)
+            set_xmm(mut cpu2, 0, 0x0004000300020001, 0x0008000700060005)
+            set_xmm(mut cpu2, 1, 0x000C000B000A0009, 0x0010000F000E000D)
+            assert run_insn(mk(.Pblendw, [xmm(0), xmm(1), immo(0xA), xmm(0)], 3), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x000C0003000A0001
+            assert get_xmm_hi(cpu2, 0) == 0x0008000700060005
+
+            // pblendvb implicit xmm0 mask
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0xFF, 0)
+            set_xmm(mut cpu3, 1, 0x2211, 0)
+            set_xmm(mut cpu3, 2, 0x4433, 0)
+            assert run_insn(mk(.Pblendvb, [xmm(1), xmm(2), xmm(0), xmm(0)], 2), mut cpu3)
+            assert (get_xmm_lo(cpu3, 1) & 0xFFFF) == 0x2233
+
+            // roundps imm 5: floor (bit2=1 selects imm mode 1)
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 1, 0x402000003FC00000, 0xC0200000BFC00000) // 1.5,2.5,-1.5,-2.5
+            assert run_insn(mk(.Roundps, [xmm(0), xmm(1), immo(5), xmm(0)], 3), mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x400000003F800000
+            assert get_xmm_hi(cpu4, 0) == 0xC0400000C0000000
+
+            // dpps imm 0x0F: sum 1*5+2*6+3*7+4*8 = 70 in lane0
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 0, 0x400000003F800000, 0x4080000040400000)
+            set_xmm(mut cpu5, 1, 0x40C0000040A00000, 0x4100000040E00000)
+            let _ = cpu5
+            // dpps uses dst as src1; reload properly: use dst = [1,2,3,4], src = [5,6,7,8]
+            set_xmm(mut cpu5, 0, 0x400000003F800000, 0x4080000040400000)
+            set_xmm(mut cpu5, 1, 0x40C0000040A00000, 0x4100000040E00000)
+            assert run_insn(mk(.Dpps, [xmm(0), xmm(1), immo(0x0F), xmm(0)], 3), mut cpu5)
+            assert (get_xmm_lo(cpu5, 0) & 0xFFFFFFFF) == 0x428C0000
+            assert ((get_xmm_lo(cpu5, 0) >> 32) & 0xFFFFFFFF) == 0
+            assert get_xmm_hi(cpu5, 0) == 0
+
+            // haddps: [1,2,3,4] + [10,20,30,40] → [3,30,7,70]
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 0, 0x400000003F800000, 0x4080000040400000)
+            set_xmm(mut cpu6, 1, 0x41A0000041200000, 0x4220000041F00000)
+            assert run_insn(mk(.Haddps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0x41F0000040400000
+            assert get_xmm_hi(cpu6, 0) == 0x428C000040E00000
+
+            // hsubps: [1-2, 10-20, 3-4, 30-40]
+            let cpu7 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu7, 0, 0x400000003F800000, 0x4080000040400000)
+            set_xmm(mut cpu7, 1, 0x41A0000041200000, 0x4220000041F00000)
+            assert run_insn(mk(.Hsubps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu7)
+            assert get_xmm_lo(cpu7, 0) == 0xC1200000BF800000
+            assert get_xmm_hi(cpu7, 0) == 0xC1200000BF800000
+
+            // addsubps: [1-10, 2+20, 3-30, 4+40]
+            let cpu8 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu8, 0, 0x400000003F800000, 0x4080000040400000)
+            set_xmm(mut cpu8, 1, 0x41A0000041200000, 0x4220000041F00000)
+            assert run_insn(mk(.Addsubps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu8)
+            assert get_xmm_lo(cpu8, 0) == 0x41B00000C1100000
+            assert get_xmm_hi(cpu8, 0) == 0x42300000C1D80000
+        }
+    }
+}
+
+
+test "movd/movq between gpr and xmm" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0x12345678)
+            set_xmm(mut cpu, 0, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+            assert run_insn(mk(.Movd, [xmm(0), regop(.Rax), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x12345678
+            assert get_xmm_hi(cpu, 0) == 0
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(0, 0x1122334455667788)
+            assert run_insn(mk(.Movq, [xmm(0), regop(.Rax), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x1122334455667788
+            assert get_xmm_hi(cpu2, 0) == 0
+
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 1, 0xAABBCCDD11223344, 0xEEFF)
+            assert run_insn(mk(.Movd, [regop(.Rax), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert cpu3.gpr(0) == 0x11223344
+            assert run_insn(mk(.Movq, [regop(.Rax), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert cpu3.gpr(0) == 0xAABBCCDD11223344
+        }
+    }
+}
+
+test "movss memory load/store and addps memory operand" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0, 0x400000003FC00000) // 1.5f, 2.0f
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base)
+            set_xmm(mut cpu, 0, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+            assert run_insn(mk(.Movss, [xmm(0), memop(.Rdi, 0, 4), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x3FC00000
+            assert get_xmm_hi(cpu, 0) == 0
+            // store movss [rdi], xmm0
+            assert run_insn(mk(.Movss, [memop(.Rdi, 8, 4), xmm(0), xmm(0), xmm(0)], 2), mut cpu)
+            assert (lysis.runtime.read_u64(data, 8) & 0xFFFFFFFF) == 0x3FC00000
+
+            // addps xmm0, [rdi] with [1,2,3,4] + [10,20,30,40]
+            lysis.runtime.write_u64(data, 16, 0x41A0000041200000)
+            lysis.runtime.write_u64(data, 24, 0x4220000041F00000)
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(7, data.base)
+            set_xmm(mut cpu2, 0, 0x400000003F800000, 0x4080000040400000)
+            assert run_insn(mk(.Addps, [xmm(0), memop(.Rdi, 16, 16), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x41B0000041300000
+            assert get_xmm_hi(cpu2, 0) == 0x4230000042040000
+        }
+    }
+}
+
+test "avx broadcasts, insert/extract f128, vzeroupper, vpermilps" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // vbroadcastss ymm0, xmm1 (lane0 = 5.0)
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x40A00000, 0)
+            assert run_insn(mk_vex(.Vbroadcastss, [ymm(0), xmm(1), xmm(0), xmm(0)], 2, true), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x40A0000040A00000
+            assert get_xmm_hi(cpu, 0) == 0x40A0000040A00000
+            assert get_ymm_upper_lo(cpu, 0) == 0x40A0000040A00000
+            assert get_ymm_upper_hi(cpu, 0) == 0x40A0000040A00000
+
+            // vbroadcastsd ymm0, xmm1
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 1, 0x4014000000000000, 0)
+            assert run_insn(mk_vex(.Vbroadcastsd, [ymm(0), xmm(1), xmm(0), xmm(0)], 2, true), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x4014000000000000
+            assert get_xmm_hi(cpu2, 0) == 0x4014000000000000
+            assert get_ymm_upper_lo(cpu2, 0) == 0x4014000000000000
+            assert get_ymm_upper_hi(cpu2, 0) == 0x4014000000000000
+
+            // vinsertf128 ymm0, ymm1, xmm2, 1
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 1, 0x1111, 0x2222)
+            set_ymm_upper(mut cpu3, 1, 0x3333, 0x4444)
+            set_xmm(mut cpu3, 2, 0x5555, 0x6666)
+            assert run_insn(mk_vex(.Vinsertf128, [ymm(0), ymm(1), xmm(2), immo(1)], 4, true), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0x1111
+            assert get_xmm_hi(cpu3, 0) == 0x2222
+            assert get_ymm_upper_lo(cpu3, 0) == 0x5555
+            assert get_ymm_upper_hi(cpu3, 0) == 0x6666
+
+            // vextractf128 xmm0, ymm1, 1
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 1, 0x1111, 0x2222)
+            set_ymm_upper(mut cpu4, 1, 0x3333, 0x4444)
+            set_ymm_upper(mut cpu4, 0, 0x9999, 0xAAAA)
+            assert run_insn(mk_vex(.Vextractf128, [xmm(0), ymm(1), immo(1), xmm(0)], 3, true), mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x3333
+            assert get_xmm_hi(cpu4, 0) == 0x4444
+            assert get_ymm_upper_lo(cpu4, 0) == 0
+
+            // vzeroupper clears ymm upper but preserves xmm
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 0, 0xAAAA, 0xBBBB)
+            set_ymm_upper(mut cpu5, 0, 0xCCCC, 0xDDDD)
+            set_ymm_upper(mut cpu5, 7, 0xEEEE, 0xFFFF)
+            assert run_insn(mk_vex(.Vzeroupper, [ymm(0), ymm(0), ymm(0), ymm(0)], 0, true), mut cpu5)
+            assert get_xmm_lo(cpu5, 0) == 0xAAAA
+            assert get_ymm_upper_lo(cpu5, 0) == 0
+            assert get_ymm_upper_hi(cpu5, 0) == 0
+            assert get_ymm_upper_lo(cpu5, 7) == 0
+
+            // vpermilps xmm0, xmm1, imm 0x1B (reverse lanes)
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 1, 0x400000003F800000, 0x4080000040400000)
+            assert run_insn(mk_vex(.Vpermilps, [xmm(0), xmm(1), immo(0x1B), xmm(0)], 3, false), mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0x4040000040800000
+            assert get_xmm_hi(cpu6, 0) == 0x3F80000040000000
+        }
+    }
+}
+
+test "FMA forms and AVX 128 upper zeroing" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // vfmadd231ps xmm0, xmm1, xmm2: dst = src1*src2 + dst = 2*3+1 = 7
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x3F8000003F800000, 0x3F8000003F800000)
+            set_xmm(mut cpu, 1, 0x4000000040000000, 0x4000000040000000)
+            set_xmm(mut cpu, 2, 0x4040000040400000, 0x4040000040400000)
+            set_ymm_upper(mut cpu, 0, 0x1234, 0x5678)
+            assert run_insn(mk_vex(.Vfmadd231ps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x40E0000040E00000
+            assert get_xmm_hi(cpu, 0) == 0x40E0000040E00000
+            assert get_ymm_upper_lo(cpu, 0) == 0
+
+            // vfmadd132ps: dst*dst? = dst*src2 + src1 = 1*3+2 = 5
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x3F8000003F800000, 0x3F8000003F800000)
+            set_xmm(mut cpu2, 1, 0x4000000040000000, 0x4000000040000000)
+            set_xmm(mut cpu2, 2, 0x4040000040400000, 0x4040000040400000)
+            assert run_insn(mk_vex(.Vfmadd132ps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x40A0000040A00000
+
+            // vfmadd213ps: src1*dst + src2 = 2*1+3 = 5
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 0, 0x3F8000003F800000, 0x3F8000003F800000)
+            set_xmm(mut cpu3, 1, 0x4000000040000000, 0x4000000040000000)
+            set_xmm(mut cpu3, 2, 0x4040000040400000, 0x4040000040400000)
+            assert run_insn(mk_vex(.Vfmadd213ps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0x40A0000040A00000
+
+            // vfmsub132ps: dst*src2 - src1 = 3-2 = 1
+            let cpu4 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu4, 0, 0x3F8000003F800000, 0x3F8000003F800000)
+            set_xmm(mut cpu4, 1, 0x4000000040000000, 0x4000000040000000)
+            set_xmm(mut cpu4, 2, 0x4040000040400000, 0x4040000040400000)
+            assert run_insn(mk_vex(.Vfmsub132ps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu4)
+            assert get_xmm_lo(cpu4, 0) == 0x3F8000003F800000
+
+            // vfnmadd132ps: -(dst*src2) + src1 = -3+2 = -1
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 0, 0x3F8000003F800000, 0x3F8000003F800000)
+            set_xmm(mut cpu5, 1, 0x4000000040000000, 0x4000000040000000)
+            set_xmm(mut cpu5, 2, 0x4040000040400000, 0x4040000040400000)
+            assert run_insn(mk_vex(.Vfnmadd132ps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu5)
+            assert get_xmm_lo(cpu5, 0) == 0xBF800000BF800000
+
+            // VEX 128 addps zeroes bits 255:128 of dst
+            let cpu6 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu6, 0, 0, 0)
+            set_xmm(mut cpu6, 1, 0x400000003F800000, 0x4080000040400000)
+            set_xmm(mut cpu6, 2, 0x400000003F800000, 0x4080000040400000)
+            set_ymm_upper(mut cpu6, 0, 0xDEAD, 0xBEEF)
+            assert run_insn(mk_vex(.Addps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu6)
+            assert get_xmm_lo(cpu6, 0) == 0x4080000040000000
+            assert get_xmm_hi(cpu6, 0) == 0x4100000040C00000
+            assert get_ymm_upper_lo(cpu6, 0) == 0
+        }
+    }
+}
+
+test "pmovsx/pmovzx widening" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0xFD02FE007F8001FF, 0)
+            assert run_insn(mk(.Pmovsxbw, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x007FFF800001FFFF
+            assert get_xmm_hi(cpu, 0) == 0xFFFD0002FFFE0000
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 1, 0xFD02FE007F8001FF, 0)
+            assert run_insn(mk(.Pmovzxbw, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x007F0080000100FF
+            assert get_xmm_hi(cpu2, 0) == 0x00FD000200FE0000
+
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 1, 0x00000005FFFFFFFE, 0)
+            assert run_insn(mk(.Pmovsxdq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0xFFFFFFFFFFFFFFFE
+            assert get_xmm_hi(cpu3, 0) == 0x0000000000000005
+        }
+    }
+}
+
+test "movsldup/movshdup/movddup, ldmxcsr/stmxcsr, prefetch" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x400000003F800000, 0x4080000040400000) // 1,2,3,4
+            assert run_insn(mk(.Movsldup, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x3F8000003F800000
+            assert get_xmm_hi(cpu, 0) == 0x4040000040400000
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 1, 0x400000003F800000, 0x4080000040400000)
+            assert run_insn(mk(.Movshdup, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x4000000040000000
+            assert get_xmm_hi(cpu2, 0) == 0x4080000040800000
+
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 1, 0x3FF0000000000000, 0x4000000000000000)
+            assert run_insn(mk(.Movddup, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0x3FF0000000000000
+            assert get_xmm_hi(cpu3, 0) == 0x3FF0000000000000
+
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0, 0x1F80)
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(7, data.base)
+            assert run_insn(mk(.Ldmxcsr, [memop(.Rdi, 0, 4), xmm(0), xmm(0), xmm(0)], 1), mut cpu4)
+            assert cpu4.mxcsr() == 0x1F80
+            assert run_insn(mk(.Stmxcsr, [memop(.Rdi, 8, 4), xmm(0), xmm(0), xmm(0)], 1), mut cpu4)
+            assert (lysis.runtime.read_u64(data, 8) & 0xFFFFFFFF) == 0x1F80
+
+            assert run_insn(mk(.Prefetch, [memop(.Rdi, 0, 4), xmm(0), xmm(0), xmm(0)], 1), mut cpu4)
+        }
+    }
+}
+
+test "cvtdq2pd, cvtpd2dq, cvttpd2dq, pinsrw/pextrw" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x0000000200000001, 0)
+            assert run_insn(mk(.Cvtdq2pd, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x3FF0000000000000
+            assert get_xmm_hi(cpu, 0) == 0x4000000000000000
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 1, 0x3FF8000000000000, 0x4004000000000000) // 1.5, 2.5
+            assert run_insn(mk(.Cvtpd2dq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x0000000200000002
+            assert get_xmm_hi(cpu2, 0) == 0
+
+            let cpu3 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu3, 1, 0x3FFE666666666666, 0xBFFE666666666666) // 1.9, -1.9
+            assert run_insn(mk(.Cvttpd2dq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu3)
+            assert get_xmm_lo(cpu3, 0) == 0xFFFFFFFF00000001
+            assert get_xmm_hi(cpu3, 0) == 0
+
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(0, 0x1234)
+            assert run_insn(mk(.Pinsrw, [xmm(0), regop(.Rax), immo(3), xmm(0)], 3), mut cpu4)
+            assert (get_xmm_lo(cpu4, 0) >> 48) == 0x1234
+            let cpu5 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu5, 1, 0x2222111100003333, 0)
+            assert run_insn(mk(.Pextrw, [regop(.Rax), xmm(1), immo(2), xmm(0)], 3), mut cpu5)
+            assert cpu5.gpr(0) == 0x1111
+        }
+    }
+}
+
+test "minps with memory operand and VEX maxps NaN semantics" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            // b = [2.0, 5.0, -1.0, -0.0]
+            lysis.runtime.write_u64(data, 0, 0x40A0000040000000)
+            lysis.runtime.write_u64(data, 8, 0x80000000BF800000)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(7, data.base)
+            // a = [1.0, NaN, 2.0, 0.0]
+            set_xmm(mut cpu, 0, 0x7FC000003F800000, 0x0000000040000000)
+            assert run_insn(mk(.Minps, [xmm(0), memop(.Rdi, 0, 16), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x40A000003F800000
+            assert get_xmm_hi(cpu, 0) == 0x80000000BF800000
+
+            // VEX vmaxps xmm0, xmm1, xmm2 with NaN: max(1, NaN) = NaN (src2)
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 1, 0x000000013F800000, 0)
+            set_xmm(mut cpu2, 2, 0x7FC0000140000000, 0)
+            set_ymm_upper(mut cpu2, 0, 0xAAAA, 0xBBBB)
+            assert run_insn(mk_vex(.Maxps, [xmm(0), xmm(1), xmm(2), xmm(0)], 3, false), mut cpu2)
+            assert (get_xmm_lo(cpu2, 0) & 0xFFFFFFFF) == 0x40000000
+            assert ((get_xmm_lo(cpu2, 0) >> 32) & 0xFFFFFFFF) == 0x7FC00001
+            assert get_ymm_upper_lo(cpu2, 0) == 0
+        }
+    }
+}
+
+test "avx2 256-bit integer paired lanes" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x0000000200000001, 0x0000000400000003)
+            set_ymm_upper(mut cpu, 1, 0x0000000600000005, 0x0000000800000007)
+            set_xmm(mut cpu, 2, 0x0000000100000001, 0x0000000100000001)
+            set_ymm_upper(mut cpu, 2, 0x0000000100000001, 0x0000000100000001)
+            assert run_insn(mk_vex(.Paddd, [ymm(0), ymm(1), ymm(2), ymm(0)], 3, true), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x0000000300000002
+            assert get_xmm_hi(cpu, 0) == 0x0000000500000004
+            assert get_ymm_upper_lo(cpu, 0) == 0x0000000700000006
+            assert get_ymm_upper_hi(cpu, 0) == 0x0000000900000008
+        }
+    }
+}
