@@ -44,14 +44,14 @@ priv fn tc_epilogue(mut b: lysis.emit.CodeBuf) {
 priv fn tc_run_insn(insn: lysis.ir.Insn, mut cpu: lysis.runtime.Cpu) -> lysis.runtime.RunResult
     needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
     let .Some(regv) = lysis.runtime.alloc_code(4096) else {
-        return lysis.runtime.RunResult { ok: false, steps: 0, code_bytes: 0, fault: lysis.runtime.FAULT_ALLOC }
+        return lysis.runtime.RunResult { ok: false, steps: 0, code_bytes: 0, fault: lysis.runtime.FAULT_ALLOC, blocks: 0, hot_blocks: 0, evictions: 0, chain_hits: 0, ibtc_hits: 0, ibtc_misses: 0, generation: 0, meta_count: 0 }
     }
     defer lysis.runtime.free_region(regv)
     let buf = lysis.emit.CodeBuf.new()
     tc_prologue(mut buf)
     let st = tc_state()
     if !lysis.translate.control.translate_control(insn, mut buf, mut st) {
-        return lysis.runtime.RunResult { ok: false, steps: 0, code_bytes: 0, fault: lysis.runtime.FAULT_TRANSLATE }
+        return lysis.runtime.RunResult { ok: false, steps: 0, code_bytes: 0, fault: lysis.runtime.FAULT_TRANSLATE, blocks: 0, hot_blocks: 0, evictions: 0, chain_hits: 0, ibtc_hits: 0, ibtc_misses: 0, generation: 0, meta_count: 0 }
     }
     let epi = buf.len()
     tc_epilogue(mut buf)
@@ -64,7 +64,7 @@ priv fn tc_run_insn(insn: lysis.ir.Insn, mut cpu: lysis.runtime.Cpu) -> lysis.ru
     lysis.runtime.write_code_buf(regv, 0, buf)
     let next = lysis.runtime.call_block(regv, 0, mut cpu)
     cpu.set_rip(next)
-    lysis.runtime.RunResult { ok: true, steps: 1, code_bytes: buf.len(), fault: lysis.runtime.FAULT_NONE }
+    lysis.runtime.RunResult { ok: true, steps: 1, code_bytes: buf.len(), fault: lysis.runtime.FAULT_NONE, blocks: 0, hot_blocks: 0, evictions: 0, chain_hits: 0, ibtc_hits: 0, ibtc_misses: 0, generation: 0, meta_count: 0 }
 }
 
 priv fn tc_insn(
