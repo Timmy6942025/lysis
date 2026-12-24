@@ -1,0 +1,453 @@
+/// Tier-2 optimizer tests: unit tests for each pass on synthetic IR, CFG decoding, hotness
+/// thresholds, and Tier-1 vs Tier-2 execution/benchmark on hot loops.
+namespace lysis.tests.opt
+
+priv fn reg(r: u64) -> lysis.isa.x86.XReg {
+    match lysis.isa.x86.XReg.from_code(r) {
+        .Some(x) => x
+        .None => .Rax
+    }
+}
+
+priv fn mk(code_len: u8, op: lysis.ir.OpKind, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = lysis.opt.ir.blank_insn()
+    i.len = code_len
+    i.op = op
+    i.prefix.op_size = w
+    i.rip = rip
+    i
+}
+
+priv fn mov_rr(d: u64, s: u64, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(3, .Mov, w, rip)
+    i.nops = 2
+    i.ops[0] = .Reg(reg(d))
+    i.ops[1] = .Reg(reg(s))
+    i
+}
+
+priv fn mov_ri(d: u64, v: i64, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(5, .Mov, w, rip)
+    i.nops = 2
+    i.ops[0] = .Reg(reg(d))
+    i.ops[1] = .Imm(v)
+    i
+}
+
+priv fn alu_ri(op: lysis.ir.OpKind, d: u64, v: i64, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(3, op, w, rip)
+    i.nops = 2
+    i.ops[0] = .Reg(reg(d))
+    i.ops[1] = .Imm(v)
+    i
+}
+
+priv fn alu_rr(op: lysis.ir.OpKind, d: u64, s: u64, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(2, op, w, rip)
+    i.nops = 2
+    i.ops[0] = .Reg(reg(d))
+    i.ops[1] = .Reg(reg(s))
+    i
+}
+
+priv fn cmp_ri(d: u64, v: i64, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(3, .Cmp, w, rip)
+    i.nops = 2
+    i.ops[0] = .Reg(reg(d))
+    i.ops[1] = .Imm(v)
+    i
+}
+
+priv fn jcc(cc: lysis.isa.x86.CondCode, rel: i64, rip: u64) -> lysis.ir.Insn {
+    let i = mk(2, .Jcc, 4, rip)
+    i.nops = 1
+    i.ops[0] = .Rel(rel)
+    i.cc = cc
+    i
+}
+
+priv fn ret_insn(rip: u64) -> lysis.ir.Insn {
+    mk(1, .Ret, 4, rip)
+}
+
+priv fn mem_rbp(disp: i64, size: u8) -> lysis.isa.x86.MemOperand {
+    let m = lysis.opt.ir.blank_mem()
+    m.base = .Rbp
+    m.disp = disp
+    m.size = size
+    m
+}
+
+priv fn store_mem(m: lysis.isa.x86.MemOperand, s: u64, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(3, .Mov, w, rip)
+    i.nops = 2
+    i.ops[0] = .Mem(m)
+    i.ops[1] = .Reg(reg(s))
+    i
+}
+
+priv fn load_mem(d: u64, m: lysis.isa.x86.MemOperand, w: u8, rip: u64) -> lysis.ir.Insn {
+    let i = mk(3, .Mov, w, rip)
+    i.nops = 2
+    i.ops[0] = .Reg(reg(d))
+    i.ops[1] = .Mem(m)
+    i
+}
+
+priv fn one_block() -> lysis.opt.ir.Cfg {
+    let c = lysis.opt.ir.Cfg.new()
+    c.nblocks = 1
+    c.blocks[0] = lysis.opt.ir.BlockIr.blank()
+    c.blocks[0].guest_rip = 0x1000
+    c
+}
+
+priv fn put(mut c: lysis.opt.ir.Cfg, idx: u64, ins: lysis.ir.Insn) {
+    c.blocks[0].insns[idx] = lysis.opt.ir.IrInsn.from(ins)
+    if idx + 1 > c.blocks[0].count {
+        c.blocks[0].count = idx + 1
+    }
+}
+
+// sum 1..10 loop snippet (from the Tier-1 tests), 15 bytes at 0x1000:
+// xor eax,eax ; mov ecx,10 ; L: add eax,ecx ; sub ecx,1 ; jnz L ; ret
+priv const SUM10: [u8; 15] = [0x31, 0xC0, 0xB9, 0x0A, 0x00, 0x00, 0x00, 0x01, 0xC8, 0x83, 0xE9, 0x01, 0x75, 0xF9, 0xC3]
+
+// sum 1..N with N = 2000 (also 15 bytes): mov ecx, 2000 at 0x1002
+priv const SUM2000: [u8; 15] = [0x31, 0xC0, 0xB9, 0xD0, 0x07, 0x00, 0x00, 0x01, 0xC8, 0x83, 0xE9, 0x01, 0x75, 0xF9, 0xC3]
+
+// sum 1..200000: mov ecx, 200000 (0x00030D40) at 0x1002
+priv const SUM200K: [u8; 15] = [0x31, 0xC0, 0xB9, 0x40, 0x0D, 0x03, 0x00, 0x01, 0xC8, 0x83, 0xE9, 0x01, 0x75, 0xF9, 0xC3]
+
+// fib(20) iterative loop: eax=a, ecx=b, edx=n, ebx=tmp
+//   mov eax,0; mov ecx,1; mov edx,20
+// L: mov ebx,eax; add ebx,ecx; mov eax,ecx; mov ecx,ebx; sub edx,1; jnz L; ret
+priv const FIB20: [u8; 29] = [
+    0xB8, 0x00, 0x00, 0x00, 0x00,
+    0xB9, 0x01, 0x00, 0x00, 0x00,
+    0xBA, 0x14, 0x00, 0x00, 0x00,
+    0x89, 0xC3,
+    0x01, 0xCB,
+    0x89, 0xC8,
+    0x89, 0xD9,
+    0x83, 0xEA, 0x01,
+    0x75, 0xF3,
+    0xC3,
+]
+
+test "hotness table threshold is 1000 executions" {
+    let t = lysis.opt.hot.HotnessTable.new()
+    let i: u64 = 0
+    while i < 1000 {
+        let _ = t.record(0x1000)
+        i += 1
+    }
+    assert !t.is_hot(0x1000)
+    assert t.hot_now(0x1000)
+    assert t.is_hot(0x1000)
+    assert !t.hot_now(0x1000)
+    assert t.count(0x2000) == 0
+    let _ = t.record(0x2000)
+    assert t.count(0x2000) == 1
+    assert t.count(0x1000) == 1002
+}
+
+test "cfg decodes loop into blocks and marks the back edge" {
+    let c = lysis.opt.ir.Cfg.new()
+    let ok = lysis.opt.cfg.build(SUM10, 0x1000, mut c)
+    assert ok
+    assert c.nblocks == 3
+    assert c.has_loop
+    assert c.blocks[0].in_loop == false
+    assert c.blocks[1].in_loop
+    assert c.blocks[1].is_header
+    assert c.blocks[1].guest_rip == 0x1007
+    assert c.blocks[1].count == 3
+    assert c.blocks[2].guest_rip == 0x100E
+}
+
+test "dead EFLAGS eliminates overwritten producer flags" {
+    let c = one_block()
+    put(mut c, 0, alu_rr(.Add, 0, 1, 4, 0x1000))
+    put(mut c, 1, alu_ri(.Sub, 1, 1, 4, 0x1002))
+    put(mut c, 2, jcc(.Ne, -6, 0x1005))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.dead_flags(mut c, mut stats)
+    assert c.blocks[0].insns[0].flags_dead
+    assert !c.blocks[0].insns[1].flags_dead
+    assert st.flags_elided == 1
+}
+
+test "constant folding collapses mov+alu into one mov" {
+    let c = one_block()
+    put(mut c, 0, mov_ri(0, 5, 4, 0x1000))
+    put(mut c, 1, alu_ri(.Add, 0, 3, 4, 0x1005))
+    put(mut c, 2, alu_ri(.Sub, 1, 1, 4, 0x1008))
+    put(mut c, 3, jcc(.Ne, -6, 0x100B))
+    let st = lysis.opt.pass.run_all(mut c)
+    assert c.blocks[0].insns[1].insn.op is .Mov
+    match c.blocks[0].insns[1].insn.ops[1] {
+        .Imm(v) => assert v == 8
+        _ => assert false
+    }
+    assert c.blocks[0].insns[0].removed
+    assert st.folded >= 2
+}
+
+test "constant cmp+jcc folds to an unconditional jump" {
+    let c = one_block()
+    put(mut c, 0, mov_ri(0, 5, 4, 0x1000))
+    put(mut c, 1, cmp_ri(0, 5, 4, 0x1005))
+    put(mut c, 2, jcc(.E, 10, 0x1008))
+    let st = lysis.opt.pass.run_all(mut c)
+    assert c.blocks[0].insns[1].removed
+    assert c.blocks[0].insns[2].insn.op is .Jmp
+    assert st.folded >= 1
+}
+
+test "redundant load after store forwards the stored register" {
+    let c = one_block()
+    let m = mem_rbp(-4, 4)
+    put(mut c, 0, store_mem(m, 0, 4, 0x1000))
+    put(mut c, 1, load_mem(1, m, 4, 0x1003))
+    put(mut c, 2, ret_insn(0x1006))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.mem_fold(mut c, mut stats)
+    match c.blocks[0].insns[1].insn.ops[1] {
+        .Reg(r) => assert lysis.isa.x86.XReg.code(r) == 0
+        _ => assert false
+    }
+    assert st.mem_folded == 1
+}
+
+test "store after store to the same address drops the earlier store" {
+    let c = one_block()
+    let m = mem_rbp(-4, 4)
+    put(mut c, 0, store_mem(m, 0, 4, 0x1000))
+    put(mut c, 1, store_mem(m, 1, 4, 0x1003))
+    put(mut c, 2, ret_insn(0x1006))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.mem_fold(mut c, mut stats)
+    assert c.blocks[0].insns[0].removed
+    assert st.mem_folded == 1
+}
+
+test "register coalescing propagates a 64-bit copy" {
+    let c = one_block()
+    put(mut c, 0, mov_rr(8, 0, 8, 0x1000))
+    put(mut c, 1, alu_rr(.Add, 9, 8, 8, 0x1003))
+    put(mut c, 2, ret_insn(0x1005))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.coalesce(mut c, mut stats)
+    assert c.blocks[0].insns[0].removed
+    match c.blocks[0].insns[1].insn.ops[1] {
+        .Reg(r) => assert lysis.isa.x86.XReg.code(r) == 0
+        _ => assert false
+    }
+    assert st.coalesced == 1
+}
+
+test "LICM hoists a loop-invariant immediate definition" {
+    let c = lysis.opt.ir.Cfg.new()
+    c.nblocks = 2
+    c.has_loop = true
+    c.header = 0
+    c.blocks[0] = lysis.opt.ir.BlockIr.blank()
+    c.blocks[0].guest_rip = 0x1000
+    c.blocks[0].in_loop = true
+    c.blocks[0].is_header = true
+    c.blocks[0].insns[0] = lysis.opt.ir.IrInsn.from(mov_ri(8, 5, 4, 0x1000))
+    c.blocks[0].insns[1] = lysis.opt.ir.IrInsn.from(alu_rr(.Add, 0, 8, 4, 0x1005))
+    c.blocks[0].insns[2] = lysis.opt.ir.IrInsn.from(alu_ri(.Sub, 1, 1, 4, 0x1007))
+    c.blocks[0].insns[3] = lysis.opt.ir.IrInsn.from(jcc(.Ne, -9, 0x100A))
+    c.blocks[0].count = 4
+    c.blocks[1] = lysis.opt.ir.BlockIr.blank()
+    c.blocks[1].guest_rip = 0x100C
+    c.blocks[1].insns[0] = lysis.opt.ir.IrInsn.from(ret_insn(0x100C))
+    c.blocks[1].count = 1
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.licm(mut c, mut stats)
+    assert st.hoisted == 1
+    assert c.pre_n == 1
+    assert c.blocks[0].insns[0].hoisted
+    assert !c.blocks[0].insns[1].hoisted
+}
+
+test "AVX2 256-bit op fuses to paired NEON and emits two 128-bit ops" {
+    let c = one_block()
+    let i = mk(4, .Paddd, 4, 0x1000)
+    i.prefix.vex = 2
+    i.nops = 3
+    i.ops[0] = .Ymm(0)
+    i.ops[1] = .Ymm(1)
+    i.ops[2] = .Ymm(2)
+    put(mut c, 0, i)
+    put(mut c, 1, ret_insn(0x1004))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.avx2_fusion(mut c, mut stats)
+    assert st.fused == 1
+    assert c.blocks[0].insns[0].fusion is lysis.opt.ir.PairKind.Add4s
+    let b = lysis.emit.CodeBuf.new()
+    assert lysis.opt.codegen.emit_ir(mut b, c.blocks[0].insns[0])
+    assert b.len() == 8
+    assert b.word(0) == 0x4EA2_8420
+    assert b.word(4) == 0x4EB2_8630
+}
+
+test "tier-2 loop sum 1..10 returns 55" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let r = lysis.opt.run.run_tier2(SUM10, 0x1000, mut cpu, 500)
+            assert r.ok
+            assert cpu.gpr(0) == 55
+            assert cpu.gpr(1) == 0
+        }
+    }
+}
+
+test "tier-2 hot sum 1..2000 recompiles and matches tier-1" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let r = lysis.opt.run.run_tier2(SUM2000, 0x1000, mut cpu, 200000)
+            assert r.ok
+            assert cpu.gpr(0) == 2001000
+            assert r.recompiles == 1
+            assert r.region_calls >= 1
+        }
+    }
+}
+
+test "tier-2 fib(20) loop matches tier-1" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let c1 = lysis.runtime.Cpu.new()
+            let r1 = lysis.runtime.run_snippet(FIB20, 0x1000, mut c1, 5000)
+            assert r1.ok
+            let c2 = lysis.runtime.Cpu.new()
+            let r2 = lysis.opt.run.run_tier2(FIB20, 0x1000, mut c2, 5000)
+            assert r2.ok
+            assert c1.gpr(0) == 6765
+            assert c2.gpr(0) == 6765
+            assert c1.gpr(1) == c2.gpr(1)
+        }
+    }
+}
+
+test "benchmark tier-1 vs tier-2 on hot sum loop" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, std.sys.Clock.Live } {
+            let br = lysis.opt.run.compare(SUM200K, 0x1000, lysis.runtime.Cpu.new(), 1000000)
+            assert br.ok
+            assert br.same
+            assert br.value_t1 == 2820230816
+            assert br.t2_recompiles == 1
+            assert br.t2_steps * 50 < br.t1_steps
+            assert br.t2_region_calls >= 1
+            let _ = dbg("t1_ns=${br.t1_ns} t2_ns=${br.t2_ns} t1_steps=${br.t1_steps} t2_steps=${br.t2_steps} t1_bytes=${br.t1_code_bytes} t2_bytes=${br.t2_code_bytes} removed=${br.removed} flags=${br.flags_elided}")
+        }
+    }
+}
+
+// matmul-style kernel (clang-assembled x86-64):
+//   mov r8d,64 ; outer: xor ecx,ecx ; inner: mov eax,[rdi+rcx*4] ; imul eax,[rsi+rcx*4]
+//   ; add [rdx+rcx*4],eax ; add ecx,1 ; cmp ecx,r8d ; jl inner
+//   ; sub r9d,1 ; jnz outer ; ret
+priv const MATMUL: [u8; 37] = [
+    0x41, 0xB8, 0x40, 0x00, 0x00, 0x00,
+    0x31, 0xC9,
+    0x8B, 0x04, 0x8F,
+    0x0F, 0xAF, 0x04, 0x8E,
+    0x01, 0x04, 0x8A,
+    0x83, 0xC1, 0x01,
+    0x44, 0x39, 0xC1,
+    0x7C, 0xEE,
+    0x41, 0x83, 0xE9, 0x01,
+    0x0F, 0x85, 0xE2, 0xFF, 0xFF, 0xFF,
+    0xC3,
+]
+
+priv fn init_mem(d: lysis.runtime.Region) needs { std.Unsafe } {
+    for i in 0..32 {
+        let j = i * 2
+        let av = j | ((j + 1) << 32)
+        let bv = (j + 1) | ((j + 2) << 32)
+        lysis.runtime.write_u64(d, i * 8, av)
+        lysis.runtime.write_u64(d, 256 + i * 8, bv)
+        lysis.runtime.write_u64(d, 512 + i * 8, 0)
+    }
+}
+
+priv fn sum_c(d: lysis.runtime.Region) -> u64 needs { std.Unsafe } {
+    let total: u64 = 0
+    for i in 0..32 {
+        let w = lysis.runtime.read_u64(d, 512 + i * 8)
+        total += w & 0xFFFF_FFFF
+        total += (w >> 32) & 0xFFFF_FFFF
+    }
+    total
+}
+
+priv fn matmul_cpu(d: lysis.runtime.Region) -> lysis.runtime.Cpu {
+    let cpu = lysis.runtime.Cpu.new()
+    cpu.set_gpr(7, d.base)
+    cpu.set_gpr(6, d.base + 256)
+    cpu.set_gpr(2, d.base + 512)
+    cpu.set_gpr(9, 2000)
+    cpu
+}
+
+test "matmul kernel: tier-2 matches tier-1 memory result" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            init_mem(d)
+            let c1 = matmul_cpu(d)
+            let r1 = lysis.runtime.run_snippet(MATMUL, 0x1000, mut c1, 3000000)
+            assert r1.ok
+            let v1 = sum_c(d)
+            assert v1 == 174720000
+            for i in 0..32 {
+                lysis.runtime.write_u64(d, 512 + i * 8, 0)
+            }
+            let c2 = matmul_cpu(d)
+            let r2 = lysis.opt.run.run_tier2(MATMUL, 0x1000, mut c2, 3000000)
+            assert r2.ok
+            let v2 = sum_c(d)
+            assert v2 == v1
+            assert r2.recompiles >= 1
+            assert r2.region_calls >= 1
+        }
+    }
+}
+
+test "matmul kernel: tier-2 benchmark reports faster than tier-1" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, std.sys.Host } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            init_mem(d)
+            let br = lysis.opt.run.compare(MATMUL, 0x1000, matmul_cpu(d), 3000000)
+            assert br.ok
+            assert br.t2_recompiles >= 1
+            assert br.t2_steps * 5 < br.t1_steps
+            let msg = "matmul: t1_ns=${br.t1_ns} t2_ns=${br.t2_ns} t1_steps=${br.t1_steps} t2_steps=${br.t2_steps} t1_code=${br.t1_code_bytes} t2_code=${br.t2_code_bytes} recompiles=${br.t2_recompiles} region_calls=${br.t2_region_calls} removed=${br.removed} folded=${br.folded} flags=${br.flags_elided}\n"
+            let okm = try { std.sys.write_text("/tmp/lysis_t2_matmul.txt", msg)?; true } catch { std.sys.IoError { .. } => { let _ = dbg("matmul bench write failed"); false } }
+            assert okm
+        }
+    }
+}
+
+test "sum benchmark writes report file" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, std.sys.Host } {
+            let br = lysis.opt.run.compare(SUM200K, 0x1000, lysis.runtime.Cpu.new(), 1000000)
+            let msg = "sum200k: t1_ns=${br.t1_ns} t2_ns=${br.t2_ns} t1_steps=${br.t1_steps} t2_steps=${br.t2_steps} t1_code=${br.t1_code_bytes} t2_code=${br.t2_code_bytes} recompiles=${br.t2_recompiles} region_calls=${br.t2_region_calls} removed=${br.removed} folded=${br.folded} flags=${br.flags_elided}\n"
+            let oks = try { std.sys.write_text("/tmp/lysis_t2_sum.txt", msg)?; true } catch { std.sys.IoError { .. } => { let _ = dbg("sum bench write failed"); false } }
+            assert oks
+            assert br.same
+        }
+    }
+}

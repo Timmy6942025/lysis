@@ -1,0 +1,247 @@
+/// Tier-2 runtime driver and Tier-1/Tier-2 comparison harness.
+/// Mirrors the Tier-1 `run_snippet` loop but feeds every block execution into a
+/// `lysis.opt.hot.HotnessTable`; once a block has executed more than 1000 times the region
+/// is decoded into a CFG, optimized by `lysis.opt.pass`, and recompiled by
+/// `lysis.opt.codegen` so the whole hot loop runs inside one host call.
+namespace lysis.opt.run
+
+pub const FAULT_NONE: u8 = 0
+pub const FAULT_TRANSLATE: u8 = 1
+pub const FAULT_MAX_STEPS: u8 = 2
+pub const FAULT_ALLOC: u8 = 3
+pub const FAULT_BAD_TARGET: u8 = 4
+pub const FAULT_CODE_FULL: u8 = 5
+pub const FAULT_SLOTS_FULL: u8 = 6
+
+@derive(Copy)
+pub struct T2Slot {
+    rip: u64
+    off: u64
+    is_loop: bool
+    used: bool
+}
+
+@derive(Copy)
+pub struct T2Result {
+    pub ok: bool
+    pub steps: u64
+    pub region_calls: u64
+    pub code_bytes: u64
+    pub recompiles: u64
+    pub removed: u64
+    pub hoisted: u64
+    pub folded: u64
+    pub flags_elided: u64
+    pub mem_folded: u64
+    pub fused: u64
+    pub fault: u8
+}
+
+pub fn run_tier2(code: [u8], base_rip: u64, mut cpu: lysis.runtime.Cpu, max_steps: u64) -> T2Result
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+    let .Some(regv) = lysis.runtime.alloc_code(65536) else {
+        return T2Result {
+            ok: false
+            steps: 0
+            region_calls: 0
+            code_bytes: 0
+            recompiles: 0
+            removed: 0
+            hoisted: 0
+            folded: 0
+            flags_elided: 0
+            mem_folded: 0
+            fused: 0
+            fault: FAULT_ALLOC
+        }
+    }
+    defer lysis.runtime.free_region(regv)
+    let .Some(stack) = lysis.runtime.alloc_data(4096) else {
+        return T2Result {
+            ok: false
+            steps: 0
+            region_calls: 0
+            code_bytes: 0
+            recompiles: 0
+            removed: 0
+            hoisted: 0
+            folded: 0
+            flags_elided: 0
+            mem_folded: 0
+            fused: 0
+            fault: FAULT_ALLOC
+        }
+    }
+    defer lysis.runtime.free_region(stack)
+    if cpu.gpr(4) == 0 {
+        cpu.set_gpr(4, stack.base + 2048)
+        lysis.runtime.write_u64(stack, 2048, 0)
+    }
+    cpu.set_rip(base_rip)
+    let slots: [T2Slot; 32] = [T2Slot { rip: 0, off: 0, is_loop: false, used: false }; 32]
+    let nslots: u64 = 0
+    let hot = lysis.opt.hot.HotnessTable.new()
+    let steps: u64 = 0
+    let region_calls: u64 = 0
+    let code_bytes: u64 = 0
+    let write_off: u64 = 0
+    let recompiles: u64 = 0
+    let removed: u64 = 0
+    let hoisted: u64 = 0
+    let folded: u64 = 0
+    let flags_elided: u64 = 0
+    let mem_folded: u64 = 0
+    let fused: u64 = 0
+    let fault: u8 = FAULT_NONE
+    let running = true
+    let buf = lysis.emit.CodeBuf.new()
+    while running {
+        if steps >= max_steps {
+            fault = FAULT_MAX_STEPS
+            running = false
+        } else {
+            let rip = cpu.rip()
+            if rip == 0 {
+                running = false
+            } else if rip < base_rip || rip >= base_rip + code.len() {
+                fault = FAULT_BAD_TARGET
+                running = false
+            } else {
+                let sidx: u64 = 999
+                for i in 0..nslots {
+                    if slots[i].used && slots[i].rip == rip {
+                        sidx = i
+                    }
+                }
+                if sidx == 999 {
+                    if nslots >= 32 {
+                        fault = FAULT_SLOTS_FULL
+                        running = false
+                    } else {
+                        let src_off = rip - base_rip
+                        let sub = code[src_off..code.len()]
+                        match lysis.translate.translate_block(sub, rip, mut buf) {
+                            .Ok(blk) => {
+                                let clen = blk.code_len.to_u64()
+                                if write_off + clen > regv.len {
+                                    fault = FAULT_CODE_FULL
+                                    running = false
+                                } else {
+                                    lysis.runtime.write_code_buf(regv, write_off, buf)
+                                    slots[nslots] = T2Slot { rip: rip, off: write_off, is_loop: false, used: true }
+                                    sidx = nslots
+                                    nslots += 1
+                                    write_off += clen
+                                    code_bytes += clen
+                                }
+                            }
+                            .Err(e) => {
+                                fault = FAULT_TRANSLATE
+                                running = false
+                            }
+                        }
+                    }
+                }
+                if running {
+                    // Hotness is counted per guest block start; crossing 1000 triggers recompile.
+                    if hot.hot_now(rip) {
+                        let src_off = rip - base_rip
+                        let sub = code[src_off..code.len()]
+                        let info = lysis.opt.codegen.compile(sub, rip, mut buf)
+                        if info.ok && info.has_loop && write_off + info.code_len <= regv.len {
+                            lysis.runtime.write_code_buf(regv, write_off, buf)
+                            slots[sidx] = T2Slot { rip: rip, off: write_off, is_loop: true, used: true }
+                            write_off += info.code_len
+                            code_bytes += info.code_len
+                            recompiles += 1
+                            removed += info.removed
+                            hoisted += info.hoisted
+                            folded += info.folded
+                            flags_elided += info.flags_elided
+                            mem_folded += info.mem_folded
+                            fused += info.fused
+                        }
+                    }
+                    let is_loop = slots[sidx].is_loop
+                    let off = slots[sidx].off
+                    let next = lysis.runtime.call_block(regv, off, mut cpu)
+                    steps += 1
+                    if is_loop {
+                        region_calls += 1
+                    }
+                    cpu.set_rip(next)
+                }
+            }
+        }
+    }
+    T2Result {
+        ok: fault == FAULT_NONE
+        steps: steps
+        region_calls: region_calls
+        code_bytes: code_bytes
+        recompiles: recompiles
+        removed: removed
+        hoisted: hoisted
+        folded: folded
+        flags_elided: flags_elided
+        mem_folded: mem_folded
+        fused: fused
+        fault: fault
+    }
+}
+
+@derive(Copy)
+pub struct BenchResult {
+    pub ok: bool
+    pub same: bool
+    pub value_t1: u64
+    pub value_t2: u64
+    pub t1_ns: u64
+    pub t2_ns: u64
+    pub t1_steps: u64
+    pub t2_steps: u64
+    pub t2_region_calls: u64
+    pub t2_recompiles: u64
+    pub t1_code_bytes: u64
+    pub t2_code_bytes: u64
+    pub removed: u64
+    pub hoisted: u64
+    pub folded: u64
+    pub flags_elided: u64
+    pub fused: u64
+}
+
+/// Time Tier-1 (`lysis.runtime.run_snippet`) against Tier-2 (`run_tier2`) on the same
+/// snippet and compare the resulting RAX value.
+pub fn compare(code: [u8], base_rip: u64, init: lysis.runtime.Cpu, max_steps: u64) -> BenchResult
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, std.sys.Clock } {
+    let c1 = init
+    let t0 = std.sys.Clock.now()
+    let r1 = lysis.runtime.run_snippet(code, base_rip, mut c1, max_steps)
+    let t1 = std.sys.Clock.now()
+    let c2 = init
+    let t2s = std.sys.Clock.now()
+    let r2 = run_tier2(code, base_rip, mut c2, max_steps)
+    let t2e = std.sys.Clock.now()
+    let v1 = c1.gpr(0)
+    let v2 = c2.gpr(0)
+    BenchResult {
+        ok: r1.ok && r2.ok
+        same: v1 == v2
+        value_t1: v1
+        value_t2: v2
+        t1_ns: t1 - t0
+        t2_ns: t2e - t2s
+        t1_steps: r1.steps
+        t2_steps: r2.steps
+        t2_region_calls: r2.region_calls
+        t2_recompiles: r2.recompiles
+        t1_code_bytes: r1.code_bytes
+        t2_code_bytes: r2.code_bytes
+        removed: r2.removed
+        hoisted: r2.hoisted
+        folded: r2.folded
+        flags_elided: r2.flags_elided
+        fused: r2.fused
+    }
+}

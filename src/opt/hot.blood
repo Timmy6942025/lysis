@@ -1,0 +1,94 @@
+/// Tier-2 hotness detection: fixed-capacity per-RIP execution counters, no heap.
+/// W1-11's `runtime/meta.blood` owns the cache-resident hotness columns; until that file
+/// lands this table is the Tier-2 hotness interface. A block is hot once it has executed
+/// strictly more than `HOT_THRESHOLD` (1000) times and has not yet been recompiled.
+namespace lysis.opt.hot
+
+pub const HOT_THRESHOLD: u32 = 1000
+pub const HOT_SLOTS: u64 = 256
+
+@derive(Copy)
+pub struct HotnessTable {
+    rips: [u64; 256]
+    counts: [u32; 256]
+    compiled: [bool; 256]
+    len: u64
+}
+
+pub fn HotnessTable.new() -> HotnessTable {
+    HotnessTable {
+        rips: [0; 256]
+        counts: [0; 256]
+        compiled: [false; 256]
+        len: 0
+    }
+}
+
+pub fn HotnessTable.find(t: HotnessTable, rip: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < t.len {
+        if t.rips[i] == rip {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn HotnessTable.record(mut t: HotnessTable, rip: u64) -> u32 {
+    match t.find(rip) {
+        .Some(i) => {
+            t.counts[i] = t.counts[i] + 1
+            t.counts[i]
+        }
+        .None => {
+            if t.len >= HOT_SLOTS {
+                return 0
+            }
+            let i = t.len
+            t.rips[i] = rip
+            t.counts[i] = 1
+            t.compiled[i] = false
+            t.len += 1
+            1
+        }
+    }
+}
+
+pub fn HotnessTable.count(t: HotnessTable, rip: u64) -> u32 {
+    match t.find(rip) {
+        .Some(i) => t.counts[i]
+        .None => 0
+    }
+}
+
+pub fn HotnessTable.is_hot(t: HotnessTable, rip: u64) -> bool {
+    t.count(rip) > HOT_THRESHOLD
+}
+
+pub fn HotnessTable.is_compiled(t: HotnessTable, rip: u64) -> bool {
+    match t.find(rip) {
+        .Some(i) => t.compiled[i]
+        .None => false
+    }
+}
+
+pub fn HotnessTable.mark_compiled(mut t: HotnessTable, rip: u64) {
+    match t.find(rip) {
+        .Some(i) => { t.compiled[i] = true }
+        .None => {}
+    }
+}
+
+/// Record one execution of `rip` and report whether it has just crossed the hot threshold
+/// (`> 1000` executions) without having been recompiled yet.
+pub fn HotnessTable.hot_now(mut t: HotnessTable, rip: u64) -> bool {
+    let c = t.record(rip)
+    if c > HOT_THRESHOLD && !t.is_compiled(rip) {
+        t.mark_compiled(rip)
+        true
+    } else {
+        false
+    }
+}

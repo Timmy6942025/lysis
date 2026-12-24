@@ -1,0 +1,839 @@
+/// Tier-2 optimization passes over the decoded-instruction IR:
+///   dead EFLAGS elimination, constant folding (mov+alu, mov+cmp+jcc), redundant load/store
+///   folding, register coalescing (copy propagation), loop-invariant code motion, and
+///   AVX2 256-bit -> paired NEON fusion.
+/// All passes run in place over `lysis.opt.ir.Cfg` with fixed-size arrays: no heap allocation.
+namespace lysis.opt.pass
+
+@derive(Copy)
+pub struct OptStats {
+    pub folded: u64
+    pub flags_elided: u64
+    pub mem_folded: u64
+    pub coalesced: u64
+    pub hoisted: u64
+    pub fused: u64
+}
+
+pub fn OptStats.zero() -> OptStats {
+    OptStats { folded: 0, flags_elided: 0, mem_folded: 0, coalesced: 0, hoisted: 0, fused: 0 }
+}
+
+pub fn op_writes_flags(op: lysis.ir.OpKind) -> bool {
+    match op {
+        .Add => true
+        .Sub => true
+        .And => true
+        .Or => true
+        .Xor => true
+        .Cmp => true
+        .Test => true
+        .Inc => true
+        .Dec => true
+        .Neg => true
+        .Shl => true
+        .Shr => true
+        .Sar => true
+        .Sal => true
+        .Imul => true
+        .Mul => true
+        .Div => true
+        .Idiv => true
+        .Bt => true
+        .Bts => true
+        .Btr => true
+        .Btc => true
+        .Rcl => true
+        .Rcr => true
+        .Shld => true
+        .Shrd => true
+        _ => false
+    }
+}
+
+pub fn op_reads_flags(op: lysis.ir.OpKind) -> bool {
+    match op {
+        .Jcc => true
+        .Cmov => true
+        .Setcc => true
+        .Adc => true
+        .Sbb => true
+        .Rcl => true
+        .Rcr => true
+        .Pushf => true
+        .Lahf => true
+        .Loop => true
+        .Loope => true
+        .Loopne => true
+        _ => false
+    }
+}
+
+/// The destination GPR of an instruction that writes a register, or `None`.
+pub fn dest_reg(i: lysis.ir.Insn) -> Option<u64> {
+    match i.op {
+        .Cmp => .None
+        .Test => .None
+        .Push => .None
+        .Pop => .None
+        .Jmp => .None
+        .Jcc => .None
+        .Call => .None
+        .Ret => .None
+        .Hlt => .None
+        .Nop => .None
+        .Pause => .None
+        .Endbr64 => .None
+        _ => {
+            if i.nops >= 1 {
+                lysis.opt.ir.op_reg(i.ops[0])
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Read a GPR code from any operand that may be read (dest of read-modify-write ops too).
+priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
+    let n = i.nops.to_u64()
+    let start: u64 = if i.op is .Cmp || i.op is .Test || i.op is .Push || i.op is .Jcc || i.op is .Jmp || i.op is .Call {
+        0
+    } else if i.op is .Mov || i.op is .Movzx || i.op is .Movsx || i.op is .Movsxd || i.op is .Lea {
+        1
+    } else {
+        0
+    }
+    let k = start
+    while k < n {
+        match i.ops[k] {
+            .Reg(rr) => {
+                if lysis.isa.x86.XReg.code(rr) == r {
+                    return true
+                }
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    false
+}
+
+/// Replace every read occurrence of GPR `from` with GPR `to` in `i`.
+priv fn subst_reads(mut i: lysis.ir.Insn, from: u64, to: u64) -> bool {
+    let .Some(tr) = lysis.isa.x86.XReg.from_code(to) else { return false }
+    let n = i.nops.to_u64()
+    let start: u64 = if i.op is .Cmp || i.op is .Test || i.op is .Push { 0 } else { 1 }
+    let changed = false
+    let k = start
+    while k < n {
+        match i.ops[k] {
+            .Reg(rr) => {
+                if lysis.isa.x86.XReg.code(rr) == from {
+                    i.ops[k] = .Reg(tr)
+                    changed = true
+                }
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    changed
+}
+
+pub fn op_writes_mem(op: lysis.ir.OpKind, i: lysis.ir.Insn) -> bool {
+    match op {
+        .Push => true
+        .Pop => true
+        .Call => true
+        .Ret => true
+        .Mov => {
+            if i.nops >= 1 {
+                lysis.opt.ir.op_mem(i.ops[0]).is_some()
+            } else {
+                false
+            }
+        }
+        .Add => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Sub => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .And => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Or => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Xor => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Inc => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Dec => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Neg => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        .Not => lysis.opt.ir.op_mem(i.ops[0]).is_some()
+        _ => false
+    }
+}
+
+pub fn op_accesses_mem(op: lysis.ir.OpKind, i: lysis.ir.Insn) -> bool {
+    if op_writes_mem(op, i) {
+        return true
+    }
+    let n = i.nops.to_u64()
+    let k: u64 = 0
+    while k < n {
+        if lysis.opt.ir.op_mem(i.ops[k]).is_some() {
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Dead EFLAGS elimination
+// ---------------------------------------------------------------------------
+
+/// Backward liveness over each block: a flag-setting instruction whose flags are
+/// overwritten before any consumer is marked `flags_dead`; codegen then emits the
+/// non-flag-setting ARM64 form (e.g. ADD instead of ADDS).
+pub fn dead_flags(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let live = true
+        let i = cnt
+        while i > 0 {
+            i -= 1
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                continue
+            }
+            let op = cfg.blocks[b].insns[i].insn.op
+            if op_reads_flags(op) {
+                live = true
+            }
+            if op_writes_flags(op) {
+                if !live {
+                    cfg.blocks[b].insns[i].flags_dead = true
+                    stats.flags_elided += 1
+                }
+                live = false
+            }
+        }
+        b += 1
+    }
+    stats
+}
+
+// ---------------------------------------------------------------------------
+// Constant folding + mov/alu and cmp/jcc folding
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn alu_const(op: lysis.ir.OpKind, a: u64, b: u64) -> u64 {
+    match op {
+        .Add => a + b
+        .Sub => a - b
+        .And => a & b
+        .Or => a | b
+        .Xor => a ^ b
+        _ => a
+    }
+}
+
+priv fn mask_width(v: u64, w: u8) -> u64 {
+    if w == 4 {
+        v & 0xFFFF_FFFF
+    } else {
+        v
+    }
+}
+
+/// Evaluate an x86 condition code given the NZCV-style flags of `cmp a, b`.
+priv fn eval_cmp_cc(cc: lysis.isa.x86.CondCode, a: u64, b: u64, w: u8) -> bool {
+    let m = mask_width(a, w)
+    let n = mask_width(b, w)
+    let cf: bool = m < n
+    let zf: bool = m == n
+    let r = mask_width(alu_const(.Sub, m, n), w)
+    let sign_bit: u64 = if w == 4 { 0x8000_0000 } else { 0x8000_0000_0000_0000 }
+    let sf: bool = (r & sign_bit) != 0
+    let sa: bool = (m & sign_bit) != 0
+    let sb: bool = (n & sign_bit) != 0
+    let diff: bool = sa != sb
+    let of: bool = diff && (sf != sa)
+    // cc codes: 0=O 1=No 2=B 3=Ae 4=E 5=Ne 6=Be 7=A 8=S 9=Ns 12=L 13=Ge 14=Le 15=G
+    let c = lysis.isa.x86.CondCode.code(cc)
+    if c == 0 {
+        of
+    } else if c == 1 {
+        !of
+    } else if c == 2 {
+        cf
+    } else if c == 3 {
+        !cf
+    } else if c == 4 {
+        zf
+    } else if c == 5 {
+        !zf
+    } else if c == 6 {
+        cf || zf
+    } else if c == 7 {
+        !cf && !zf
+    } else if c == 8 {
+        sf
+    } else if c == 9 {
+        !sf
+    } else if c == 12 {
+        sf != of
+    } else if c == 13 {
+        sf == of
+    } else if c == 14 {
+        zf || (sf != of)
+    } else if c == 15 {
+        !zf && (sf == of)
+    } else {
+        false
+    }
+}
+
+pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let known: [bool; 16] = [false; 16]
+        let vals: [u64; 16] = [0; 16]
+        let prev: [u64; 16] = [0; 16]
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                i += 1
+                continue
+            }
+            let w = cfg.blocks[b].insns[i].insn.prefix.op_size
+            let op = cfg.blocks[b].insns[i].insn.op
+            if op is .Mov {
+                match cfg.blocks[b].insns[i].insn.ops[1] {
+                    .Imm(v) => {
+                        if lysis.opt.ir.op_reg(cfg.blocks[b].insns[i].insn.ops[0]) is .Some(rd) {
+                            if w == 4 || w == 8 {
+                                known[rd] = true
+                                vals[rd] = mask_width(v.to_u64(), w)
+                                prev[rd] = i + 1
+                            }
+                        }
+                    }
+                    _ => {
+                        if dest_reg(cfg.blocks[b].insns[i].insn) is .Some(rd) {
+                            known[rd] = false
+                        }
+                    }
+                }
+                i += 1
+                continue
+            }
+            if (op is .Add || op is .Sub || op is .And || op is .Or || op is .Xor) && (w == 4 || w == 8) {
+                if lysis.opt.ir.op_reg(cfg.blocks[b].insns[i].insn.ops[0]) is .Some(rd) {
+                    match cfg.blocks[b].insns[i].insn.ops[1] {
+                        .Imm(v) => {
+                            if known[rd] && cfg.blocks[b].insns[i].flags_dead {
+                                let folded = mask_width(alu_const(op, vals[rd], v.to_u64()), w)
+                                cfg.blocks[b].insns[i].insn.op = .Mov
+                                cfg.blocks[b].insns[i].insn.ops[1] = .Imm(folded.to_i64())
+                                vals[rd] = folded
+                                stats.folded += 1
+                                // mov r, imm ; alu r, imm -> mov r, folded_imm
+                                let p = prev[rd]
+                                if p > 0 && p - 1 < i && !cfg.blocks[b].insns[p - 1].removed
+                                    && cfg.blocks[b].insns[p - 1].insn.op is .Mov
+                                    && cfg.blocks[b].insns[p - 1].insn.prefix.op_size == w {
+                                    cfg.blocks[b].insns[p - 1].removed = true
+                                    stats.folded += 1
+                                }
+                                prev[rd] = i + 1
+                            } else {
+                                known[rd] = false
+                            }
+                        }
+                        _ => {
+                            known[rd] = false
+                        }
+                    }
+                }
+                i += 1
+                continue
+            }
+            if op is .Cmp {
+                let m = cfg.blocks[b].insns[i].insn.ops[0]
+                let s = cfg.blocks[b].insns[i].insn.ops[1]
+                let lhs_known = false
+                let lhs_val: u64 = 0
+                match m {
+                    .Reg(r) => {
+                        let rc = lysis.isa.x86.XReg.code(r)
+                        if known[rc] {
+                            lhs_known = true
+                            lhs_val = vals[rc]
+                        }
+                    }
+                    .Imm(v) => {
+                        lhs_known = true
+                        lhs_val = v.to_u64()
+                    }
+                    _ => {}
+                }
+                match s {
+                    .Imm(v) => {
+                        if lhs_known && i + 1 < cnt && cfg.blocks[b].insns[i + 1].insn.op is .Jcc {
+                            let cc = cfg.blocks[b].insns[i + 1].insn.cc
+                            if lysis.translate.flags.is_nzcv_cond(cc) {
+                                let taken = eval_cmp_cc(cc, lhs_val, v.to_u64(), w)
+                                cfg.blocks[b].insns[i].removed = true
+                                cfg.blocks[b].insns[i + 1].insn.op = .Jmp
+                                if !taken {
+                                    // branch to the fallthrough (next instruction)
+                                    cfg.blocks[b].insns[i + 1].insn.ops[0] = .Rel(0)
+                                }
+                                stats.folded += 1
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1
+                continue
+            }
+            if dest_reg(cfg.blocks[b].insns[i].insn) is .Some(rd) {
+                known[rd] = false
+            }
+            if op_accesses_mem(op, cfg.blocks[b].insns[i].insn) {
+                let k: u64 = 0
+                while k < 16 {
+                    known[k] = false
+                    k += 1
+                }
+            }
+            if op is .Call || op is .Ret {
+                let k: u64 = 0
+                while k < 16 {
+                    known[k] = false
+                    k += 1
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+// ---------------------------------------------------------------------------
+// Redundant load/store folding
+// ---------------------------------------------------------------------------
+
+pub fn mem_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let has: [bool; 8] = [false; 8]
+        let mems: [lysis.isa.x86.MemOperand; 8] = [lysis.opt.ir.blank_mem(); 8]
+        let srcs: [u64; 8] = [0; 8]
+        let imm_vals: [i64; 8] = [0; 8]
+        let is_imm: [bool; 8] = [false; 8]
+        let prev_idx: [u64; 8] = [0; 8]
+        let n: u64 = 0
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                i += 1
+                continue
+            }
+            let op = cfg.blocks[b].insns[i].insn.op
+            if op is .Mov {
+                match cfg.blocks[b].insns[i].insn.ops[0] {
+                    .Mem(m) => {
+                        // store [m], src
+                        match cfg.blocks[b].insns[i].insn.ops[1] {
+                            .Reg(r) => {
+                                let k = find_mem(mems, has, n, m)
+                                if k != 999 {
+                                    // keep only the same-address entry; other stores may alias
+                                    flush_others(mut has, n, k)
+                                    // previous store to the exact same address is dead
+                                    if !is_imm[k] {
+                                        cfg.blocks[b].insns[prev_idx[k]].removed = true
+                                        stats.mem_folded += 1
+                                    }
+                                    has[k] = true
+                                    srcs[k] = lysis.isa.x86.XReg.code(r)
+                                    is_imm[k] = false
+                                    prev_idx[k] = i
+                                } else {
+                                    clear_mem(mut has, mut n)
+                                    mems[n] = m
+                                    srcs[n] = lysis.isa.x86.XReg.code(r)
+                                    is_imm[n] = false
+                                    prev_idx[n] = i
+                                    has[n] = true
+                                    n += 1
+                                }
+                            }
+                            .Imm(v) => {
+                                let k = find_mem(mems, has, n, m)
+                                if k != 999 {
+                                    flush_others(mut has, n, k)
+                                    if !is_imm[k] {
+                                        cfg.blocks[b].insns[prev_idx[k]].removed = true
+                                        stats.mem_folded += 1
+                                    }
+                                    has[k] = true
+                                    imm_vals[k] = v
+                                    is_imm[k] = true
+                                    prev_idx[k] = i
+                                } else {
+                                    clear_mem(mut has, mut n)
+                                    mems[n] = m
+                                    imm_vals[n] = v
+                                    is_imm[n] = true
+                                    prev_idx[n] = i
+                                    has[n] = true
+                                    n += 1
+                                }
+                            }
+                            _ => { clear_mem(mut has, mut n) }
+                        }
+                    }
+                    .Reg(d) => {
+                        match cfg.blocks[b].insns[i].insn.ops[1] {
+                            .Mem(m) => {
+                                let dc = lysis.isa.x86.XReg.code(d)
+                                let k = find_mem(mems, has, n, m)
+                                if k != 999 {
+                                    if is_imm[k] {
+                                        cfg.blocks[b].insns[i].insn.ops[1] = .Imm(imm_vals[k])
+                                        stats.mem_folded += 1
+                                    } else if srcs[k] == dc {
+                                        cfg.blocks[b].insns[i].removed = true
+                                        stats.mem_folded += 1
+                                    } else {
+                                        if lysis.isa.x86.XReg.from_code(srcs[k]) is .Some(sr) {
+                                            cfg.blocks[b].insns[i].insn.ops[1] = .Reg(sr)
+                                            stats.mem_folded += 1
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {
+                        if op_accesses_mem(op, cfg.blocks[b].insns[i].insn) {
+                            clear_mem(mut has, mut n)
+                        }
+                    }
+                }
+            } else {
+                if op_writes_mem(op, cfg.blocks[b].insns[i].insn) || op is .Pop || op is .Push || op is .Call || op is .Ret {
+                    clear_mem(mut has, mut n)
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+priv fn find_mem(mems: [lysis.isa.x86.MemOperand; 8], has: [bool; 8], n: u64, m: lysis.isa.x86.MemOperand) -> u64 {
+    let k: u64 = 0
+    while k < n {
+        if has[k] && lysis.opt.ir.mem_same(mems[k], m) {
+            return k
+        }
+        k += 1
+    }
+    999
+}
+
+priv fn flush_others(mut has: [bool; 8], n: u64, keep: u64) {
+    let k: u64 = 0
+    while k < n {
+        if k != keep {
+            has[k] = false
+        }
+        k += 1
+    }
+}
+
+priv fn clear_mem(mut has: [bool; 8], mut n: u64) {
+    let k: u64 = 0
+    while k < n {
+        has[k] = false
+        k += 1
+    }
+    n = 0
+}
+
+// ---------------------------------------------------------------------------
+// Register coalescing (copy propagation)
+// ---------------------------------------------------------------------------
+
+pub fn coalesce(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                i += 1
+                continue
+            }
+            if lysis.opt.ir.is_mov64_reg(cfg.blocks[b].insns[i].insn) {
+                let .Some(d) = lysis.opt.ir.insn_op_reg(cfg.blocks[b].insns[i].insn, 0) else { i += 1; continue }
+                let .Some(s) = lysis.opt.ir.insn_op_reg(cfg.blocks[b].insns[i].insn, 1) else { i += 1; continue }
+                if d == s {
+                    cfg.blocks[b].insns[i].removed = true
+                    stats.coalesced += 1
+                    i += 1
+                    continue
+                }
+                let abort = false
+                let subst = false
+                let j = i + 1
+                while j < cnt && !abort {
+                    if cfg.blocks[b].insns[j].removed || cfg.blocks[b].insns[j].hoisted {
+                        j += 1
+                        continue
+                    }
+                    let ins = cfg.blocks[b].insns[j].insn
+                    let wd = dest_reg(ins)
+                    let reads_d = reads_gpr(ins, d)
+                    let wirte_s = match wd {
+                        .Some(x) => x == s
+                        _ => false
+                    }
+                    let writes_d = match wd {
+                        .Some(x) => x == d
+                        _ => false
+                    }
+                    if writes_d {
+                        if reads_d {
+                            abort = true
+                        } else {
+                            // pure overwrite: the copy is dead
+                            cfg.blocks[b].insns[i].removed = true
+                            stats.coalesced += 1
+                            abort = true
+                        }
+                    } else if reads_d {
+                        if wirte_s {
+                            abort = true
+                        } else {
+                            let changed = subst_reads(mut cfg.blocks[b].insns[j].insn, d, s)
+                            if changed {
+                                subst = true
+                            }
+                        }
+                    } else if wirte_s {
+                        // source clobbered before any remaining use of dest: stop folding
+                        abort = true
+                    }
+                    j += 1
+                }
+                if !abort && subst {
+                    cfg.blocks[b].insns[i].removed = true
+                    stats.coalesced += 1
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+// ---------------------------------------------------------------------------
+// Loop-invariant code motion
+// ---------------------------------------------------------------------------
+
+pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    if !cfg.has_loop {
+        return stats
+    }
+    let writes: [u64; 16] = [0; 16]
+    let reads: [u64; 16] = [0; 16]
+    let mem_write = false
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        if !cfg.blocks[b].in_loop {
+            b += 1
+            continue
+        }
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                i += 1
+                continue
+            }
+            let ins = cfg.blocks[b].insns[i].insn
+            if dest_reg(ins) is .Some(wr) {
+                writes[wr] += 1
+            }
+            let r: u64 = 0
+            while r < 16 {
+                if reads_gpr(ins, r) {
+                    reads[r] += 1
+                }
+                r += 1
+            }
+            if op_writes_mem(ins.op, ins) {
+                mem_write = true
+            }
+            i += 1
+        }
+        b += 1
+    }
+    let h = cfg.header
+    if h >= cfg.nblocks {
+        return stats
+    }
+    let cnt = cfg.blocks[h].count
+    let i: u64 = 0
+    while i < cnt {
+        if cfg.pre_n >= lysis.opt.ir.MAX_PREHOIST {
+            break
+        }
+        if cfg.blocks[h].insns[i].removed || cfg.blocks[h].insns[i].hoisted {
+            i += 1
+            continue
+        }
+        let ins = cfg.blocks[h].insns[i].insn
+        let ok = false
+        let dv: u64 = 999
+        if dest_reg(ins) is .Some(d) {
+            if writes[d] == 1 {
+                match ins.op {
+                    .Mov => {
+                        match ins.ops[1] {
+                            .Imm(_) => { ok = true }
+                            .Mem(m) => {
+                                if !mem_write && !m.has_index {
+                                    let bc = lysis.isa.x86.XReg.code(m.base)
+                                    if writes[bc] == 0 {
+                                        ok = true
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    .Lea => {
+                        match ins.ops[1] {
+                            .Mem(m) => {
+                                let bc = lysis.isa.x86.XReg.code(m.base)
+                                if writes[bc] == 0 {
+                                    if !m.has_index {
+                                        ok = true
+                                    } else {
+                                        let ic = lysis.isa.x86.XReg.code(m.index)
+                                        if writes[ic] == 0 {
+                                            ok = true
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                dv = d
+            }
+        }
+        if ok && dv != 999 {
+            // Do not hoist past a read of the destination earlier in the header or in
+            // another loop block: the definition must dominate every use.
+            let earlier_read = false
+            let k: u64 = 0
+            while k < i {
+                if !cfg.blocks[h].insns[k].removed && reads_gpr(cfg.blocks[h].insns[k].insn, dv) {
+                    earlier_read = true
+                }
+                k += 1
+            }
+            let ob: u64 = 0
+            while ob < cfg.nblocks {
+                if ob != h && cfg.blocks[ob].in_loop {
+                    let oi: u64 = 0
+                    let ocount = cfg.blocks[ob].count
+                    while oi < ocount {
+                        if !cfg.blocks[ob].insns[oi].removed && !cfg.blocks[ob].insns[oi].hoisted {
+                            if reads_gpr(cfg.blocks[ob].insns[oi].insn, dv) {
+                                earlier_read = true
+                            }
+                        }
+                        oi += 1
+                    }
+                }
+                ob += 1
+            }
+            if !earlier_read {
+                cfg.pre[cfg.pre_n] = cfg.blocks[h].insns[i]
+                cfg.pre_n += 1
+                cfg.blocks[h].insns[i].hoisted = true
+                stats.hoisted += 1
+            }
+        }
+        i += 1
+    }
+    stats
+}
+
+// ---------------------------------------------------------------------------
+// AVX2 256-bit -> paired NEON fusion
+// ---------------------------------------------------------------------------
+
+pub fn avx2_fusion(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                i += 1
+                continue
+            }
+            let ins = cfg.blocks[b].insns[i].insn
+            if ins.prefix.vex != 0 {
+                let dest_ymm = match ins.ops[0] {
+                    .Ymm(_) => true
+                    _ => false
+                }
+                if dest_ymm {
+                    let pk = match ins.op {
+                        .Paddd => lysis.opt.ir.PairKind.Add4s
+                        .Paddq => lysis.opt.ir.PairKind.Add2d
+                        .Psubd => lysis.opt.ir.PairKind.Sub4s
+                        .Pand => lysis.opt.ir.PairKind.And16b
+                        .Por => lysis.opt.ir.PairKind.Or16b
+                        .Pxor => lysis.opt.ir.PairKind.Xor16b
+                        .Movaps => lysis.opt.ir.PairKind.Copy16b
+                        _ => lysis.opt.ir.PairKind.None
+                    }
+                    if pk != lysis.opt.ir.PairKind.None {
+                        cfg.blocks[b].insns[i].fusion = pk
+                        stats.fused += 1
+                    }
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
+pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    stats = dead_flags(mut cfg, mut stats)
+    stats = const_fold(mut cfg, mut stats)
+    stats = avx2_fusion(mut cfg, mut stats)
+    stats = mem_fold(mut cfg, mut stats)
+    stats = coalesce(mut cfg, mut stats)
+    stats = licm(mut cfg, mut stats)
+    stats = dead_flags(mut cfg, mut stats)
+    stats
+}
