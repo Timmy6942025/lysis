@@ -499,3 +499,27 @@ Limitations still blocking the timedemo print and screenshot, all outside this s
    `CL_FinishTimeDemo` prints frames/fps. A standalone reproducer of the same loop passes,
    so the trigger is build/context specific; both need the translator seam
    (`src/translate/*`) and a minimal reproducer.
+
+### 11.5 Gate 3 D3D11 status (DXVK 2.5.3 on MoltenVK)
+
+`tools/gfx/d3d11_clear.exe` now reaches DXVK's Vulkan device and swapchain:
+
+- `tools/gfx/out/dxvk_d3d11.dll` is upstream DXVK 2.5.3 x64 `d3d11.dll` patched with
+  `tools/gfx/patch_dxvk.py` (RVA `0x182a0` -> `mov eax,0xB100; ret`, forcing the feature-level
+  probe to 11_1). `tools/gfx/out/dxvk_dxgi.dll` is stock DXVK 2.5.3.
+- `src/gfx/vulkan.blood` `vkCreateDevice` clears `VkPhysicalDeviceRobustness2FeaturesKHR`
+  booleans and the `geometryShader` / `shaderCullDistance` core flags before forwarding to
+  MoltenVK; without that MoltenVK returns `VK_ERROR_FEATURE_NOT_PRESENT` (-8).
+- `run_pe` schedules up to 8 cooperative guest threads (`CreateThread` spawns a guest context
+  with a 1 MiB stack; blocking SRW/CS/event/Sleep/condition-variable calls yield at the
+  trampoline). This lets DXVK's worker threads run on one host thread.
+- Verified output: `D3D11CreateDeviceAndSwapChain rc=0 swap=… dev=… ctx=… fl=700000b000`,
+  `GetBuffer rc=0`, `CreateRenderTargetView rc=0`, `CreateTexture2D rc=0`.
+- Known limit: the render loop deadlocks after the RTV/staging setup; one DXVK worker thread
+  returns/exits while the remaining threads wait on Win32 condition variables. PIXEL/FPS
+  readback from the D3D11 sample is therefore not yet produced.
+- Reproduce from a clean build: `bash tools/gfx/build_samples.sh` stages and patches
+  `tools/gfx/out/dxvk_d3d11.dll` + `dxvk_dxgi.dll` from `DXVK_SRC` (default
+  `~/.capy/work/lysis-gfx/dxvk-2.5.3/x64`); `bash tools/gfx/dxvk_report.sh` builds and runs
+  `tools/gfx/out/d3d11_clear.exe`. See the crash detail: the worker thread executes
+  `call *0x558(%rax)` with a null slot after `vkCmdPipelineBarrier2` (TLS is per-thread).

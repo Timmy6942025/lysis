@@ -339,6 +339,20 @@ pub fn wait_try(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } {
     1
 }
 
+/// Non-consuming readiness test for a handle: true if a wait would succeed now.
+pub fn wait_ready(st: WinState, h: u64) -> u32 {
+    if h == CURRENT_PROCESS || h == CURRENT_THREAD || h == STD_INPUT || h == STD_OUTPUT || h == STD_ERROR {
+        return 1
+    }
+    if !handle_valid(st, h) { return 0 }
+    let kind = st.h_kind[h]
+    let flags = st.h_flags[h]
+    if kind == HK_EVENT { return if (flags & HF_SIGNALED) != 0 { 1 } else { 0 } }
+    if kind == HK_MUTEX { return if st.h_owner[h] == 0 || st.h_owner[h] == current_tid(st) { 1 } else { 0 } }
+    if kind == HK_THREAD { return if (flags & HF_SIGNALED) != 0 { 1 } else { 0 } }
+    1
+}
+
 /// Wait on one handle (spins with yields). `timeout_ms` INFINITE blocks forever.
 /// Returns WAIT_OBJECT_0, WAIT_TIMEOUT or WAIT_FAILED.
 pub fn wait_one(mut st: WinState, h: u64, timeout_ms: u32) -> u32 needs { lysis.ffi.WinMem } {

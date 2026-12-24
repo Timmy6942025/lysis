@@ -2181,13 +2181,13 @@ pub fn exp_wcsicmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ff
 
 // ---- Gate 3 DXVK/ucrt extras (implemented in src/win32/dxvk_extra.blood) ----
 
-pub fn api_dx_0(mut st: WinState, cv: u64, srw: u64, flags: u32, ms: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
-    dx_sleep_condition_variable_srw(mut st, cv, srw, flags, ms)
+pub fn api_dx_0(mut st: WinState, cv: u64, srw: u64, ms: u32, flags: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    dx_sleep_condition_variable_srw(mut st, cv, srw, ms, flags)
 }
 
 @export("lysis_win_SleepConditionVariableSRW")
-pub fn exp_dx_0(mut st: WinState, cv: u64, srw: u64, flags: u32, ms: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
-    dx_sleep_condition_variable_srw(mut st, cv, srw, flags, ms)
+pub fn exp_dx_0(mut st: WinState, cv: u64, srw: u64, ms: u32, flags: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    dx_sleep_condition_variable_srw(mut st, cv, srw, ms, flags)
 }
 
 pub fn api_dx_1(h: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {

@@ -163,6 +163,73 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
         }
         return 0
     }
+    let nm = api_import_name(idx)
+    if nm == "AcquireSRWLockExclusive" || nm == "RtlAcquireSRWLockExclusive" {
+        if lysis.ffi.WinMem.ld64(a[0]) != 0 {
+        st.wait_kind = 1
+        st.wait_phase = 1
+        st.wait_a = a[0]
+        st.yield_req = 1
+        return 0
+        }
+    }
+    if nm == "AcquireSRWLockShared" || nm == "RtlAcquireSRWLockShared" {
+        if (lysis.ffi.WinMem.ld64(a[0]) & 1) != 0 {
+        st.wait_kind = 2
+        st.wait_phase = 1
+        st.wait_a = a[0]
+        st.yield_req = 1
+        return 0
+        }
+    }
+    if nm == "EnterCriticalSection" || nm == "RtlEnterCriticalSection" {
+        if a[0] != 0 {
+            let ow = lysis.ffi.WinMem.ld64(a[0] + 0x10)
+            if ow != 0 && ow != current_tid(st) {
+                st.wait_kind = 6
+                st.wait_phase = 1
+                st.wait_a = a[0]
+                st.yield_req = 1
+                return 0
+            }
+        }
+    }
+    if nm == "WaitForSingleObject" || nm == "WaitForSingleObjectEx" {
+        let h = a[0]
+        let ms = a[1].to_u32()
+        let now = lysis.ffi.WinMem.now_ns()
+        let dl = if ms == INFINITE { 0xFFFF_FFFF_FFFF_FFFF } else { now + ms.to_u64() * 1_000_000 }
+        if st.wait_phase == 1 && st.wait_kind == 4 && st.wait_a == h {
+            if lysis.win32.wait_ready(st, h) == 0 {
+                if now >= st.wait_d { return WAIT_TIMEOUT.to_u64() }
+                st.yield_req = 1
+                return 0
+            }
+        } else if lysis.win32.wait_ready(st, h) == 0 {
+            if ms == 0 { return WAIT_TIMEOUT.to_u64() }
+            st.wait_kind = 4
+            st.wait_phase = 1
+            st.wait_a = h
+            st.wait_c = now
+            st.wait_d = dl
+            st.yield_req = 1
+            return 0
+        }
+    }
+    if nm == "Sleep" || nm == "SleepEx" {
+        let ms = a[0].to_u32()
+        if st.wait_phase == 1 && st.wait_kind == 5 {
+            if lysis.ffi.WinMem.now_ns() >= st.wait_d { return 0 }
+            st.yield_req = 1
+            return 0
+        }
+        if ms == 0 { return 0 }
+        st.wait_kind = 5
+        st.wait_phase = 1
+        st.wait_d = lysis.ffi.WinMem.now_ns() + ms.to_u64() * 1_000_000
+        st.yield_req = 1
+        return 0
+    }
     if api_import_name(idx) == "printf" {
         let vbase = st.scratch + st.scratch_len - 8192
         let k: u64 = 0
@@ -267,6 +334,8 @@ pub struct DllEntry {
 
 /// Run a loaded PE guest from `cpu.rip()` until it exits (ExitProcess/exit/ret to the
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
+pub const THREAD_EXIT_RIP: u64 = 1
+
 pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, map: CodeMap, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.gfx.metal.MetalGfx } {
     let buf = lysis.emit.CodeBuf.new()
@@ -280,7 +349,111 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
     let running = true
     let tramp_end = tramp_base + TRAMP_SLOTS * API_STRIDE
     let vk_base = tramp_base + VK_TRAMP_OFFSET * API_STRIDE
+    // Cooperative guest threads: up to 8 contexts switched at blocking Win32 calls.
+    let zc = lysis.runtime.Cpu.new()
+    let cpus: [lysis.runtime.Cpu; 8] = [zc, zc, zc, zc, zc, zc, zc, zc]
+    let th_state: [u32; 8] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let th_tid: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let th_handle: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let th_kind: [u32; 8] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let th_phase: [u32; 8] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let th_a: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let th_b: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let th_c: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let th_d: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let cur: u64 = 0
+    th_state[0] = 1
+    th_tid[0] = st.tid
+    cpus[0] = cpu
     while running {
+        if st.yield_req != 0 {
+            st.yield_req = 0
+            th_kind[cur] = st.wait_kind
+            th_phase[cur] = st.wait_phase
+            th_a[cur] = st.wait_a
+            th_b[cur] = st.wait_b
+            th_c[cur] = st.wait_c
+            th_d[cur] = st.wait_d
+            th_state[cur] = 2
+            cpus[cur] = cpu
+            let nxt: u64 = cur
+            let picked = false
+            while !picked {
+                let wnow = lysis.ffi.WinMem.now_ns()
+                let pj: u64 = 0
+                while pj < 8 {
+                    if th_state[pj] == 2 {
+                        let wkd = th_kind[pj]
+                        let rdy = if wkd == 1 { lysis.ffi.WinMem.ld64(th_a[pj]) == 0 }
+                            else if wkd == 2 { (lysis.ffi.WinMem.ld64(th_a[pj]) & 1) == 0 }
+                            else if wkd == 3 { lysis.ffi.WinMem.ld32(th_a[pj]) != th_c[pj].to_u32() || wnow >= th_d[pj] }
+                            else if wkd == 4 { lysis.win32.wait_ready(st, th_a[pj]) != 0 || wnow >= th_d[pj] }
+                            else if wkd == 5 { wnow >= th_d[pj] }
+                            else if wkd == 6 {
+                                let ow = lysis.ffi.WinMem.ld64(th_a[pj] + 0x10)
+                                ow == 0 || ow == th_tid[pj]
+                            }
+                            else { true }
+                        if rdy { th_state[pj] = 1 }
+                    }
+                    pj += 1
+                }
+                let k: u64 = 1
+                while k < 8 && !picked {
+                    let sidx = (cur + k) % 8
+                    if th_state[sidx] == 1 { nxt = sidx; picked = true }
+                    k += 1
+                }
+                if !picked && th_state[cur] == 1 { nxt = cur; picked = true }
+                if !picked {
+                    if th_state[0] == 3 || th_state[0] == 0 { running = false; exited = true; break }
+                    lysis.ffi.WinMem.sleep_ns(100_000)
+                }
+            }
+            if !running { break }
+            cur = nxt
+            cpu = cpus[cur]
+            st.cur_slot = cur
+            st.wait_kind = th_kind[cur]
+            st.wait_phase = th_phase[cur]
+            st.wait_a = th_a[cur]
+            st.wait_b = th_b[cur]
+            st.wait_c = th_c[cur]
+            st.wait_d = th_d[cur]
+            st.tid = th_tid[cur]
+            continue
+        }
+        if st.nt_pending != 0 {
+            st.nt_pending = 0
+            let slot: u64 = 8
+            let sj: u64 = 1
+            while sj < 8 {
+                if th_state[sj] == 0 && slot == 8 { slot = sj }
+                sj += 1
+            }
+            if slot < 8 {
+                let sz: u64 = 1024 * 1024
+                let sbase = lysis.ffi.HostMem.mmap(0, sz, 3, 0x1002, -1, 0)
+                if sbase != 0 && sbase != 0xFFFF_FFFF_FFFF_FFFF {
+                    let top = sbase + sz
+                    let sp = (top & 0xFFFF_FFFF_FFFF_FFF0) - 8
+                    lysis.runtime.write_mem_u64(sp, THREAD_EXIT_RIP)
+                    let nc = lysis.runtime.Cpu.new()
+                    nc.set_gpr(1, st.nt_param)
+                    nc.set_gpr(4, sp)
+                    nc.set_rip(st.nt_entry)
+                    nc.set_rflags(0x202)
+                    nc.words[lysis.runtime.W_GS_BASE] = cpu.words[lysis.runtime.W_GS_BASE]
+                    nc.words[lysis.runtime.W_FS_BASE] = cpu.words[lysis.runtime.W_FS_BASE]
+                    cpus[slot] = nc
+                    th_state[slot] = 1
+                    th_tid[slot] = st.nt_tid
+                    th_handle[slot] = st.nt_handle
+                    th_kind[slot] = 0
+                    th_phase[slot] = 0
+                }
+            }
+        }
         let rip = cpu.rip()
         if st.terminated != 0 {
             exited = true
@@ -289,6 +462,18 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             fault = PE_FAULT_MAX_STEPS
             fault_rip = rip
             running = false
+        } else if (rip == THREAD_EXIT_RIP || rip == lysis.runtime.HALT_RIP) && cur != 0 {
+            th_state[cur] = 3
+            let hh = th_handle[cur]
+            if hh != 0 && hh < 64 {
+                st.h_flags[hh] = st.h_flags[hh] | HF_SIGNALED
+                st.h_value[hh] = cpu.gpr(0)
+            }
+            cur = 0
+            cpu = cpus[0]
+            st.cur_slot = 0
+            st.tid = th_tid[0]
+            continue
         } else if rip == lysis.runtime.HALT_RIP {
             exited = true
             running = false
@@ -315,11 +500,15 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 let tb = std.bytes.of_str("PE api ${if idx >= API_COUNT { "unimplemented" } else { api_import_name(idx) }} -> ${ret}\n")
                 let _ = lysis.ffi.Libc.write(2, tb.view_of())
             }
-            cpu.set_gpr(0, ret)
-            let rsp = cpu.gpr(4)
-            let retaddr = lysis.runtime.read_mem_u64(rsp)
-            cpu.set_gpr(4, rsp + 8)
-            cpu.set_rip(retaddr)
+            if st.yield_req == 0 {
+                cpu.set_gpr(0, ret)
+                let rsp = cpu.gpr(4)
+                let retaddr = lysis.runtime.read_mem_u64(rsp)
+                cpu.set_gpr(4, rsp + 8)
+                cpu.set_rip(retaddr)
+                st.wait_kind = 0
+                st.wait_phase = 0
+            }
         } else if !map.contains(rip) {
             fault = PE_FAULT_BAD_TARGET
             fault_rip = rip

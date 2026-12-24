@@ -172,7 +172,7 @@ pub fn nt_query_performance_counter(counter: u64, frequency: u64) -> u32 needs {
 }
 
 pub fn nt_query_system_time(out: u64) -> u32 needs { lysis.ffi.WinMem } {
-    if out != 0 { w64(out, unix_secs_to_filetime(now_unix_secs())) }
+    if out != 0 { w64(out, now_filetime()) }
     STATUS_SUCCESS
 }
 
@@ -183,6 +183,10 @@ pub fn now_unix_secs() -> u64 needs { lysis.ffi.WinMem } {
 
 pub fn unix_secs_to_filetime(secs: u64) -> u64 {
     (secs + FILE_TIME_EPOCH_DIFF_S) * 10_000_000
+}
+
+pub fn now_filetime() -> u64 needs { lysis.ffi.WinMem } {
+    ((1_700_000_000 + FILE_TIME_EPOCH_DIFF_S) * 10_000_000) + lysis.ffi.WinMem.now_ns() / 100
 }
 
 pub fn nt_delay_execution(alertable: u32, interval: u64) -> u32 needs { lysis.ffi.WinMem } {

@@ -6,6 +6,8 @@
 /// WSI names are translated (`vkCreateWin32SurfaceKHR` → `vkCreateMetalSurfaceEXT`).
 namespace lysis.gfx.vulkan
 
+pub const ROBUSTNESS2_FEATURES_ST: u32 = 1000286000
+
 /// Vulkan result codes the routing layer inspects.
 pub const VK_SUCCESS: i32 = 0
 pub const VK_INCOMPLETE: i32 = 5
@@ -1390,6 +1392,34 @@ pub fn dispatch(lib: Library, thunk: lysis.runtime.Region, id: u16, args: [u64; 
         if layer_ci == 0 { return VK_ERROR_INITIALIZATION_FAILED.to_i64().to_u64() }
         let a: [u64; 16] = [args[0], layer_ci, args[2], args[3], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         return call_host(lib, thunk, target, a)
+    }
+    if name == "vkCreateDevice" {
+        // MoltenVK rejects DXVK's device request with VK_ERROR_FEATURE_NOT_PRESENT:
+        // VkPhysicalDeviceRobustness2FeaturesKHR asks for features MoltenVK does not
+        // support (nullDescriptor/robustBufferAccess2). Clear those flags in the pNext
+        // chain; DXVK still works with robustness2 disabled.
+        let ci = args[1]
+        if ci != 0 {
+            let cptr = lysis.runtime.read_mem_u64(ci + 8)
+            let ck: u64 = 0
+            while cptr != 0 && ck < 32 {
+                if lysis.runtime.read_mem_u32(cptr) == ROBUSTNESS2_FEATURES_ST {
+                    lysis.runtime.write_mem_u32(cptr + 16, 0)
+                    lysis.runtime.write_mem_u32(cptr + 20, 0)
+                    lysis.runtime.write_mem_u32(cptr + 24, 0)
+                }
+                cptr = lysis.runtime.read_mem_u64(cptr + 8)
+                ck += 1
+            }
+            // MoltenVK does not support geometryShader or shaderCullDistance, both of
+            // which DXVK enables unconditionally; clear just those two flags.
+            let pf = lysis.runtime.read_mem_u64(ci + 64)
+            if pf != 0 {
+                lysis.runtime.write_mem_u32(pf + 16, 0)
+                lysis.runtime.write_mem_u32(pf + 152, 0)
+            }
+        }
+        return call_host(lib, thunk, target, args)
     }
     if name == "vkAcquireNextImageKHR" || name == "vkQueuePresentKHR" {
         if lysis.gfx.metal.layer_alive() { lysis.gfx.metal.pump() }

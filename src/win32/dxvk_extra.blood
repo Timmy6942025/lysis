@@ -4,9 +4,23 @@ namespace lysis.win32
 
 // ---- kernel32 ----
 
-pub fn dx_sleep_condition_variable_srw(mut st: WinState, cv: u64, srw: u64, flags: u32, ms: u32) -> u32 {
-    let _ = st; let _ = cv; let _ = srw; let _ = ms
+pub fn dx_sleep_condition_variable_srw(mut st: WinState, cv: u64, srw: u64, ms: u32, flags: u32) -> u32 needs { lysis.ffi.WinMem } {
     let _ = flags
+    if st.wait_phase == 1 && st.wait_kind == 3 {
+        lysis.win32.srw_acquire_exclusive(srw)
+        let woke: u32 = if lysis.ffi.WinMem.ld32(cv) != st.wait_c.to_u32() { 1 } else { 0 }
+        st.wait_phase = 0
+        st.wait_kind = 0
+        return woke
+    }
+    st.wait_kind = 3
+    st.wait_phase = 1
+    st.wait_a = cv
+    st.wait_b = srw
+    st.wait_c = lysis.ffi.WinMem.ld32(cv).to_u64()
+    st.wait_d = if ms == INFINITE { 0xFFFF_FFFF_FFFF_FFFF } else { lysis.ffi.WinMem.now_ns() + ms.to_u64() * 1_000_000 }
+    st.yield_req = 1
+    lysis.win32.srw_release_exclusive(srw)
     1
 }
 
@@ -191,10 +205,8 @@ pub fn dx_remove(path: u64) -> u64 { let _ = path; 0 }
 
 pub fn dx_p_wargv(st: WinState) -> u64 { st.scratch + CRT_ARGV }
 pub fn dx_beginthreadex(mut st: WinState, sec: u64, stack: u64, start: u64, arg: u64, flags: u32, tid: u64) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.HostMem } {
-    let _ = sec; let _ = stack; let _ = start; let _ = arg; let _ = flags
-    let h = create_event_a(mut st, 1, 1)
-    if tid != 0 { w32(tid, 1001) }
-    h
+    let _ = sec; let _ = stack
+    create_thread(mut st, start, arg, flags, tid)
 }
 pub fn dx_endthreadex(code: u32) { let _ = code }
 pub fn dx_configure_wide_argv() -> u64 { 0 }
