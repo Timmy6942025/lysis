@@ -229,8 +229,10 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     lysis.translate.int.flush_pending(mut buf, mut st)
     let epi = buf.len()
     lysis.translate.sse.emit_v_epilogue(mut buf)
-    for i in 0..16 {
-        lysis.emit.arm64.str_x(mut buf, rx(i), rx(28), i * 8)
+    let gi: u64 = 0
+    while gi < 16 {
+        lysis.emit.arm64.stp_x(mut buf, rx(gi), rx(gi + 1), rx(28), (gi * 8).to_i64())
+        gi += 2
     }
     lysis.emit.arm64.mrs_nzcv(mut buf, rx(17))
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
@@ -296,8 +298,10 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
     let x28 = rx(28)
     lysis.emit.arm64.str_x_pre(mut b, x28, lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.mov_reg_x(mut b, x28, x0)
-    for i in 0..16 {
-        lysis.emit.arm64.ldr_x(mut b, rx(i), x28, i * 8)
+    let gi: u64 = 0
+    while gi < 16 {
+        lysis.emit.arm64.ldp_x(mut b, rx(gi), rx(gi + 1), x28, (gi * 8).to_i64())
+        gi += 2
     }
     lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
