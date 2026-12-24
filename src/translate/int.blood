@@ -3551,13 +3551,19 @@ pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.tr
     let x16 = x16()
     let x17 = x17()
     let x28 = lysis.isa.arm64.r(28)
+    let x23 = lysis.isa.arm64.r(23)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
-    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
-    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    if st.win_abi {
+        lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+        lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+        lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+        lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    } else {
+        lysis.emit.arm64.sub_imm_x(mut b, x23, x23, 1)
+        lysis.emit.arm64.cbz_x_here(mut b, x23, 8)
+    }
     st.exit_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.slow_a = b.len()
@@ -3565,10 +3571,15 @@ pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.tr
     let taken = b.len()
     lysis.emit.arm64.b_cond_patch(mut b, st.cond_at, cond, taken)
     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
-    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
-    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    if st.win_abi {
+        lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+        lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+        lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+        lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    } else {
+        lysis.emit.arm64.sub_imm_x(mut b, x23, x23, 1)
+        lysis.emit.arm64.cbz_x_here(mut b, x23, 8)
+    }
     st.taken_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.slow_b = b.len()

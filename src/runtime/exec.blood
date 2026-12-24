@@ -223,6 +223,7 @@ priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(23), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, x28, lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ret_default(mut b)
 }
@@ -233,6 +234,7 @@ priv fn emit_ret_stub(mut b: lysis.emit.CodeBuf) {
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(23), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(28), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ret_default(mut b)
 }

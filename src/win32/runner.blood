@@ -257,7 +257,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut
     let got = lysis.runtime.read_bytes_upto(rip, mut raw, n)
     if got == 0 { return .None }
     let view = raw[0..got]
-    match lysis.translate.translate_block(view, rip, mut buf) {
+    match lysis.translate.translate_block_win(view, rip, mut buf) {
         .Err(_) => .None,
         .Ok(blk) => {
             let clen = blk.code_len.to_u64()
