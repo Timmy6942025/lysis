@@ -354,29 +354,6 @@ priv fn mov_double(
     ok_insn(op, ops, 2, np, 0, pos + m.len, rip)
 }
 
-priv fn prefetch(code: [u8], rip: u64, prefix: lysis.isa.x86.Prefix, pos: u64) -> Option<lysis.ir.DecodeResult> {
-    let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 1) else {
-        return err_at(.Truncated, pos)
-    }
-    if !m.is_mem {
-        return .None
-    }
-    let ext = m.reg & 7
-    let op: lysis.ir.OpKind = if ext == 0 {
-        .Prefetchnta
-    } else if ext == 1 {
-        .Prefetcht0
-    } else if ext == 2 {
-        .Prefetcht1
-    } else if ext == 3 {
-        .Prefetcht2
-    } else {
-        return .None
-    }
-    let ops: [lysis.isa.x86.Operand; 4] = [.Mem(m.mem), .None, .None, .None]
-    ok_insn(op, ops, 1, prefix, 0, pos + m.len, rip)
-}
-
 priv fn mxcsr(code: [u8], rip: u64, prefix: lysis.isa.x86.Prefix, pos: u64) -> Option<lysis.ir.DecodeResult> {
     let .Some(m) = lysis.decode.legacy.decode_modrm(code, pos, prefix, 4) else {
         return err_at(.Truncated, pos)
