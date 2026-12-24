@@ -1163,3 +1163,265 @@ test "PUSH rsp pushes pre-decrement value" {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// W2-7: SHLD/SHRD and BMI1/BMI2 lowering
+// ---------------------------------------------------------------------------
+
+/// Run one instruction followed by SETcc into R15, returning the 0/1 condition result.
+priv fn flag_after(n: lysis.ir.Insn, cc: lysis.isa.x86.CondCode, mut cpu: lysis.runtime.Cpu) -> u64
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let setc = mk_cc(.Setcc, 1, cc, reg(.R15), lysis.isa.x86.Operand.None)
+    let _ = run_two(n, setc, mut cpu)
+    cpu.gpr(15) & 0xFF
+}
+
+test "SHLD 64-bit immediate and CL counts" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let n = mk3(.Shld, 8, reg(.Rax), reg(.Rbx), imm(13))
+            cpu.set_gpr(0, 0x0123_4567_89ab_cdef)
+            cpu.set_gpr(3, 0xfedc_ba98_7654_3210)
+            assert run_one(n, mut cpu)
+            assert cpu.gpr(0) == 0x68ac_f135_79bd_ffdb
+            cpu.set_gpr(0, 0x0123_4567_89ab_cdef)
+            cpu.set_gpr(3, 0xfedc_ba98_7654_3210)
+            assert flag_after(n, .B, mut cpu) == 0 // CF=0
+            cpu.set_gpr(0, 0x0123_4567_89ab_cdef)
+            cpu.set_gpr(3, 0xfedc_ba98_7654_3210)
+            assert flag_after(n, .S, mut cpu) == 0
+            cpu.set_gpr(0, 0x0123_4567_89ab_cdef)
+            cpu.set_gpr(3, 0xfedc_ba98_7654_3210)
+            assert flag_after(n, .E, mut cpu) == 0
+            // OF for count 1: 0x8000... << 1 in 0 => 0 with sign change
+            let c1 = mk3(.Shld, 8, reg(.Rax), reg(.Rbx), reg(.Rcx))
+            cpu.set_gpr(0, 0x8000_0000_0000_0000)
+            cpu.set_gpr(3, 0)
+            cpu.set_gpr(1, 1)
+            assert run_one(c1, mut cpu)
+            assert cpu.gpr(0) == 0
+            cpu.set_gpr(0, 0x8000_0000_0000_0000)
+            cpu.set_gpr(3, 0)
+            cpu.set_gpr(1, 1)
+            assert flag_after(c1, .B, mut cpu) == 1 // CF=1
+            cpu.set_gpr(0, 0x8000_0000_0000_0000)
+            cpu.set_gpr(3, 0)
+            cpu.set_gpr(1, 1)
+            assert flag_after(c1, .O, mut cpu) == 1 // OF=1
+        }
+    }
+}
+
+test "SHLD 16-bit and SHRD 32-bit with CL" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let a = mk3(.Shld, 2, reg(.Rax), reg(.Rbx), reg(.Rcx))
+            cpu.set_gpr(0, 0xabcd)
+            cpu.set_gpr(3, 0x1234)
+            cpu.set_gpr(1, 5)
+            assert run_one(a, mut cpu)
+            assert (cpu.gpr(0) & 0xFFFF) == 0x79a2
+            cpu.set_gpr(0, 0xabcd)
+            cpu.set_gpr(3, 0x1234)
+            cpu.set_gpr(1, 5)
+            assert flag_after(a, .B, mut cpu) == 1
+            let b = mk3(.Shrd, 4, reg(.Rax), reg(.Rbx), reg(.Rcx))
+            cpu.set_gpr(0, 0x89ab_cdef)
+            cpu.set_gpr(3, 0x0123_4567)
+            cpu.set_gpr(1, 7)
+            assert run_one(b, mut cpu)
+            assert cpu.gpr(0) == 0xcf13_579b
+            cpu.set_gpr(0, 0x89ab_cdef)
+            cpu.set_gpr(3, 0x0123_4567)
+            cpu.set_gpr(1, 7)
+            assert flag_after(b, .B, mut cpu) == 1
+        }
+    }
+}
+
+test "SHRD 64-bit and zero-count preserves flags" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let n = mk3(.Shrd, 8, reg(.Rax), reg(.Rbx), imm(13))
+            cpu.set_gpr(0, 0x0123_4567_89ab_cdef)
+            cpu.set_gpr(3, 0xfedc_ba98_7654_3210)
+            assert run_one(n, mut cpu)
+            assert cpu.gpr(0) == 0x9080_091a_2b3c_4d5e
+            cpu.set_gpr(0, 0x0123_4567_89ab_cdef)
+            cpu.set_gpr(3, 0xfedc_ba98_7654_3210)
+            assert flag_after(n, .B, mut cpu) == 0
+            // count 0 (CL=0) leaves dest and flags untouched
+            cpu.set_gpr(0, 0x1111_2222_3333_4444)
+            cpu.set_gpr(1, 0)
+            cpu.set_nzcv(0x2000_0000) // Z=1, rest 0
+            assert run_one(mk3(.Shrd, 8, reg(.Rax), reg(.Rbx), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(0) == 0x1111_2222_3333_4444
+            assert cpu.nzcv() == 0x2000_0000
+            assert run_one(mk3(.Shld, 8, reg(.Rax), reg(.Rbx), imm(0)), mut cpu)
+            assert cpu.gpr(0) == 0x1111_2222_3333_4444
+            assert cpu.nzcv() == 0x2000_0000
+        }
+    }
+}
+
+test "ANDN/BLSI/BLSMSK/BLSR values and flags" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let src = 0x1234_5678_9abc_def0
+            let mask = 0x0f0f_0f0f_0f0f_0f0f
+            let andn = mk3(.Andn, 8, reg(.Rax), reg(.Rbx), reg(.Rcx))
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, mask)
+            assert run_one(andn, mut cpu)
+            assert cpu.gpr(0) == 0x0d0b_0907_0503_010f
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, mask)
+            assert flag_after(andn, .B, mut cpu) == 0
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, mask)
+            assert flag_after(andn, .O, mut cpu) == 0
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, mask)
+            assert flag_after(andn, .S, mut cpu) == 0
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, mask)
+            assert flag_after(andn, .P, mut cpu) == 1
+
+            let blsi = mk2(.Blsi, 8, reg(.Rax), reg(.Rbx))
+            cpu.set_gpr(3, src)
+            assert run_one(blsi, mut cpu)
+            assert cpu.gpr(0) == 0x10
+            cpu.set_gpr(3, src)
+            assert flag_after(blsi, .B, mut cpu) == 1
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, 0)
+            let blsmsk = mk2(.Blsmsk, 8, reg(.Rax), reg(.Rbx))
+            assert run_one(blsmsk, mut cpu)
+            assert cpu.gpr(0) == 0x1f
+            cpu.set_gpr(3, src)
+            let blsr = mk2(.Blsr, 8, reg(.Rax), reg(.Rbx))
+            assert run_one(blsr, mut cpu)
+            assert cpu.gpr(0) == 0x1234_5678_9abc_dee0
+            cpu.set_gpr(3, src)
+            assert flag_after(blsr, .O, mut cpu) == 0
+
+            cpu.set_gpr(3, 0)
+            assert run_one(blsi, mut cpu)
+            assert cpu.gpr(0) == 0
+            cpu.set_gpr(3, 0)
+            assert flag_after(blsi, .E, mut cpu) == 1
+            cpu.set_gpr(3, 0)
+            assert flag_after(blsi, .B, mut cpu) == 0
+            cpu.set_gpr(3, 0)
+            assert run_one(blsmsk, mut cpu)
+            assert cpu.gpr(0) == 0xFFFF_FFFF_FFFF_FFFF
+            cpu.set_gpr(3, 0)
+            assert flag_after(blsmsk, .B, mut cpu) == 1
+            cpu.set_gpr(3, 0)
+            assert run_one(blsr, mut cpu)
+            assert cpu.gpr(0) == 0
+            cpu.set_gpr(3, 0)
+            assert flag_after(blsr, .B, mut cpu) == 1
+
+            // 32-bit forms zero-extend
+            cpu.set_gpr(3, 0xFFFF_FFFF_9abc_def0)
+            assert run_one(mk2(.Blsi, 4, reg(.Rax), reg(.Rbx)), mut cpu)
+            assert cpu.gpr(0) == 0x10
+        }
+    }
+}
+
+test "BEXTR and BZHI" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let src = 0x1234_5678_9abc_def0
+            let bx = mk3(.Bextr, 8, reg(.Rdx), reg(.Rax), reg(.Rcx))
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, 4 | (12 << 8))
+            assert run_one(bx, mut cpu)
+            assert cpu.gpr(2) == 0xdef
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, 13) // length 0 -> zero result
+            assert run_one(bx, mut cpu)
+            assert cpu.gpr(2) == 0
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, 13)
+            assert flag_after(bx, .E, mut cpu) == 1
+            let bz = mk3(.Bzhi, 8, reg(.Rax), reg(.Rbx), reg(.Rcx))
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, 20)
+            assert run_one(bz, mut cpu)
+            assert cpu.gpr(0) == 0xcdef0
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, 20)
+            assert flag_after(bz, .B, mut cpu) == 0
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, 64)
+            assert run_one(bz, mut cpu)
+            assert cpu.gpr(0) == src
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, 64)
+            assert flag_after(bz, .B, mut cpu) == 1
+            cpu.set_gpr(3, src)
+            cpu.set_gpr(1, 64)
+            assert flag_after(bz, .O, mut cpu) == 0
+        }
+    }
+}
+
+test "PDEP and PEXT" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let src = 0x1234_5678_9abc_def0
+            let mask = 0x0f0f_0f0f_0f0f_0f0f
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, mask)
+            assert run_one(mk3(.Pdep, 8, reg(.Rdx), reg(.Rax), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(2) == 0x090a_0b0c_0d0e_0f00
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, mask)
+            assert run_one(mk3(.Pext, 8, reg(.Rdx), reg(.Rax), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(2) == 0x2468_ace0
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, mask)
+            assert run_one(mk3(.Pext, 4, reg(.Rdx), reg(.Rax), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(2) == 0xace0
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, mask)
+            assert run_one(mk3(.Pdep, 4, reg(.Rdx), reg(.Rax), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(2) == 0x0d0e_0f00
+            // pext/pdep leave flags untouched
+            cpu.set_gpr(0, src)
+            cpu.set_gpr(1, mask)
+            cpu.set_nzcv(0x6000_0000)
+            assert run_one(mk3(.Pext, 8, reg(.Rdx), reg(.Rax), reg(.Rcx)), mut cpu)
+            assert cpu.nzcv() == 0x6000_0000
+        }
+    }
+}
+
+test "MULX writes RDX:RAX halves without flags" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(2, 0x1234_5678_9abc_def0) // RDX
+            cpu.set_gpr(1, 0x0f0f_0f0f_0f0f_0f0f) // src
+            cpu.set_nzcv(0x6000_0000)
+            assert run_one(mk3(.Mulx, 8, reg(.Rax), reg(.Rbx), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(0) == 0x0112_2334_4556_6777
+            assert cpu.gpr(3) == 0x8675_6453_4231_2010
+            assert cpu.nzcv() == 0x6000_0000
+            cpu.set_gpr(2, 0x9abc_def0)
+            cpu.set_gpr(1, 0x0f0f_0f0f)
+            assert run_one(mk3(.Mulx, 4, reg(.Rax), reg(.Rbx), reg(.Rcx)), mut cpu)
+            assert cpu.gpr(0) == 0x091a_2b3b
+            assert cpu.gpr(3) == 0x4231_2010
+        }
+    }
+}
