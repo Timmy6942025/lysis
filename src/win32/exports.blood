@@ -1721,3 +1721,35 @@ pub fn exp_security_check_cookie(st: WinState, cookie: u64) -> u32 needs { lysis
     api_security_check_cookie(st, cookie)
 }
 
+
+pub fn api_create_window_ex_a(st: WinState, ex_style: u32, class_name: u64, window_name: u64, style: u32, x: i32, y: i32, w: i32, h: i32) -> u64 {
+    create_window_ex_a(st, ex_style, class_name, window_name, style, x, y, w, h)
+}
+
+@export("CreateWindowExA")
+pub fn exp_create_window_ex_a(st: WinState, ex_style: u32, class_name: u64, window_name: u64, style: u32, x: i32, y: i32, w: i32, h: i32) -> u64 {
+    api_create_window_ex_a(st, ex_style, class_name, window_name, style, x, y, w, h)
+}
+
+pub fn api_show_window(st: WinState, hwnd: u64, cmd: u32) -> u32 { show_window_ex(st, hwnd, cmd) }
+
+@export("ShowWindow")
+pub fn exp_show_window(st: WinState, hwnd: u64, cmd: u32) -> u32 {
+    api_show_window(st, hwnd, cmd)
+}
+
+pub fn api_destroy_window(st: WinState, hwnd: u64) -> u32 { destroy_window_ex(st, hwnd) }
+
+@export("DestroyWindow")
+pub fn exp_destroy_window(st: WinState, hwnd: u64) -> u32 {
+    api_destroy_window(st, hwnd)
+}
+
+pub fn api_peek_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_msg: u32, remove: u32) -> u32 {
+    peek_message_a(st, msg, hwnd, min_msg, max_msg, remove)
+}
+
+@export("PeekMessageA")
+pub fn exp_peek_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_msg: u32, remove: u32) -> u32 {
+    api_peek_message_a(st, msg, hwnd, min_msg, max_msg, remove)
+}

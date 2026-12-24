@@ -63,24 +63,17 @@ pub fn add_vulkan_bindings(mut r: lysis.loader.pe.Resolver, tramp_base: u64) {
 }
 
 /// Invoke one Vulkan entry point (test/debug entry for the trampoline path).
-pub fn vk_route_invoke(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
-    dispatch_vulkan(vk, id, args)
+pub fn vk_route_invoke(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
+    dispatch_vulkan(vk, id, args, 0)
 }
 
-/// Route one Vulkan entry point to its MoltenVK host address through the emitted thunk.
-priv fn dispatch_vulkan(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+/// Route one Vulkan entry point through the thunk layer (`lysis.gfx.vulkan.dispatch`), which
+/// intercepts proc-address queries, instance/surface rewrites and event pumping before
+/// forwarding to MoltenVK through the emitted host-call thunk.
+priv fn dispatch_vulkan(vk: VkRoute, id: u64, args: [u64; 8], vk_base: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     if !vk.ready || id >= VK_SLOTS { return 0 }
     let lib = lysis.gfx.vulkan.Library { handle: vk.handle }
-    let target = lysis.gfx.vulkan.Library.resolve(lib, id.to_u16())
-    if target == 0 { return 0 }
-    let c = lysis.runtime.Cpu.new()
-    c.words[0] = target
-    let i: u64 = 0
-    while i < 8 {
-        c.words[i + 1] = args[i]
-        i += 1
-    }
-    lysis.runtime.call_block(vk.thunk, 0, mut c)
+    lysis.gfx.vulkan.dispatch(lib, vk.thunk, id.to_u16(), args, vk_base)
 }
 
 @derive(Copy)
@@ -144,6 +137,10 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
                 .Some(t) => return t
                 .None => {}
             }
+            match lysis.gfx.vulkan.find(name) {
+                .Some(vid) => return tramp_base + (VK_TRAMP_OFFSET + vid.to_u64()) * API_STRIDE,
+                .None => {}
+            }
         }
         return 0
     }
@@ -203,7 +200,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, mut buf: lysis.em
 /// Run a loaded PE guest from `cpu.rip()` until it exits (ExitProcess/exit/ret to the
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
 pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, code_lo: u64, code_hi: u64, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
-    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.gfx.metal.MetalGfx } {
     let buf = lysis.emit.CodeBuf.new()
     let steps: u64 = 0
     let blocks: u64 = 0
@@ -230,7 +227,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
         } else if rip >= vk_base && rip < tramp_end {
             let id = (rip - vk_base) / API_STRIDE
             let args = read_ms_args(cpu)
-            let ret = dispatch_vulkan(vk, id, args)
+            let ret = dispatch_vulkan(vk, id, args, vk_base)
             api_calls += 1
             if trace {
                 let tb = std.bytes.of_str("PE vk ${lysis.gfx.vulkan.name_of(id.to_u16())} -> ${ret}\n")
@@ -345,7 +342,7 @@ priv fn empty_outcome() -> PeRunOutcome {
 /// Load a PE32+ executable, bind its imports to the Win32 export trampolines, wire GS to
 /// the TEB and run it. Returns the exit code and import/step statistics.
 pub fn run_pe_file(path: str, max_steps: u64, trace: bool) -> PeRunOutcome
-    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
     let .Some(tramp) = open_trampolines() else { return empty_outcome() }
     defer close_trampolines(tramp)
     let resolver = build_resolver(tramp.rng.base)
@@ -393,7 +390,7 @@ pub fn is_pe_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// Convenience for tests: run an in-memory PE image from a temporary file.
 pub fn run_pe_bytes(bytes: [u8], max_steps: u64) -> PeRunOutcome
-    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
     let h: u64 = 0
     for b in bytes {
         h = (h * 131 + b.to_u64()) & 0xFFFF_FFFF

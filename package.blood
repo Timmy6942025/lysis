@@ -139,8 +139,10 @@ Package {
             "lysis_dyn_*",
             "lysis_guest_thread_start",
             "lysis_mem_*",
+            // Gate 3 graphics host glue (src/ffi/gfx_metal.m)
+            "lysis_gfx_*",
         ]
-        common: Link { c_sources: ["src/ffi/win_mem.c", "src/ffi/dyn_glue.c"] }
+        common: Link { c_sources: ["src/ffi/win_mem.c", "src/ffi/dyn_glue.c", "src/ffi/gfx_metal.m"], frameworks: ["AppKit", "QuartzCore", "Metal", "CoreGraphics"] }
     }
     // W1-17 addition: verify.spec model checking and let/verify.property for tests.
     test_deps: [Dep { name: "verify", source: .Blood }]

@@ -601,7 +601,7 @@ test "pe import resolver binds win32 exports to trampoline slots with a fallback
 
 test "pe runner executes a minimal windows exe end to end" {
     provide { std.sys.Host, std.mem.Arena, std.Unsafe } {
-        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
             let bytes = hex_bytes(MIN_PE_HEX)
             let o = lysis.win32.run_pe_bytes(bytes.view_of(), 1_000_000)
             assert o.loaded
@@ -615,7 +615,7 @@ test "pe runner executes a minimal windows exe end to end" {
 
 test "pe runner executes a crt-startup exe using printf and malloc" {
     provide { std.sys.Host, std.mem.Arena, std.Unsafe } {
-        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
             let bytes = hex_bytes(CRT_PE_HEX)
             let o = lysis.win32.run_pe_bytes(bytes.view_of(), 1_000_000)
             assert o.loaded
@@ -637,7 +637,7 @@ test "vulkan-1 imports route through the trampoline table to MoltenVK" {
         .None => assert false
     }
     provide { std.sys.Host, std.mem.Arena, std.Unsafe } {
-        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.gfx.metal.MetalGfx } {
             let vk = lysis.win32.open_vk_route()
             defer lysis.win32.close_vk_route(vk)
             assert vk.ready

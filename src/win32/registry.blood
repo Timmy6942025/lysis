@@ -2,11 +2,11 @@
 /// `tools/win/gen_registry.py`; do not edit by hand.
 namespace lysis.win32
 
-pub const API_COUNT: u64 = 292
-pub const API_REAL_COUNT: u64 = 197
+pub const API_COUNT: u64 = 296
+pub const API_REAL_COUNT: u64 = 201
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 292] = [
+const IMPORT_NAMES: [str; 296] = [
     "init"
     "set_main"
     "set_args"
@@ -204,6 +204,10 @@ const IMPORT_NAMES: [str; 292] = [
     "_C_specific_handler"
     "__security_init_cookie"
     "__security_check_cookie"
+    "CreateWindowExA"
+    "ShowWindow"
+    "DestroyWindow"
+    "PeekMessageA"
     "GetEnvironmentVariableA"
     "SetCurrentDirectoryW"
     "FindClose"
@@ -301,7 +305,7 @@ const IMPORT_NAMES: [str; 292] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 292] = [
+const EXPORT_SYMBOLS: [str; 296] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"
@@ -499,6 +503,10 @@ const EXPORT_SYMBOLS: [str; 292] = [
     "_C_specific_handler"
     "__security_init_cookie"
     "__security_check_cookie"
+    "CreateWindowExA"
+    "ShowWindow"
+    "DestroyWindow"
+    "PeekMessageA"
     "stub_GetEnvironmentVariableA"
     "stub_SetCurrentDirectoryW"
     "stub_FindClose"
@@ -968,6 +976,10 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi
         194 => api_c_specific_handler_us(st, a[0], a[1], a[2], a[3], a[4]).to_i64().to_u64()
         195 => { api_security_init_cookie(mut st, a[0]); 0 }
         196 => api_security_check_cookie(st, a[0]).to_u64()
+        197 => api_create_window_ex_a(st, a[0].to_u32(), a[1], a[2], a[3].to_u32(), a[4].to_i32(), a[5].to_i32(), a[6].to_i32(), a[7].to_i32())
+        198 => api_show_window(st, a[0], a[1].to_u32()).to_u64()
+        199 => api_destroy_window(st, a[0]).to_u64()
+        200 => api_peek_message_a(st, a[0], a[1], a[2].to_u32(), a[3].to_u32(), a[4].to_u32()).to_u64()
         _ => 0
     }
 }
