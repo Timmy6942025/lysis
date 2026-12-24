@@ -785,8 +785,13 @@ priv fn map1(
         0xDD => if p is .P66 { f_load(code, rip, prefix, pos, .Aesenclast, .Xmm, .Xmm, 16, 16, false) } else { .None }
         0xDE => if p is .P66 { f_load(code, rip, prefix, pos, .Aesdec, .Xmm, .Xmm, 16, 16, false) } else { .None }
         0xDF => if p is .P66 { f_load(code, rip, prefix, pos, .Aesdeclast, .Xmm, .Xmm, 16, 16, false) } else { .None }
-        0xF0 => if p is .PF2 { set_src_sz(f_load(code, rip, prefix, pos, .Crc32, .Gpr, .Gpr, 1, w, false), 1) } else { .None }
-        0xF1 => if p is .PF2 { set_src_sz(f_load(code, rip, prefix, pos, .Crc32, .Gpr, .Gpr, w, w, false), w) } else { .None }
+        0xF0 => if p is .PF2 { set_src_sz(f_load(code, rip, prefix, pos, .Crc32, .Gpr, .Gpr, 1, 1, false), 1) } else { .None }
+        0xF1 => if p is .PF2 {
+            let sz: u8 = if prefix.rex_w() { 8 } else if prefix.op_size == 2 { 2 } else { 4 }
+            set_src_sz(f_load(code, rip, prefix, pos, .Crc32, .Gpr, .Gpr, sz, sz, false), sz)
+        } else {
+            .None
+        }
         _ => .None
     }
 }

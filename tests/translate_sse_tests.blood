@@ -630,10 +630,10 @@ test "blend, round, dpp, hadd/hsub, addsub" {
             assert run_insn(mk(.Pblendvb, [xmm(1), xmm(2), xmm(0), xmm(0)], 2), mut cpu3)
             assert (get_xmm_lo(cpu3, 1) & 0xFFFF) == 0x2233
 
-            // roundps imm 5: floor (bit2=1 selects imm mode 1)
+            // roundps imm 1: floor (bit2=0 selects the imm rounding mode)
             let cpu4 = lysis.runtime.Cpu.new()
             set_xmm(mut cpu4, 1, 0x402000003FC00000, 0xC0200000BFC00000) // 1.5,2.5,-1.5,-2.5
-            assert run_insn(mk(.Roundps, [xmm(0), xmm(1), immo(5), xmm(0)], 3), mut cpu4)
+            assert run_insn(mk(.Roundps, [xmm(0), xmm(1), immo(1), xmm(0)], 3), mut cpu4)
             assert get_xmm_lo(cpu4, 0) == 0x400000003F800000
             assert get_xmm_hi(cpu4, 0) == 0xC0400000C0000000
 
@@ -650,21 +650,21 @@ test "blend, round, dpp, hadd/hsub, addsub" {
             assert ((get_xmm_lo(cpu5, 0) >> 32) & 0xFFFFFFFF) == 0
             assert get_xmm_hi(cpu5, 0) == 0
 
-            // haddps: [1,2,3,4] + [10,20,30,40] → [3,30,7,70]
+            // haddps: [1+2, 3+4, 10+20, 30+40] = [3,7,30,70]
             let cpu6 = lysis.runtime.Cpu.new()
             set_xmm(mut cpu6, 0, 0x400000003F800000, 0x4080000040400000)
             set_xmm(mut cpu6, 1, 0x41A0000041200000, 0x4220000041F00000)
             assert run_insn(mk(.Haddps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu6)
-            assert get_xmm_lo(cpu6, 0) == 0x41F0000040400000
-            assert get_xmm_hi(cpu6, 0) == 0x428C000040E00000
+            assert get_xmm_lo(cpu6, 0) == 0x40E0000040400000
+            assert get_xmm_hi(cpu6, 0) == 0x428C000041F00000
 
-            // hsubps: [1-2, 10-20, 3-4, 30-40]
+            // hsubps: [1-2, 3-4, 10-20, 30-40] = [-1,-1,-10,-10]
             let cpu7 = lysis.runtime.Cpu.new()
             set_xmm(mut cpu7, 0, 0x400000003F800000, 0x4080000040400000)
             set_xmm(mut cpu7, 1, 0x41A0000041200000, 0x4220000041F00000)
             assert run_insn(mk(.Hsubps, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu7)
-            assert get_xmm_lo(cpu7, 0) == 0xC1200000BF800000
-            assert get_xmm_hi(cpu7, 0) == 0xC1200000BF800000
+            assert get_xmm_lo(cpu7, 0) == 0xBF800000BF800000
+            assert get_xmm_hi(cpu7, 0) == 0xC1200000C1200000
 
             // addsubps: [1-10, 2+20, 3-30, 4+40]
             let cpu8 = lysis.runtime.Cpu.new()
