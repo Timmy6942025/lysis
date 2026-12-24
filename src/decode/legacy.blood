@@ -50,6 +50,16 @@ priv fn xreg(c: u8) -> lysis.isa.x86.XReg {
     }
 }
 
+/// Register field for an 8-bit operand: codes 4..7 map to AH/CH/DH/BH (raw 16..19)
+/// when no REX prefix is present (REX enables SPL/BPL/SIL/DIL instead).
+priv fn xreg8(c: u8, prefix: lysis.isa.x86.Prefix) -> lysis.isa.x86.XReg {
+    if prefix.rex == 0 && c >= 4 && c <= 7 {
+        xreg(c + 12)
+    } else {
+        xreg(c)
+    }
+}
+
 priv fn u8_at(code: [u8], pos: u64) -> Option<u8> {
     if pos < code.len() {
         .Some(code[pos])
@@ -331,7 +341,7 @@ priv fn alu_rm(
     let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
     let pfx = prefix
     pfx.op_size = size
-    let r = lysis.isa.x86.Operand.Reg(xreg(m.reg))
+    let r = lysis.isa.x86.Operand.Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) })
     let rm = rm_op(m)
     let ops: [lysis.isa.x86.Operand; 4] = if dir_reg {
         [r, rm, .None, .None]
@@ -637,7 +647,7 @@ priv fn decode_0f(
         let .Some(m) = decode_modrm(code, p, prefix, size) else { return err(.Truncated, p) }
         let pfx = prefix
         pfx.op_size = size
-        return mk(.Cmpxchg, [rm_op(m), .Reg(xreg(m.reg)), .None, .None], 2, pfx, 0, .O, p + m.len, rip)
+        return mk(.Cmpxchg, [rm_op(m), .Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), .None, .None], 2, pfx, 0, .O, p + m.len, rip)
     }
     if op2 == 0xB2 || op2 == 0xB4 || op2 == 0xB5 {
         return err(.Unsupported, p)
@@ -674,7 +684,7 @@ priv fn decode_0f(
         let .Some(m) = decode_modrm(code, p, prefix, size) else { return err(.Truncated, p) }
         let pfx = prefix
         pfx.op_size = size
-        return mk(.Xadd, [rm_op(m), .Reg(xreg(m.reg)), .None, .None], 2, pfx, 0, .O, p + m.len, rip)
+        return mk(.Xadd, [rm_op(m), .Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), .None, .None], 2, pfx, 0, .O, p + m.len, rip)
     }
     if op2 == 0xC3 {
         let .Some(m) = decode_modrm(code, p, prefix, prefix.op_size) else { return err(.Truncated, p) }
@@ -885,19 +895,19 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
         let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
         let pfx = prefix
         pfx.op_size = size
-        return mk(.Test, [rm_op(m), .Reg(xreg(m.reg)), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
+        return mk(.Test, [rm_op(m), .Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
     }
     if opc == 0x86 || opc == 0x87 {
         let size: u8 = if opc == 0x86 { 1 } else { prefix.op_size }
         let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
         let pfx = prefix
         pfx.op_size = size
-        return mk(.Xchg, [.Reg(xreg(m.reg)), rm_op(m), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
+        return mk(.Xchg, [.Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), rm_op(m), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
     }
     if opc == 0x88 || opc == 0x89 || opc == 0x8A || opc == 0x8B {
         let size: u8 = if opc == 0x88 || opc == 0x8A { 1 } else { prefix.op_size }
         let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
-        let r = lysis.isa.x86.Operand.Reg(xreg(m.reg))
+        let r = lysis.isa.x86.Operand.Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) })
         let rm = rm_op(m)
         let pfx = prefix
         pfx.op_size = size
@@ -1008,7 +1018,7 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
         let .Some(v) = u8_at(code, pos) else { return err(.Truncated, pos) }
         let pfx = prefix
         pfx.op_size = 1
-        return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, pos + 1, rip)
+        return mk(.Mov, [.Reg(xreg8(r, prefix)), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, pos + 1, rip)
     }
     if opc >= 0xB8 && opc <= 0xBF {
         let r: u8 = (opc - 0xB8) | prefix.rex_b()

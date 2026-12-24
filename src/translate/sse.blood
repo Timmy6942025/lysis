@@ -156,10 +156,14 @@ priv fn e_vxtl(mut b: lysis.emit.CodeBuf, q: bool, u: bool, src_esize: u32, rd: 
 /// SQXTN/UQXTN. sz: 0 = 8B←8H, 1 = 4H←4S. q=true emits SQXTN2/UQXTN2 (writes upper half).
 @overflow(wrap)
 priv fn e_vxtn(mut b: lysis.emit.CodeBuf, q: bool, u: bool, sz: u32, rd: u64, rn: u64) {
-    let base: u32 = if sz == 0 { 0x0E21_4800 } else { 0x0E61_4800 }
-    let ub: u32 = if u { 1 << 29 } else { 0 }
+    // SQXTN for PACKSS*; SQXTUN (signed source → unsigned output) for PACKUS*.
+    let base: u32 = if sz == 0 {
+        if u { 0x2E21_2800 } else { 0x0E21_4800 }
+    } else {
+        if u { 0x2E61_2800 } else { 0x0E61_4800 }
+    }
     let qb: u32 = if q { 1 << 30 } else { 0 }
-    emit_w(mut b, base | ub | qb | (((rn & 31).to_u32()) << 5) | ((rd & 31).to_u32()))
+    emit_w(mut b, base | qb | (((rn & 31).to_u32()) << 5) | ((rd & 31).to_u32()))
 }
 
 @overflow(wrap)
@@ -1557,14 +1561,20 @@ priv fn packed_unary(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
     }
 }
 
-/// PMULUDQ: unsigned 32x32→64 from even dwords (UMULL Vd.2D, Vn.2S, Vm.2S).
+/// PMULUDQ: unsigned 32x32→64 from the even dwords (x86 lanes 0 and 2). ARM64
+/// UMULL Vd.2D, Vn.2S, Vm.2S multiplies the low two dword lanes, so first gather each
+/// operand's even dwords with UZP1 into scratch registers.
 priv fn handle_pmuludq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool) -> bool {
     let ex = operand_ex(n, is256)
     let s0 = pick_scratch(ex, 31)
+    let s1 = scratch_slot(ex, 1)
     let op1 = if is_vex && n.nops >= 3 { n.ops[1] } else { n.ops[0] }
     let op2 = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
     let mem = is_mem(op1) || is_mem(op2)
-    if mem { spill_v(mut b, s0, OFF_VSCRATCH0) }
+    if mem {
+        spill_v(mut b, s0, OFF_VSCRATCH0)
+        spill_v(mut b, s1, OFF_VSCRATCH1)
+    }
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
@@ -1572,11 +1582,16 @@ priv fn handle_pmuludq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool,
             for h in 0..halves {
                 let a = src_reg(mut b, n, op1, is256, h, s0, 0, 0)
                 let bb = src_reg(mut b, n, op2, is256, h, s0, 0, 0)
+                e_vperm(mut b, true, 4, 2, s1, a, a)
+                e_vperm(mut b, true, 4, 2, s0, bb, bb)
                 // UMULL Vd.2D, Vn.2S, Vm.2S  = 0x2EA2C000 | rm<<16 | rn<<5 | rd
-                emit_w(mut b, 0x2EA0_C000 | (((bb & 31).to_u32()) << 16) | (((a & 31).to_u32()) << 5) | ((half_reg(d, h) & 31).to_u32()))
+                emit_w(mut b, 0x2EA0_C000 | (((s0 & 31).to_u32()) << 16) | (((s1 & 31).to_u32()) << 5) | ((half_reg(d, h) & 31).to_u32()))
             }
             vex_zero_upper(mut b, d, is_vex, is256)
-            if mem { restore_v(mut b, s0, OFF_VSCRATCH0) }
+            if mem {
+                restore_v(mut b, s1, OFF_VSCRATCH1)
+                restore_v(mut b, s0, OFF_VSCRATCH0)
+            }
             true
         }
         .Ymm(r) => {
@@ -1584,9 +1599,14 @@ priv fn handle_pmuludq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool,
             for h in 0..2 {
                 let a = src_reg(mut b, n, op1, true, h, s0, 0, 0)
                 let bb = src_reg(mut b, n, op2, true, h, s0, 0, 0)
-                emit_w(mut b, 0x2EA0_C000 | (((bb & 31).to_u32()) << 16) | (((a & 31).to_u32()) << 5) | ((half_reg(d, h) & 31).to_u32()))
+                e_vperm(mut b, true, 4, 2, s1, a, a)
+                e_vperm(mut b, true, 4, 2, s0, bb, bb)
+                emit_w(mut b, 0x2EA0_C000 | (((s0 & 31).to_u32()) << 16) | (((s1 & 31).to_u32()) << 5) | ((half_reg(d, h) & 31).to_u32()))
             }
-            if mem { restore_v(mut b, s0, OFF_VSCRATCH0) }
+            if mem {
+                restore_v(mut b, s1, OFF_VSCRATCH1)
+                restore_v(mut b, s0, OFF_VSCRATCH0)
+            }
             true
         }
         _ => false
@@ -2103,6 +2123,7 @@ priv fn handle_pshuf_half(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bo
             let halves: u64 = if is256 { 2 } else { 1 }
             for h in 0..halves {
                 let a = src_reg(mut b, n, src_op, is256, h, s0, 0, 0)
+                e_vmov(mut b, half_reg(d, h), a)
                 e_vmov(mut b, s0, a)
                 let base: u32 = if high { 4 } else { 0 }
                 for j in 0..4 {
@@ -2119,6 +2140,7 @@ priv fn handle_pshuf_half(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bo
             let d: u64 = r
             for h in 0..2 {
                 let a = src_reg(mut b, n, src_op, true, h, s0, 0, 0)
+                e_vmov(mut b, half_reg(d, h), a)
                 e_vmov(mut b, s0, a)
                 let base: u32 = if high { 4 } else { 0 }
                 for j in 0..4 {
