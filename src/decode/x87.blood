@@ -1,11 +1,477 @@
 /// x87 FPU decoder seam (W1-4). Called from the legacy decoder for opcodes 0xD8..0xDF;
-/// `pos` is the offset after the opcode byte. Return `.Some(result)` when handled.
+/// `pos` is the offset after the opcode byte. Returns `.Some(result)` for every encoding in
+/// the D8..DF escape space (valid decodes and reserved/truncated errors); `.None` never
+/// occurs for these opcodes.
 namespace lysis.decode.x87
 
-pub fn decode_x87(code: [u8], rip: u64, opcode: u8, pos: u64) -> Option<lysis.ir.DecodeResult> {
+priv fn bad(kind: lysis.ir.DecodeErrorKind, at: u64) -> Option<lysis.ir.DecodeResult> {
+    .Some(.Err(lysis.ir.DecodeError { kind: kind, at: at.to_u8() }))
+}
+
+priv fn xst(i: u8) -> lysis.isa.x86.Operand {
+    .X87(i)
+}
+
+priv fn mk(
+    op: lysis.ir.OpKind,
+    o0: lysis.isa.x86.Operand,
+    o1: lysis.isa.x86.Operand,
+    nops: u8,
+    cc: lysis.isa.x86.CondCode,
+    pfx: lysis.isa.x86.Prefix,
+    len: u64,
+    rip: u64,
+) -> Option<lysis.ir.DecodeResult> {
+    .Some(.Ok(lysis.ir.Insn {
+        len: len.to_u8()
+        nops: nops
+        op: op
+        cc: cc
+        prefix: pfx
+        ops: [o0, o1, .None, .None]
+        imm: 0
+        disp: 0
+        rip: rip
+    }))
+}
+
+priv fn mem_at(
+    code: [u8],
+    pos: u64,
+    size: u8,
+) -> Option<lysis.decode.legacy.ModRm> {
+    lysis.decode.legacy.decode_modrm(code, pos, lysis.isa.x86.Prefix.none(), size)
+}
+
+priv fn u8_at(code: [u8], pos: u64) -> Option<u8> {
+    if pos < code.len() {
+        .Some(code[pos])
+    } else {
+        .None
+    }
+}
+
+/// D8..DF with a memory operand (mod != 3): the /reg field selects the operation and the
+/// opcode fixes the memory operand type.
+priv fn decode_x87_mem(
+    code: [u8],
+    rip: u64,
+    opcode: u8,
+    pos: u64,
+    reg: u8,
+) -> Option<lysis.ir.DecodeResult> {
+    let size: u8 = match opcode {
+        0xD8 => 4
+        0xD9 => {
+            match reg {
+                0 => 4
+                2 => 4
+                3 => 4
+                4 => 28
+                5 => 2
+                6 => 28
+                7 => 2
+                _ => return bad(.InvalidOpcode, pos),
+            }
+        }
+        0xDA => 4
+        0xDB => {
+            match reg {
+                0 => 4
+                1 => 4
+                2 => 4
+                3 => 4
+                5 => 10
+                7 => 10
+                _ => return bad(.InvalidOpcode, pos),
+            }
+        }
+        0xDC => 8
+        0xDD => {
+            match reg {
+                0 => 8
+                1 => 8
+                2 => 8
+                3 => 8
+                4 => 108
+                6 => 108
+                7 => 2
+                _ => return bad(.InvalidOpcode, pos),
+            }
+        }
+        0xDE => 2
+        0xDF => {
+            match reg {
+                0 => 2
+                1 => 2
+                2 => 2
+                3 => 2
+                4 => 10
+                5 => 8
+                6 => 10
+                7 => 8
+                _ => return bad(.InvalidOpcode, pos),
+            }
+        }
+        _ => return bad(.InvalidOpcode, pos),
+    }
+    let .Some(m) = mem_at(code, pos, size) else { return bad(.Truncated, pos) }
+    let mem = lysis.isa.x86.Operand.Mem(m.mem)
+    let len = pos + m.len
+    let pfx = lysis.isa.x86.Prefix.none()
+    let op: lysis.ir.OpKind = match opcode {
+        0xD8 => {
+            match reg {
+                0 => .Fadd
+                1 => .Fmul
+                2 => .Fcom
+                3 => .Fcomp
+                4 => .Fsub
+                5 => .Fsubr
+                6 => .Fdiv
+                _ => .Fdivr
+            }
+        }
+        0xD9 => {
+            match reg {
+                0 => .Fld
+                2 => .Fst
+                3 => .Fstp
+                4 => .Fldenv
+                5 => .Fldcw
+                6 => .Fnstenv
+                _ => .Fnstcw
+            }
+        }
+        0xDA => {
+            match reg {
+                0 => .Fiadd
+                1 => .Fimul
+                2 => .Ficom
+                3 => .Ficomp
+                4 => .Fisub
+                5 => .Fisubr
+                6 => .Fidiv
+                _ => .Fidivr
+            }
+        }
+        0xDB => {
+            match reg {
+                0 => .Fild
+                1 => .Fisttp
+                2 => .Fist
+                3 => .Fistp
+                5 => .Fld
+                _ => .Fstp
+            }
+        }
+        0xDC => {
+            match reg {
+                0 => .Fadd
+                1 => .Fmul
+                2 => .Fcom
+                3 => .Fcomp
+                4 => .Fsub
+                5 => .Fsubr
+                6 => .Fdiv
+                _ => .Fdivr
+            }
+        }
+        0xDD => {
+            match reg {
+                0 => .Fld
+                1 => .Fisttp
+                2 => .Fst
+                3 => .Fstp
+                4 => .Frstor
+                6 => .Fnsave
+                _ => .Fnstsw
+            }
+        }
+        0xDE => {
+            match reg {
+                0 => .Fiadd
+                1 => .Fimul
+                2 => .Ficom
+                3 => .Ficomp
+                4 => .Fisub
+                5 => .Fisubr
+                6 => .Fidiv
+                _ => .Fidivr
+            }
+        }
+        _ => {
+            match reg {
+                0 => .Fild
+                1 => .Fisttp
+                2 => .Fist
+                3 => .Fistp
+                4 => .Fbld
+                5 => .Fild
+                6 => .Fbstp
+                _ => .Fistp
+            }
+        }
+    }
+    mk(op, mem, .None, 1, .O, pfx, len, rip)
+}
+
+/// D8..DF with a register operand (mod == 3): decode the /reg + rm form to ST(i).
+priv fn decode_x87_reg(
+    code: [u8],
+    rip: u64,
+    opcode: u8,
+    pos: u64,
+    mb: u8,
+) -> Option<lysis.ir.DecodeResult> {
     let _ = code
-    let _ = rip
-    let _ = opcode
-    let _ = pos
-    .None
+    let reg = (mb >> 3) & 7
+    let i = mb & 7
+    let pfx = lysis.isa.x86.Prefix.none()
+    let len = pos + 1
+    match opcode {
+        0xD8 => {
+            match reg {
+                0 => mk(.Fadd, xst(0), xst(i), 2, .O, pfx, len, rip)
+                1 => mk(.Fmul, xst(0), xst(i), 2, .O, pfx, len, rip)
+                2 => mk(.Fcom, xst(i), .None, 1, .O, pfx, len, rip)
+                3 => mk(.Fcomp, xst(i), .None, 1, .O, pfx, len, rip)
+                4 => mk(.Fsub, xst(0), xst(i), 2, .O, pfx, len, rip)
+                5 => mk(.Fsubr, xst(0), xst(i), 2, .O, pfx, len, rip)
+                6 => mk(.Fdiv, xst(0), xst(i), 2, .O, pfx, len, rip)
+                _ => mk(.Fdivr, xst(0), xst(i), 2, .O, pfx, len, rip)
+            }
+        }
+        0xD9 => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Fld, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb >= 0xC8 && mb <= 0xCF {
+                return mk(.Fxch, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xD0 {
+                return mk(.Fnop, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xE0 {
+                return mk(.Fchs, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xE1 {
+                return mk(.Fabs, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xE4 {
+                return mk(.Ftst, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xE5 {
+                return mk(.Fxam, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xE8 {
+                return mk(.Fld1, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xE9 {
+                return mk(.Fldl2t, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xEA {
+                return mk(.Fldl2e, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xEB {
+                return mk(.Fldpi, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xEC {
+                return mk(.Fldlg2, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xED {
+                return mk(.Fldln2, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xEE {
+                return mk(.Fldz, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xF0 {
+                return mk(.F2xm1, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xF1 {
+                return mk(.Fyl2x, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xF2 {
+                return mk(.Fptan, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xF3 {
+                return mk(.Fpatan, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xF4 {
+                return mk(.Fxtract, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xF5 {
+                return mk(.Fprem1, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xF6 {
+                return mk(.Fdecstp, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xF7 {
+                return mk(.Fincstp, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xF8 {
+                return mk(.Fprem, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xF9 {
+                return mk(.Fyl2xp1, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xFA {
+                return mk(.Fsqrt, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xFB {
+                return mk(.Fsincos, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xFC {
+                return mk(.Frndint, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xFD {
+                return mk(.Fscale, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xFE {
+                return mk(.Fsin, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xFF {
+                return mk(.Fcos, xst(0), .None, 1, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+        0xDA => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Fcmov, xst(0), xst(i), 2, .B, pfx, len, rip)
+            }
+            if mb >= 0xC8 && mb <= 0xCF {
+                return mk(.Fcmov, xst(0), xst(i), 2, .E, pfx, len, rip)
+            }
+            if mb >= 0xD0 && mb <= 0xD7 {
+                return mk(.Fcmov, xst(0), xst(i), 2, .Be, pfx, len, rip)
+            }
+            if mb >= 0xD8 && mb <= 0xDF {
+                return mk(.Fcmov, xst(0), xst(i), 2, .P, pfx, len, rip)
+            }
+            if mb == 0xE9 {
+                return mk(.Fucompp, .None, .None, 0, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+        0xDB => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Fcmov, xst(0), xst(i), 2, .Ae, pfx, len, rip)
+            }
+            if mb >= 0xC8 && mb <= 0xCF {
+                return mk(.Fcmov, xst(0), xst(i), 2, .Ne, pfx, len, rip)
+            }
+            if mb >= 0xD0 && mb <= 0xD7 {
+                return mk(.Fcmov, xst(0), xst(i), 2, .A, pfx, len, rip)
+            }
+            if mb >= 0xD8 && mb <= 0xDF {
+                return mk(.Fcmov, xst(0), xst(i), 2, .Np, pfx, len, rip)
+            }
+            if mb == 0xE2 {
+                return mk(.Fnclex, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb == 0xE3 {
+                return mk(.Fninit, .None, .None, 0, .O, pfx, len, rip)
+            }
+            if mb >= 0xE8 && mb <= 0xEF {
+                return mk(.Fucomi, xst(0), xst(i), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xF0 && mb <= 0xF7 {
+                return mk(.Fcomi, xst(0), xst(i), 2, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+        0xDC => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Fadd, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xC8 && mb <= 0xCF {
+                return mk(.Fmul, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xE0 && mb <= 0xE7 {
+                return mk(.Fsubr, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xE8 && mb <= 0xEF {
+                return mk(.Fsub, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xF0 && mb <= 0xF7 {
+                return mk(.Fdivr, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xF8 {
+                return mk(.Fdiv, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+        0xDD => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Ffree, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb >= 0xC8 && mb <= 0xCF {
+                return mk(.Fxch, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb >= 0xD0 && mb <= 0xD7 {
+                return mk(.Fst, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb >= 0xD8 && mb <= 0xDF {
+                return mk(.Fstp, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb >= 0xE0 && mb <= 0xE7 {
+                return mk(.Fucom, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb >= 0xE8 && mb <= 0xEF {
+                return mk(.Fucomp, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+        0xDE => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Faddp, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xC8 && mb <= 0xCF {
+                return mk(.Fmulp, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb == 0xD9 {
+                return mk(.Fcompp, xst(0), xst(1), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xE0 && mb <= 0xE7 {
+                return mk(.Fsubrp, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xE8 && mb <= 0xEF {
+                return mk(.Fsubp, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xF0 && mb <= 0xF7 {
+                return mk(.Fdivrp, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xF8 {
+                return mk(.Fdivp, xst(i), xst(0), 2, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+        _ => {
+            if mb >= 0xC0 && mb <= 0xC7 {
+                return mk(.Ffreep, xst(i), .None, 1, .O, pfx, len, rip)
+            }
+            if mb == 0xE0 {
+                let p2 = lysis.isa.x86.Prefix.none()
+                p2.op_size = 2
+                return mk(.Fnstsw, .Reg(lysis.isa.x86.XReg.Rax), .None, 1, .O, p2, len, rip)
+            }
+            if mb >= 0xE8 && mb <= 0xEF {
+                return mk(.Fucomip, xst(0), xst(i), 2, .O, pfx, len, rip)
+            }
+            if mb >= 0xF0 && mb <= 0xF7 {
+                return mk(.Fcomip, xst(0), xst(i), 2, .O, pfx, len, rip)
+            }
+            bad(.InvalidOpcode, pos)
+        }
+    }
+}
+
+pub fn decode_x87(code: [u8], rip: u64, opcode: u8, pos: u64) -> Option<lysis.ir.DecodeResult> {
+    let .Some(mb) = u8_at(code, pos) else { return bad(.Truncated, pos) }
+    let md = mb >> 6
+    if md == 3 {
+        return decode_x87_reg(code, rip, opcode, pos, mb)
+    }
+    let reg = (mb >> 3) & 7
+    decode_x87_mem(code, rip, opcode, pos, reg)
 }

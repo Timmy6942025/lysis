@@ -372,6 +372,59 @@ pub enum OpKind {
     Vfnmadd132ps
     Vfnmadd213ps
     Vfnmadd231ps
+    // W1-4 additions (x87 decoder)
+    Fcomp
+    Fucomp
+    Fucompp
+    Fist
+    Fisttp
+    Fiadd
+    Fisub
+    Fisubr
+    Fimul
+    Fidiv
+    Fidivr
+    Ficom
+    Ficomp
+    Fsubr
+    Fdivr
+    Faddp
+    Fsubp
+    Fsubrp
+    Fmulp
+    Fdivp
+    Fdivrp
+    Fldl2t
+    Fldl2e
+    Fldlg2
+    Fldln2
+    Fcmov
+    Ftst
+    Fxam
+    Fsincos
+    F2xm1
+    Fyl2x
+    Fyl2xp1
+    Fxtract
+    Fprem1
+    Fnstsw
+    Fnclex
+    Fclex
+    Fnstenv
+    Fnsave
+    Frstor
+    Fldenv
+    Fbld
+    Fbstp
+    Ffree
+    Ffreep
+    Fdecstp
+    Fincstp
+    Fnop
+    Fcomi
+    Fcomip
+    Fucomi
+    Fucomip
 }
 
 /// Decoded instruction. `ops[0..nops]` are filled in; the rest are `.None`.
