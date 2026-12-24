@@ -1121,6 +1121,89 @@ priv fn do_mremap(old: u64, oldsz: u64, newsz: u64, flags: u64, newaddr: u64) ->
 
 // -- Gate 2: dynamic ELF thunk dispatch -------------------------------------
 
+priv fn dyn_ctx_u64(ctx: u64, off: u64) -> u64 needs { std.Unsafe } {
+    lysis.ffi.raw_read_u64(ctx + off)
+}
+
+priv fn dyn_init_sentinel(ctx: u64) -> u64 needs { std.Unsafe } {
+    lysis.ffi.raw_read_u64(ctx + 40) + 63 * 16
+}
+
+priv fn dyn_push_ret(mut cpu: lysis.runtime.Cpu, ret_addr: u64) needs { std.Unsafe } {
+    let sp = (cpu.gpr(4) & 0xFFFF_FFFF_FFFF_FFF0) - 8
+    lysis.ffi.raw_write_u64(sp, ret_addr)
+    cpu.set_gpr(4, sp)
+}
+
+priv fn dyn_launch_init(mut cpu: lysis.runtime.Cpu, ctx: u64) -> bool needs { std.Unsafe } {
+    let sentinel = dyn_init_sentinel(ctx)
+    if dyn_ctx_u64(ctx, 168) == 0 {
+        lysis.ffi.raw_write_u64(ctx + 168, 1)
+        let f = dyn_ctx_u64(ctx, 88)
+        if f != 0 {
+            dyn_push_ret(mut cpu, sentinel)
+            cpu.set_rip(f)
+            return true
+        }
+    }
+    let n = dyn_ctx_u64(ctx, 104)
+    let arr = dyn_ctx_u64(ctx, 96)
+    let idx = dyn_ctx_u64(ctx, 176)
+    while idx < n {
+        let f = lysis.ffi.raw_read_u64(arr + idx * 8)
+        lysis.ffi.raw_write_u64(ctx + 176, idx + 1)
+        if f != 0 {
+            dyn_push_ret(mut cpu, sentinel)
+            cpu.set_rip(f)
+            return true
+        }
+        idx += 1
+    }
+    lysis.ffi.raw_write_u64(ctx + 168, 2)
+    false
+}
+
+priv fn dyn_launch_main(mut cpu: lysis.runtime.Cpu, ctx: u64) -> () needs { std.Unsafe } {
+    let main_fn = dyn_ctx_u64(ctx, 136)
+    let argc = dyn_ctx_u64(ctx, 144)
+    let argv = dyn_ctx_u64(ctx, 152)
+    let exit_stub = lysis.ffi.raw_read_u64(ctx + 56)
+    dyn_push_ret(mut cpu, exit_stub)
+    cpu.set_gpr(7, argc)
+    cpu.set_gpr(6, argv)
+    cpu.set_gpr(2, argv + (argc + 1) * 8)
+    cpu.set_rip(main_fn)
+    lysis.ffi.raw_write_u64(ctx + 160, 1)
+}
+
+priv fn dyn_launch_fini(mut cpu: lysis.runtime.Cpu, ctx: u64) -> bool needs { std.Unsafe } {
+    let sentinel = dyn_init_sentinel(ctx)
+    let n = dyn_ctx_u64(ctx, 128)
+    let arr = dyn_ctx_u64(ctx, 120)
+    let done = dyn_ctx_u64(ctx, 192)
+    if done < n {
+        let i = n - 1 - done
+        lysis.ffi.raw_write_u64(ctx + 192, done + 1)
+        let f = lysis.ffi.raw_read_u64(arr + i * 8)
+        if f != 0 {
+            dyn_push_ret(mut cpu, sentinel)
+            cpu.set_rip(f)
+            return true
+        }
+    }
+    if dyn_ctx_u64(ctx, 184) == 0 {
+        lysis.ffi.raw_write_u64(ctx + 184, 1)
+        let f = dyn_ctx_u64(ctx, 112)
+        if f != 0 {
+            dyn_push_ret(mut cpu, sentinel)
+            cpu.set_rip(f)
+            return true
+        }
+    }
+    lysis.ffi.raw_write_u64(ctx + 184, 2)
+    false
+}
+
 /// Guest x86-64 import stubs execute `mov eax, THUNK_BASE + idx; syscall; ret`.
 /// This runs the resolved host thunk for entry `idx`, or the Blood-side special action.
 priv fn dyn_dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, idx: u64) -> u64
@@ -1135,24 +1218,48 @@ priv fn dyn_dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, idx: u64)
         return 0
     }
     if kind == 27 {
-        st.exit_code = (cpu.gpr(10) & 0xFF).to_i32()
+        let code = cpu.gpr(10) & 0xFF
+        lysis.ffi.raw_write_u64(ctx + 200, code)
+        let phase = dyn_ctx_u64(ctx, 160)
+        let has_fini = dyn_ctx_u64(ctx, 112) != 0 || dyn_ctx_u64(ctx, 128) != 0
+        if phase == 1 && has_fini {
+            lysis.ffi.raw_write_u64(ctx + 160, 2)
+            lysis.ffi.raw_write_u64(ctx + 184, 0)
+            lysis.ffi.raw_write_u64(ctx + 192, 0)
+            if dyn_launch_fini(mut cpu, ctx) { return 0 }
+        }
+        st.exit_code = code.to_i32()
+        st.exited = true
+        return 0
+    }
+    if kind == 41 {
+        let phase = dyn_ctx_u64(ctx, 160)
+        if phase == 0 {
+            if dyn_launch_init(mut cpu, ctx) { return 0 }
+            dyn_launch_main(mut cpu, ctx)
+            return 0
+        }
+        if phase == 2 {
+            if dyn_launch_fini(mut cpu, ctx) { return 0 }
+            st.exit_code = (dyn_ctx_u64(ctx, 200) & 0xFF).to_i32()
+            st.exited = true
+            return 0
+        }
+        st.exit_code = (dyn_ctx_u64(ctx, 200) & 0xFF).to_i32()
         st.exited = true
         return 0
     }
     if kind == 6 {
-        // __libc_start_main(main, argc, argv, init, fini, rtld_fini): call main directly.
-        let main_fn = cpu.gpr(7)
-        let argc = cpu.gpr(6)
-        let argv = cpu.gpr(2)
-        let rsp = cpu.gpr(4)
-        let exit_stub = lysis.ffi.raw_read_u64(ctx + 56)
-        let sp = (rsp & 0xFFFF_FFFF_FFFF_FFF0) - 8
-        lysis.ffi.raw_write_u64(sp, exit_stub)
-        cpu.set_gpr(4, sp)
-        cpu.set_gpr(7, argc)
-        cpu.set_gpr(6, argv)
-        cpu.set_gpr(2, argv + (argc + 1) * 8)
-        cpu.set_rip(main_fn)
+        // __libc_start_main(main, argc, argv, init, fini, rtld_fini): run DT_INIT /
+        // DT_INIT_ARRAY constructors, then main; main's return reaches the exit stub.
+        lysis.ffi.raw_write_u64(ctx + 136, cpu.gpr(7))
+        lysis.ffi.raw_write_u64(ctx + 144, cpu.gpr(6))
+        lysis.ffi.raw_write_u64(ctx + 152, cpu.gpr(2))
+        lysis.ffi.raw_write_u64(ctx + 160, 0)
+        lysis.ffi.raw_write_u64(ctx + 168, 0)
+        lysis.ffi.raw_write_u64(ctx + 176, 0)
+        if dyn_launch_init(mut cpu, ctx) { return 0 }
+        dyn_launch_main(mut cpu, ctx)
         return 0
     }
     if kind == 7 {

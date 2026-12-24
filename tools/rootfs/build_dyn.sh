@@ -14,13 +14,15 @@ for src in "$HERE"/src/*.c; do
   obj="$(mktemp "${TMPDIR:-/tmp}/lysis-dyn.XXXXXX.o")"
   clang --target=x86_64-linux-gnu -O2 -fPIE -fcf-protection=none -c $INC -DRT_DYN=1 -o "$obj" "$src"
   libs=("$LIB/libc_nonshared.a" "-l:libc.so.6")
+  ldflags=()
   case "$name" in
     math_dyn) libs+=("-l:libm.so.6") ;;
+    manyargs_dyn) ldflags+=("--unresolved-symbols=ignore-all") ;;
   esac
   SCRT="$LIB/Scrt1.o"
   [ -f "$SCRT" ] || SCRT="$LIB/crt1.o"
   ld.lld -m elf_x86_64 -pie -dynamic-linker /lib64/ld-linux-x86-64.so.2 \
-    -o "$OUT/$name" "$SCRT" "$LIB/crti.o" "$obj" \
+    ${ldflags[@]+"${ldflags[@]}"} -o "$OUT/$name" "$SCRT" "$LIB/crti.o" "$obj" \
     -L"$LIB" ${libs[@]+"${libs[@]}"} "$LIB/crtn.o"
   rm -f "$obj"
   echo "built $OUT/$name"

@@ -646,13 +646,37 @@ pub fn load_elf(path: str, args: Vec<str>) -> LoadedImage needs { lysis.ffi.Libc
     load_elf_bytes(bytes, path, args)?
 }
 
+/// Map the main thread's static TLS block (x86-64 variant II: TLS data sits just below
+/// the thread pointer). Returns the thread pointer, or 0 when the image has no PT_TLS.
+priv fn setup_main_tls(img: LoadedImage) -> u64 needs { lysis.ffi.Libc, std.Unsafe } {
+    if img.tls_memsz == 0 { return 0 }
+    let align = if img.tls_align > 16 { img.tls_align } else { 16 }
+    let span_align = if img.tls_align > 8 { img.tls_align } else { 8 }
+    let mem_aligned = ((img.tls_memsz + span_align - 1) / span_align) * span_align
+    let len = mem_aligned + 64 + align
+    let base = lysis.ffi.Libc.mmap(0, len, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    if base == lysis.runtime.MAP_FAILED { return 0 }
+    lysis.ffi.raw_zero(base, len)
+    let tp = (((base + 64 + mem_aligned) + align - 1) / align) * align
+    let data = tp - mem_aligned
+    if img.tls_filesz != 0 && img.tls_addr != 0 {
+        lysis.ffi.raw_copy(data, img.tls_addr, img.tls_filesz)
+    }
+    lysis.ffi.raw_write_u64(tp, tp)
+    lysis.ffi.raw_write_u64(tp + 8, 0)
+    lysis.ffi.raw_write_u64(tp + 16, tp)
+    tp
+}
+
 /// Build the initial guest Cpu state from a loaded image.
-pub fn init_cpu(img: LoadedImage) -> lysis.runtime.Cpu {
+pub fn init_cpu(img: LoadedImage) -> lysis.runtime.Cpu needs { lysis.ffi.Libc, std.Unsafe } {
     let cpu = lysis.runtime.Cpu.new()
     cpu.set_rip(img.entry)
     cpu.set_gpr(4, img.rsp)
     cpu.set_rflags(0x202)
     cpu.set_gpr(2, 0)
+    let tp = setup_main_tls(img)
+    if tp != 0 { cpu.set_fs_base(tp) }
     cpu
 }
 
@@ -674,6 +698,23 @@ const DC_EXIT_STUB: u64 = 56
 const DC_START_STUB: u64 = 64
 const DC_THREAD_EXIT_STUB: u64 = 72
 const DC_CELL_N: u64 = 80
+const DC_INIT_FN: u64 = 88
+const DC_INIT_ARRAY: u64 = 96
+const DC_INIT_N: u64 = 104
+const DC_FINI_FN: u64 = 112
+const DC_FINI_ARRAY: u64 = 120
+const DC_FINI_N: u64 = 128
+const DC_MAIN_FN: u64 = 136
+const DC_MAIN_ARGC: u64 = 144
+const DC_MAIN_ARGV: u64 = 152
+const DC_PHASE: u64 = 160
+const DC_INIT_STAGE: u64 = 168
+const DC_INIT_IDX: u64 = 176
+const DC_FINI_STAGE: u64 = 184
+const DC_FINI_IDX: u64 = 192
+const DC_EXIT_CODE: u64 = 200
+const DC_INIT_CONT_STUB: u64 = 63
+const DC_INIT_CONT_KIND: u64 = 41
 const DC_CELLS_BASE: u64 = 40960
 const DC_TABLE: u64 = 256
 const DENT_STRIDE: u64 = 32
@@ -721,7 +762,7 @@ priv fn emit_dyn_arm(ctx: u64, code: lysis.runtime.Region, target: u64, generic:
     let off = lysis.ffi.raw_read_u64(ctx + DC_CODE_OFF)
     let b = lysis.emit.CodeBuf.new()
     if generic {
-        lysis.thunk.abi.emit_thunk(mut b, .SysV, target, 6, 8, .IntFloat, false)
+        lysis.thunk.abi.emit_thunk(mut b, .SysV, target, 10, 8, .IntFloat, false)
     } else {
         lysis.thunk.abi.emit_thunk(mut b, .SysV, target, 0, 0, .Int, false)
     }
@@ -884,6 +925,9 @@ pub fn dyn_setup(bias: u64, phdrs: [Phdr]) -> bool needs { lysis.syscall.Host, l
     let _ = write_guest_stub(ctx, 27)
     lysis.ffi.raw_write_u64(ctx + DC_TABLE + 7 * DENT_STRIDE + DENT_KIND, 7)
     lysis.ffi.raw_write_u64(ctx + DC_TABLE + 27 * DENT_STRIDE + DENT_KIND, 27)
+    let _ = write_guest_stub(ctx, DC_INIT_CONT_STUB)
+    lysis.ffi.raw_write_u64(ctx + DC_TABLE + DC_INIT_CONT_STUB * DENT_STRIDE + DENT_STUB, dyn_stub_addr(ctx, DC_INIT_CONT_STUB))
+    lysis.ffi.raw_write_u64(ctx + DC_TABLE + DC_INIT_CONT_STUB * DENT_STRIDE + DENT_KIND, DC_INIT_CONT_KIND)
     lysis.ffi.raw_write_u64(ctx + DC_EXIT_STUB, dyn_stub_addr(ctx, 27))
     lysis.ffi.raw_write_u64(ctx + DC_START_STUB, dyn_stub_addr(ctx, 6))
     lysis.ffi.raw_write_u64(ctx + DC_THREAD_EXIT_STUB, dyn_stub_addr(ctx, 7))
@@ -908,6 +952,12 @@ pub fn dyn_setup(bias: u64, phdrs: [Phdr]) -> bool needs { lysis.syscall.Host, l
     let relaent: u64 = 24
     let needed: [u64; 32] = [0; 32]
     let needed_n: u64 = 0
+    let init_fn: u64 = 0
+    let init_array: u64 = 0
+    let init_n: u64 = 0
+    let fini_fn: u64 = 0
+    let fini_array: u64 = 0
+    let fini_n: u64 = 0
     let off: u64 = 0
     let done = false
     while off + 16 <= dyn_sz && !done {
@@ -934,9 +984,27 @@ pub fn dyn_setup(bias: u64, phdrs: [Phdr]) -> bool needs { lysis.syscall.Host, l
             relasz = val
         } else if tag == 9 {
             relaent = val
+        } else if tag == 12 {
+            init_fn = bias + val
+        } else if tag == 25 {
+            init_array = bias + val
+        } else if tag == 27 {
+            init_n = val / 8
+        } else if tag == 13 {
+            fini_fn = bias + val
+        } else if tag == 26 {
+            fini_array = bias + val
+        } else if tag == 28 {
+            fini_n = val / 8
         }
         off += 16
     }
+    lysis.ffi.raw_write_u64(ctx + DC_INIT_FN, init_fn)
+    lysis.ffi.raw_write_u64(ctx + DC_INIT_ARRAY, init_array)
+    lysis.ffi.raw_write_u64(ctx + DC_INIT_N, init_n)
+    lysis.ffi.raw_write_u64(ctx + DC_FINI_FN, fini_fn)
+    lysis.ffi.raw_write_u64(ctx + DC_FINI_ARRAY, fini_array)
+    lysis.ffi.raw_write_u64(ctx + DC_FINI_N, fini_n)
     if strtab == 0 || symtab == 0 { return true }
     // Gate 3.1: map guest DT_NEEDED (libSDL2-2.0.so.0, libGL.so.1, libvulkan.so.1, ...)
     // onto host dlopen handles (SDL2 dylib, OpenGL framework, MoltenVK).
