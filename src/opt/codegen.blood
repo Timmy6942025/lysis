@@ -2078,10 +2078,9 @@ let cpool = build_pool(cfg, 6)
             }
             .Call => {
                 let ret = term.rip + term.len.to_u64()
-                let t = term_target(term)
                 lysis.emit.arm64.mov_imm_x(mut buf, x17, ret)
                 lysis.emit.arm64.str_x_pre(mut buf, x17, rx(4), -8)
-                lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
+                emit_call_target(mut buf, term, x16)
                 epi_patch[epon] = buf.len()
                 lysis.emit.arm64.b_here(mut buf, 0)
                 epon += 1
@@ -2189,6 +2188,19 @@ priv fn term_target(term: lysis.ir.Insn) -> u64 {
     match term.ops[0] {
         .Rel(rel) => (term.rip.to_i64() + term.len.to_i64() + rel).to_u64()
         _ => 0
+    }
+}
+
+priv fn emit_call_target(mut b: lysis.emit.CodeBuf, term: lysis.ir.Insn, out: lysis.isa.arm64.ArmReg) {
+    let t = term_target(term)
+    if t != 0 {
+        lysis.emit.arm64.mov_imm_x(mut b, out, t)
+        return
+    }
+    match term.ops[0] {
+        .Reg(r) => lysis.emit.arm64.mov_reg_x(mut b, out, arm(r)),
+        .Mem(m) => emit_ld(mut b, m, term.rip, term.len, out, 8, false),
+        _ => lysis.emit.arm64.mov_imm_x(mut b, out, 0),
     }
 }
 
@@ -2509,7 +2521,11 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 } else {
                     lit_n = emit_lit_x(mut buf, x17, ret, mut lit_at, mut lit_val, mut lit_rd, lit_n)
                     lysis.emit.arm64.str_x_pre(mut buf, x17, rx(4), -8)
-                    lit_n = emit_lit_x(mut buf, x16, t, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                    if t != 0 {
+                        lit_n = emit_lit_x(mut buf, x16, t, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                    } else {
+                        emit_call_target(mut buf, term, x16)
+                    }
                     epi_patch[epon] = buf.len()
                     lysis.emit.arm64.b_here(mut buf, 0)
                     epon += 1
