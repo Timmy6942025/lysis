@@ -611,7 +611,81 @@ priv fn has_vector_ops(cfg: lysis.opt.ir.Cfg, b: u64) -> bool {
     false
 }
 
+
+/// Backward GPR liveness over the CFG: returns live_out bitmask for each block.
+priv fn compute_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 64] {
+    let live_in: [u64; 64] = [0; 64]
+    let live_out: [u64; 64] = [0; 64]
+    let use: [u64; 64] = [0; 64]
+    let defn: [u64; 64] = [0; 64]
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i].hoisted {
+                let ins = cfg.blocks[b].insns[i].insn
+                let r: u64 = 0
+                while r < 16 {
+                    if reads_gpr(ins, r) {
+                        if ((defn[b] >> r) & 1) == 0 { use[b] |= (1 << r) }
+                    }
+                    r += 1
+                }
+                match dest_reg(ins) {
+                    .Some(d) => { defn[b] |= (1 << d) }
+                    .None => {}
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    let changed = true
+    while changed {
+        changed = false
+        b = cfg.nblocks
+        while b > 0 {
+            b -= 1
+            let outv: u64 = 0
+            let si: u64 = 0
+            while si < cfg.blocks[b].nsucc.to_u64() {
+                let k = cfg.blocks[b].succ[si]
+                if k < cfg.nblocks { outv |= live_in[k] }
+                si += 1
+            }
+            let inv = use[b] | (outv & ~defn[b])
+            if inv != live_in[b] || outv != live_out[b] {
+                live_in[b] = inv
+                live_out[b] = outv
+                changed = true
+            }
+        }
+    }
+    live_out
+}
+
+/// True when GPR `r` is live after instruction `idx` of block `b`.
+priv fn live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 64], b: u64, idx: u64, r: u64) -> bool {
+    let live = ((live_out[b] >> r) & 1) != 0
+    let cnt = cfg.blocks[b].count
+    let k = cnt
+    while k > idx {
+        k -= 1
+        if !cfg.blocks[b].insns[k].removed && !cfg.blocks[b].insns[k].hoisted {
+            let ins = cfg.blocks[b].insns[k].insn
+            match dest_reg(ins) {
+                .Some(d) => { if d == r { live = false } }
+                .None => {}
+            }
+            if reads_gpr(ins, r) { live = true }
+        }
+    }
+    live
+}
+
 pub fn coalesce(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let live_out = compute_live_out(cfg)
     let b: u64 = 0
     while b < cfg.nblocks {
         let cnt = cfg.blocks[b].count
@@ -677,7 +751,7 @@ pub fn coalesce(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                     }
                     j += 1
                 }
-                if !abort && subst {
+                if !abort && subst && ((live_out[b] >> d) & 1) == 0 {
                     cfg.blocks[b].insns[i].removed = true
                     stats.coalesced += 1
                 }
@@ -1002,6 +1076,7 @@ pub fn fuse_mov_shift(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
 /// Fuse `mov d, s` into a following in-place ALU/CMP on `d` by storing the source in ops[2].
 pub fn fuse_mov_alu(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
+    let live_out = compute_live_out(cfg)
     let b: u64 = 0
     while b < cfg.nblocks {
         let cnt = cfg.blocks[b].count
@@ -1028,7 +1103,11 @@ pub fn fuse_mov_alu(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                                             .Imm(_) => {}
                                             _ => { rhs_ok = false }
                                         }
-                                        if rhs_ok && !(ins.prefix.op_size == 4 && lysis.isa.x86.XReg.code(rd) == lysis.isa.x86.XReg.code(rs)) {
+                                        let live_check = true
+                                        if ins.op is .Cmp || ins.op is .Test {
+                                            if live_after(cfg, live_out, b, i + 1, lysis.isa.x86.XReg.code(md)) { live_check = false }
+                                        }
+                                        if rhs_ok && live_check && !(ins.prefix.op_size == 4 && lysis.isa.x86.XReg.code(rd) == lysis.isa.x86.XReg.code(rs)) {
                                             cfg.blocks[b].insns[i].insn.ops[2] = .Reg(rs)
                                             cfg.blocks[b].insns[i].insn.nops = 3
                                             cfg.blocks[b].insns[j].removed = true
