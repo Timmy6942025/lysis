@@ -889,8 +889,8 @@ pub fn translate_sse_h(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64
         .Movntdqa => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
         .Movss => handle_mov_scalar(mut b, insn, is_vex, false),
         .Movsd => handle_mov_scalar(mut b, insn, is_vex, true),
-        .Movd => handle_movd_movq(mut b, insn, is_vex, false),
-        .Movq => handle_movd_movq(mut b, insn, is_vex, true),
+        .Movd => handle_movd_movq(mut b, insn, is_vex, false, eaf),
+        .Movq => handle_movd_movq(mut b, insn, is_vex, true, eaf),
         .Movlhps => handle_mov_hps(mut b, insn, 0),
         .Movhlps => handle_mov_hps(mut b, insn, 1),
         .Movlps => handle_mov_hps(mut b, insn, 2),
@@ -1542,19 +1542,23 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
 }
 
 /// MOVD / MOVQ (between XMM and GPR/memory, and XMM↔XMM low lane).
-priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, is64: bool) -> bool {
+priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, is64: bool, eaf: u64) -> bool {
     let esize: u32 = if is64 { 64 } else { 32 }
-    let byte_sz: u8 = if is64 { 8 } else { 4 }
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
             match n.ops[1] {
                 .Mem(m) => {
-                    ea16(mut b, n, m)
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, rx(16), byte_sz, false)
-                    e_vmovi_zero(mut b, d)
-                    e_ins_gen(mut b, esize, 0, d, 16)
-                    vex_zero_upper(mut b, d, is_vex, false)
+                    let step: u64 = if is64 { 8 } else { 4 }
+                    let max_off: u64 = if is64 { 32760 } else { 16380 }
+                    let ea = simple_ea_impl(mut b, m, eaf, step, max_off)
+                    if ea.ok {
+                        if is64 { e_ldr_d(mut b, d, ea.rn, ea.off) } else { e_ldr_s(mut b, d, ea.rn, ea.off) }
+                    } else {
+                        ea16(mut b, n, m)
+                        if is64 { e_ldr_d(mut b, d, 16, 0) } else { e_ldr_s(mut b, d, 16, 0) }
+                    }
+                    if is_vex { e_vmovi_zero(mut b, d + 16) }
                     true
                 }
                 .Reg(r2) => {
@@ -1580,8 +1584,7 @@ priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bo
             match n.ops[1] {
                 .Xmm(r2) => {
                     let s: u64 = r2
-                    e_umov(mut b, esize, 0, 16, s)
-                    if is64 { lysis.emit.arm64.mov_reg_x(mut b, rx(rd), rx(16)) } else { lysis.emit.arm64.mov_reg_w(mut b, rx(rd), rx(16)) }
+                    e_umov(mut b, esize, 0, rd, s)
                     true
                 }
                 _ => false
@@ -1591,9 +1594,15 @@ priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bo
             match n.ops[1] {
                 .Xmm(r2) => {
                     let s: u64 = r2
-                    e_umov(mut b, esize, 0, 17, s)
-                    ea16(mut b, n, m)
-                    if is64 { lysis.emit.arm64.str_x(mut b, rx(17), rx(16), 0) } else { lysis.emit.arm64.str_w(mut b, rx(17), rx(16), 0) }
+                    let step: u64 = if is64 { 8 } else { 4 }
+                    let max_off: u64 = if is64 { 32760 } else { 16380 }
+                    let ea = simple_ea_impl(mut b, m, eaf, step, max_off)
+                    if ea.ok {
+                        if is64 { e_str_d(mut b, s, ea.rn, ea.off) } else { e_str_s(mut b, s, ea.rn, ea.off) }
+                    } else {
+                        ea16(mut b, n, m)
+                        if is64 { e_str_d(mut b, s, 16, 0) } else { e_str_s(mut b, s, 16, 0) }
+                    }
                     true
                 }
                 _ => false
@@ -2462,20 +2471,13 @@ priv fn handle_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
                         let src: u64 = rr
                         if immv == 0xD4 {
                             if d != src { e_vmov(mut b, d, src) }
-                            e_dup_elem(mut b, true, 32, 1, s0, src)
-                            e_umov(mut b, 32, 0, 16, s0)
-                            e_ins_gen(mut b, 32, 2, d, 16)
+                            emit_w(mut b, 0x6E04_0400u32 | (2u32 << 19) | (1u32 << 13) | ((src & 31).to_u32() << 5) | ((d & 31).to_u32()))
                             return true
                         }
                         if immv == 0xF6 {
                             if d != src { e_vmov(mut b, d, src) }
-                            e_dup_elem(mut b, true, 32, 2, s0, src)
-                            e_umov(mut b, 32, 0, 16, s0)
-                            e_ins_gen(mut b, 32, 0, d, 16)
-                            e_dup_elem(mut b, true, 32, 3, s0, src)
-                            e_umov(mut b, 32, 0, 16, s0)
-                            e_ins_gen(mut b, 32, 2, d, 16)
-                            e_ins_gen(mut b, 32, 3, d, 16)
+                            emit_w(mut b, 0x6E04_0400u32 | (0u32 << 19) | (2u32 << 13) | ((src & 31).to_u32() << 5) | ((d & 31).to_u32()))
+                            emit_w(mut b, 0x6E04_0400u32 | (2u32 << 19) | (3u32 << 13) | ((src & 31).to_u32() << 5) | ((d & 31).to_u32()))
                             return true
                         }
                     }
