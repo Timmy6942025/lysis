@@ -83,7 +83,7 @@ mbps="$(field emit_mbps)"
 check_mbps="$("$PY" "$DIR/benchlib.py" mbps --bytes "${arm_bytes:-0}" --ns "${elapsed_ns:-0}" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["mb_s"])')"
 
 status="FAIL"
-if [ "${mbps:-0}" -gt 600 ]; then status="PASS"; fi
+if "$PY" -c "import sys; sys.exit(0 if float(sys.argv[1] or 0) > 600 else 1)" "${mbps:-0}"; then status="PASS"; fi
 echo "raw:     arm64_bytes=${arm_bytes} x86_bytes=${x86_bytes} blocks=${blocks} failed=${failed} iters=${iters} elapsed_ns=${elapsed_ns}"
 echo "check:   mb_s recomputed=${check_mbps} reported=${mbps}"
 echo "METRIC jit-emit-throughput value=${mbps} unit=MB/s gate=>600 status=${status} blocks=${blocks} failed=${failed} iters=${iters} x86_bytes=${x86_bytes}"

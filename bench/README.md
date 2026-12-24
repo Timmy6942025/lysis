@@ -111,3 +111,10 @@ Metric definitions:
 `--record` appends a dated run entry (machine, command, raw numbers) to
 `docs/PERFORMANCE.md`. No metric is recorded until the runner reports
 `status=PASS`/`FAIL` from an actual command output.
+
+## Related oracle workloads
+
+`tests/bench/*.c` (W0-2) are cross-compiled through `tools/cross/cross_build.sh --all` for
+oracle cross-checks; `tools/oracle/selftest.sh` verifies Rosetta + qemu, and
+`tools/bench/mock_lysis.sh` stands in for the `lysis` binary (`run` → qemu,
+`--bench-emit` accepts `bench/corpus/blocks.bin` or an ELF directory). See `docs/TOOLCHAIN.md`.
