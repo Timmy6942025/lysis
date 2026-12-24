@@ -35,6 +35,7 @@ priv fn add_start(mut starts: [u64; 128], mut n: u64, rip: u64, lo: u64, hi: u64
 
 pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     if code.len() == 0 {
+        out.fail_reason = 1
         return false
     }
     out.nblocks = 0
@@ -43,6 +44,7 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     out.start_rip = start_rip
     out.header = 0
     out.fail_at = 0
+    out.fail_reason = 0
     let end_rip = start_rip + code.len()
     let starts: [u64; 128] = [0; 128]
     let ns: u64 = 1
@@ -56,6 +58,8 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         match lysis.decode.decode_one(code[off..code.len()], cur) {
             .Ok(insn) => {
                 if insn.len == 0 {
+                    out.fail_reason = 2
+                    out.fail_at = cur
                     return false
                 }
                 let next = cur + insn.len.to_u64()
@@ -131,6 +135,8 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         k += 1
     }
     if uniq > lysis.opt.ir.MAX_CFG_BLOCKS {
+        out.fail_reason = 3
+        out.fail_at = start_rip
         return false
     }
     // Pass 2: decode each block.
@@ -149,6 +155,8 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         let done = false
         while !done {
             if n >= lysis.opt.ir.MAX_BLOCK_INSNS {
+                out.fail_reason = 4
+                out.fail_at = start_rip + o
                 return false
             }
             if o >= lim {
@@ -170,6 +178,8 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                 match lysis.decode.decode_one(code[o..code.len()], cur) {
                     .Ok(insn) => {
                         if insn.len == 0 {
+                            out.fail_reason = 6
+                            out.fail_at = cur
                             return false
                         }
                         b.insns[n] = lysis.opt.ir.IrInsn.from(insn)
@@ -221,7 +231,7 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                             _ => {}
                         }
                     }
-                    .Err(_) => { return false }
+                    .Err(_) => { out.fail_reason = 5; out.fail_at = cur; return false }
                 }
             }
             }
