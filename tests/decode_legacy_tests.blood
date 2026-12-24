@@ -2189,3 +2189,30 @@ test "extra string reps and segment" {
         .Err(e) => assert false
     }
 }
+test "extra w1-8 regressions: rex 0F, cmpxchg width, movsxd width, c6/8f" {
+    let c: [u8] = [0x48, 0x0F, 0xB1, 0x0F]
+    match lysis.decode.decode_one(c, 0x1000) {
+        .Ok(i) => { assert i.op is .Cmpxchg; assert i.len == 4; assert i.prefix.op_size == 8 }
+        .Err(e) => assert false
+    }
+    let d: [u8] = [0x48, 0x63, 0xC3]
+    match lysis.decode.decode_one(d, 0x1000) {
+        .Ok(i) => { assert i.op is .Movsxd; assert i.len == 3; assert i.prefix.op_size == 8; assert i.src_size == 4 }
+        .Err(e) => assert false
+    }
+    let e: [u8] = [0xC6, 0x07, 0x7F]
+    match lysis.decode.decode_one(e, 0x1000) {
+        .Ok(i) => { assert i.op is .Mov; assert i.len == 3; assert i.prefix.op_size == 1 }
+        .Err(e) => assert false
+    }
+    let f: [u8] = [0x8F, 0x00]
+    match lysis.decode.decode_one(f, 0x1000) {
+        .Ok(i) => { assert i.op is .Pop; assert i.len == 2; assert i.prefix.op_size == 8 }
+        .Err(e) => assert false
+    }
+    let g: [u8] = [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x01, 0xC0]
+    match lysis.decode.decode_one(g, 0x1000) {
+        .Ok(i) => assert false
+        .Err(e) => assert e.kind is .TooLong
+    }
+}
