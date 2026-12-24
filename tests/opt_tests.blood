@@ -122,6 +122,20 @@ priv const SUM200K: [u8; 15] = [0x31, 0xC0, 0xB9, 0x40, 0x0D, 0x03, 0x00, 0x01, 
 // fib(20) iterative loop: eax=a, ecx=b, edx=n, ebx=tmp
 //   mov eax,0; mov ecx,1; mov edx,20
 // L: mov ebx,eax; add ebx,ecx; mov eax,ecx; mov ecx,ebx; sub edx,1; jnz L; ret
+priv const RSUM: [u8; 22] = [
+    0x85, 0xFF,
+    0x74, 0x0F,
+    0x53,
+    0x89, 0xFB,
+    0x8D, 0x7F, 0xFF,
+    0xE8, 0xF1, 0xFF, 0xFF, 0xFF,
+    0x01, 0xD8,
+    0x5B,
+    0xC3,
+    0x31, 0xC0,
+    0xC3,
+]
+
 priv const FIB20: [u8; 29] = [
     0xB8, 0x00, 0x00, 0x00, 0x00,
     0xB9, 0x01, 0x00, 0x00, 0x00,
@@ -448,6 +462,48 @@ test "sum benchmark writes report file" {
             let oks = try { std.sys.write_text("/tmp/lysis_t2_sum.txt", msg)?; true } catch { std.sys.IoError { .. } => { let _ = dbg("sum bench write failed"); false } }
             assert oks
             assert br.same
+        }
+    }
+}
+
+test "function-level tier-2 compiles recursive sum and matches tier-1" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let c1 = lysis.runtime.Cpu.new()
+            c1.set_gpr(7, 100)
+            let r1 = lysis.runtime.run_snippet(RSUM, 0x1000, mut c1, 10000)
+            assert r1.ok
+            let c2 = lysis.runtime.Cpu.new()
+            c2.set_gpr(7, 100)
+            let r2 = lysis.opt.run.run_tier2(RSUM, 0x1000, mut c2, 10000)
+            assert r2.ok
+            assert c1.gpr(0) == 5050
+            assert c2.gpr(0) == 5050
+            assert c2.gpr(7) == 0
+        }
+    }
+}
+
+test "function-level cfg follows recursive call and ends at ret" {
+    let c = lysis.opt.ir.Cfg.new()
+    let ok = lysis.opt.cfg.build_fn(RSUM, 0x1000, mut c)
+    assert ok
+    assert c.nblocks >= 3
+}
+
+test "deep recursion past shadow stack limit falls back correctly" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let c1 = lysis.runtime.Cpu.new()
+            c1.set_gpr(7, 100)
+            let r1 = lysis.runtime.run_snippet(RSUM, 0x1000, mut c1, 300000)
+            assert r1.ok
+            let c2 = lysis.runtime.Cpu.new()
+            c2.set_gpr(7, 100)
+            let r2 = lysis.opt.run.run_tier2(RSUM, 0x1000, mut c2, 300000)
+            assert r2.ok
+            assert c1.gpr(0) == 5050
+            assert c2.gpr(0) == 5050
         }
     }
 }
