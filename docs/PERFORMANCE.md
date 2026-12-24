@@ -45,8 +45,8 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 
 | Metric | Gate | Latest | Date | Command |
 |---|---|---|---|---|
-| TSO litmus pass | all pass | — | — | — |
-| AVX2 NEON speed | > 90% | — | — | — |
+| TSO litmus pass | all pass | 4/4 (100%) | 2026-12-24 | `tools/litmus/run.sh --iters 100000` |
+| AVX2 NEON speed | > 90% | min 83.40% (3/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
 | Linux ELF (SDL2/GL/Vulkan) | near native | — | — | — |
 | Windows PE (DXVK/VKD3D) | near native | — | — | — |
 | RSS during games | < 16 MiB | — | — | — |
@@ -97,3 +97,66 @@ METRIC frame-time value=n/a unit=ms gate=<33.3 status=placeholder
 
 Gate-1 metrics stay `—` until `lysis run` / `lysis --bench-emit` exist; rerun the
 runners with `--record` to append the measured values here.
+
+
+## Gate-2.2 TSO litmus (2026-12-24)
+
+Command: `tools/litmus/run.sh --iters 100000` (dynamic glibc pthread binaries, built by
+`tools/litmus/build.sh` against the Ubuntu 24.04 rootfs, run via `lysis run`):
+
+```text
+PASS sb:   sb iterations=100000 violations=0      (store buffering)
+PASS mp:   mp iterations=100000 violations=0      (message passing)
+PASS iriw: iriw iterations=100000 violations=0    (independent reads of independent writes)
+PASS co22w: co22w iterations=100000 violations=0  (2+2W store coherence)
+tso-litmus-pass: 4/4
+```
+
+Gate 2.2 passes: all four TSO-forbidden outcomes are never observed across 100k iterations
+each. (Load buffering is allowed on x86 TSO and was used as a positive control while
+validating the harness: the same runner reported violations for it, so the tests do observe
+reorderings when the ordering rule permits them.) Each test uses distinct per-role thread
+functions because two guest threads concurrently executing the same translated basic block
+with plain guest load/store ops currently crashes in `lysis_guest_thread_start` (reported to
+the Captain; outside this seam's files).
+
+## Gate-2.3 AVX2 vs native ARM64 NEON (2026-12-24)
+
+Command: `tools/bench/avx2/run.sh --reps 5` (kernel time measured in-process with
+`clock_gettime(CLOCK_MONOTONIC)` around the kernel loop only, excluding initialization and
+checksum; outputs are verified bit-identical to native). Apple M4 Pro, macOS 27.2.1:
+
+```text
+kernel       native_ms     lysis_ms     ratio%  status
+saxpy          131.828      135.612      97.21  PASS
+dot            107.468      110.231      97.49  PASS
+blur            38.424       46.071      83.40  FAIL
+matmul8         31.757       34.823      91.20  PASS
+avx2-neon-speed: 83.40% (3/4)
+```
+
+Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.blood`,
+`src/opt/cfg.blood`, `src/opt/pass.blood`, `src/opt/ir.blood`):
+- Direct 256-bit move lowering (one EA, load/store straight into the destination halves)
+  instead of scratch + VMOV round-trips; the old path also clobbered a live V register for
+  memory sources.
+- Pair load/store: ARM64 LDP/STP accept any two registers, so a 32-byte guest access uses
+  `ldp q_d, q_{d+16}` / `stp q_d, q_{d+16}` (or a pair of region-free scratch registers for
+  memory-operand arithmetic) instead of two LDR/STR — no change to the frozen register map.
+- Register/memory FP and packed binary ops compute one EA; memory-operand handlers use up to
+  two region-free V scratch registers (Tier-2 scans the compiled region) with no spill/restore.
+- EA folding and caching: base+index is computed once (X16/X17 two-slot cache shared across
+  consecutive instructions with the same base/index); aligned displacements fold into the
+  NEON immediate, unaligned/negative ones use a single add/sub.
+- New `Pavgb`/`Pavgw` (URHADD) lowering, T2 support for SSE/AVX instructions via
+  `translate_sse_h`, T2 CFG sweep stopping at the first backward edge, 12-bit immediate
+  ALU fast path in T2, and fused `vbroadcastss` + `vmulps` → NEON `FMUL (by element)`
+  (matmul8: 45% -> 91%).
+
+Ceiling: blur is at ~83% (3 of 4 kernels pass). It is an L2-bandwidth-bound loop whose x86
+form uses overlapping ±1-byte-displaced 32-byte accesses; aligned 32-byte accesses use
+LDP/STP, but the four unaligned displacements per 64 bytes each need one X17 add/sub because
+NEON load/store immediates are 16-byte scaled, plus T2's per-iteration branch budget. That
+is about 26 NEON instructions per 64 bytes against the native compiler's 24-28 with pointer
+auto-increment; closing the remaining ~15% needs a loop-level address/pointer-strength pass
+(induction-variable folding into post-index loads), not a lowering-level fix.

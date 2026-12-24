@@ -20,6 +20,7 @@ pub enum PairKind {
     Or16b
     Xor16b
     Copy16b
+    BcastMul4s
 }
 
 /// One decoded x86 instruction plus the Tier-2 annotations the passes attach to it.
