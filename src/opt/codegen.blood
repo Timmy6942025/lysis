@@ -1642,6 +1642,38 @@ priv fn cfg_has_imul3(cfg: lysis.opt.ir.Cfg) -> bool {
     false
 }
 
+priv fn insn_has_vec(n: lysis.ir.Insn) -> bool {
+    let i: u64 = 0
+    while i < n.nops.to_u64() {
+        match n.ops[i] {
+            .Xmm(_) => { return true }
+            .Ymm(_) => { return true }
+            _ => {}
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn cfg_has_vec(cfg: lysis.opt.ir.Cfg) -> bool {
+    let p: u64 = 0
+    while p < cfg.pre_n {
+        if insn_has_vec(cfg.pre[p].insn) { return true }
+        p += 1
+    }
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if insn_has_vec(cfg.blocks[b].insns[i].insn) { return true }
+            i += 1
+        }
+        b += 1
+    }
+    false
+}
+
 
 /// Pointer strength-reduction plan for a single-block self-loop whose memory operands
 /// all use one base+index form with aligned displacements. Up to four base pointers are
@@ -2172,7 +2204,9 @@ let cpool = build_pool(cfg, 6)
         bi += 1
     }
     let epi = buf.len()
-    lysis.translate.sse.emit_v_epilogue(mut buf)
+    if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_v_epilogue(mut buf)
+    }
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
     }
@@ -2714,7 +2748,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         }
     }
     let epi = buf.len()
-    lysis.translate.sse.emit_v_epilogue(mut buf)
+    if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_v_epilogue(mut buf)
+    }
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
     }
