@@ -1,10 +1,1248 @@
-/// VEX2/VEX3 and EVEX decoder seam (W1-2). `decode_one` routes 0xC4/0xC5/0x62 here;
-/// return `.Some(result)` once the instruction is decoded, or `.None` to fall back to
-/// the legacy decoder.
+/// VEX2/VEX3 and EVEX decoder seam (W1-2).
+///
+/// `decode_one` routes 0xC4 (VEX3), 0xC5 (VEX2) and 0x62 (EVEX) here. The decoder returns
+/// `.Some(.Ok(insn))` for a decoded instruction, `.Some(.Err(e))` when the VEX/EVEX prefix or
+/// instruction is malformed/truncated, and `.None` only when `code` does not start with a
+/// VEX/EVEX byte (so `decode_one` falls through to the legacy decoder).
+///
+/// Operand convention (frozen for W1-9, the SSE/AVX lowering seam):
+///   * 3-operand VEX/EVEX ops (`vaddps`, `vfmadd*`, `vpshufb`, ...):
+///       ops[0] = dst (ModRM.reg), ops[1] = src1 (VEX.vvvv), ops[2] = src2 (ModRM.r/m).
+///   * 2-operand ops (unary, moves, broadcasts, cvt): ops[0] = dst (reg), ops[1] = r/m.
+///   * stores: ops[0] = r/m destination, ops[1] = reg source.
+///   * 3-operand + imm8: ops[3] = .Imm(imm8). `Insn.imm` holds the same immediate.
+///   * VEX vector registers use `.Xmm(n)` (L=0) / `.Ymm(n)` (L=1) for n 0..15.
+///   * EVEX vector registers use `.Xmm`/`.Ymm` when the index is < 16 and matches LL; 512-bit
+///     and high registers (16..31) use `.Zmm(n)`. Prefix.l is 0=128, 1=256, 2=512.
+///   * EVEX opmask is `Prefix.opmask` (aaa; 0 = none, 1..7 = k1..k7), zeroing is
+///     `Prefix.zero_upper` (z bit), broadcast/embedded-rounding is `Prefix.evex_b` (b bit).
+///   * Mask registers are `.K(n)` (0..7); EVEX vector-compare destinations are `.K(reg)`.
+///   * memory operands set `MemOperand.size` to the access width (16/32/64 full vector, or the
+///     element width for scalar/broadcast/gather); EVEX compressed disp8 is already scaled by
+///     the tuple size. VSIB indexes set `MemOperand.vsib`, `.vindex` and `.vindex_ymm`.
+///   * BMI1/2 (GPR forms) follow the encoded operand order:
+///       andn/mulx/pdep/pext : ops[0]=dst(reg), ops[1]=src1(vvvv), ops[2]=src2(r/m)
+///       bextr/bzhi/shlx/sarx/shrx : ops[0]=dst(reg), ops[1]=src(r/m), ops[2]=control(vvvv)
+///       blsi/blsmsk/blsr : ops[0]=dst(vvvv), ops[1]=src(r/m)
+///       rorx : ops[0]=dst(reg), ops[1]=src(r/m), ops[2]=.Imm(imm8)
+///   * Gathers: VEX ops = [dst, mem(vsib), mask(vvvv)]; EVEX ops = [dst, mem(vsib)] with the
+///     mask in `Prefix.opmask`. Scatter: [mem(vsib), src(vvvv)] with mask in `Prefix.opmask`.
 namespace lysis.decode.vex
 
-pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult> {
-    let _ = code
-    let _ = rip
+const F_V3: u8 = 0
+const F_V2: u8 = 1
+const F_VST: u8 = 2
+const F_V3I: u8 = 3
+const F_V2I: u8 = 4
+const F_VS3: u8 = 5
+const F_VS2: u8 = 6
+const F_VS3I: u8 = 7
+const F_VSHIFTI: u8 = 8
+const F_VBLENDV: u8 = 9
+const F_VINS128: u8 = 10
+const F_VEXT128: u8 = 11
+const F_VMOVD_LD: u8 = 12
+const F_VMOVD_ST: u8 = 13
+const F_MOVMSK: u8 = 14
+const F_VBCAST: u8 = 15
+const F_V2NARROW: u8 = 16
+const F_VCVTSI: u8 = 17
+const F_V2GPR: u8 = 18
+const F_MEMONLY: u8 = 19
+const F_NONE: u8 = 20
+const F_GATHER_VEX: u8 = 21
+const F_GATHER_EVEX: u8 = 22
+const F_SCATTER_EVEX: u8 = 23
+const F_BMI_RVR: u8 = 24
+const F_BMI_RRV: u8 = 25
+const F_BMI_RM: u8 = 26
+const F_BMI_RMI: u8 = 27
+const F_VCMPK: u8 = 28
+const F_VCMPKI: u8 = 29
+const F_VPINSR: u8 = 30
+const F_VPEXTR: u8 = 31
+const F_K3: u8 = 32
+const F_KMOV: u8 = 33
+const F_V2WIDE: u8 = 34
+const F_VSST: u8 = 35
+const F_ZERO: u8 = 36
+const F_MOVDQ: u8 = 37
+
+@derive(Copy)
+struct Sel {
+    op: lysis.ir.OpKind
+    form: u8
+    elem: u8
+}
+
+@derive(Copy)
+struct ModRm {
+    reg: u8
+    rm: u8
+    is_mem: bool
+    mem: lysis.isa.x86.MemOperand
+    len: u64
+}
+
+priv fn bad(kind: lysis.ir.DecodeErrorKind, at: u64) -> Option<lysis.ir.DecodeResult> {
+    .Some(.Err(lysis.ir.DecodeError { kind: kind, at: at.to_u8() }))
+}
+
+priv fn u8_at(code: [u8], pos: u64) -> Option<u8> {
+    if pos < code.len() {
+        .Some(code[pos])
+    } else {
+        .None
+    }
+}
+
+@overflow(wrap)
+priv fn u32_at(code: [u8], pos: u64) -> Option<u64> {
+    if pos + 4 <= code.len() {
+        .Some(
+            code[pos].to_u64()
+                | (code[pos + 1].to_u64() << 8)
+                | (code[pos + 2].to_u64() << 16)
+                | (code[pos + 3].to_u64() << 24))
+    } else {
+        .None
+    }
+}
+
+priv fn signed32(v: u64) -> i64 {
+    if (v & 0x8000_0000) != 0 {
+        v.to_i64() - 4294967296
+    } else {
+        v.to_i64()
+    }
+}
+
+priv fn signed8(v: u8) -> i64 {
+    if (v & 0x80) != 0 {
+        v.to_i64() - 256
+    } else {
+        v.to_i64()
+    }
+}
+
+priv fn xreg(c: u8) -> lysis.isa.x86.XReg {
+    lysis.isa.x86.XReg.from_code(c.to_u64() & 15) ?? .Rax
+}
+
+priv fn blank_mem(size: u8) -> lysis.isa.x86.MemOperand {
+    lysis.isa.x86.MemOperand {
+        base: lysis.isa.x86.XReg.Rax
+        index: lysis.isa.x86.XReg.Rax
+        has_index: false
+        scale: 0
+        disp: 0
+        seg: lysis.isa.x86.Segment.None
+        size: size
+        rip_rel: false
+    }
+}
+
+priv fn vreg(i: u8, l: u8) -> lysis.isa.x86.Operand {
+    if i < 16 {
+        if l == 0 {
+            .Xmm(lysis.isa.x86.Xmm(i.to_u64()))
+        } else if l == 1 {
+            .Ymm(lysis.isa.x86.Ymm(i.to_u64()))
+        } else {
+            .Zmm(i.to_u64())
+        }
+    } else {
+        .Zmm(i.to_u64())
+    }
+}
+
+priv fn rm_vec(m: ModRm, l: u8) -> lysis.isa.x86.Operand {
+    if m.is_mem {
+        .Mem(m.mem)
+    } else {
+        vreg(m.rm, l)
+    }
+}
+
+priv fn rm_gpr(m: ModRm) -> lysis.isa.x86.Operand {
+    if m.is_mem {
+        .Mem(m.mem)
+    } else {
+        .Reg(xreg(m.rm))
+    }
+}
+
+priv fn kreg(c: u8) -> lysis.isa.x86.Operand {
+    .K(c & 7)
+}
+
+/// Decode ModRM (+SIB +displacement) with explicit R/X/B/R' extension bits.
+/// `r_hi` adds bits 3/4 to the reg field, `b_hi` bit 3 to base, `x_hi` bit 3 to the SIB index
+/// (and bit 4 to a register-direct r/m when `rm_hi_reg` carries it). `disp8_scale` scales a
+/// compressed disp8 (EVEX tuple size); `vsib` marks a vector-index SIB.
+priv fn decode_modrm(
+    code: [u8],
+    pos: u64,
+    r_hi: u8,
+    b_hi: u8,
+    x_hi: u8,
+    rm_hi_reg: u8,
+    seg: lysis.isa.x86.Segment,
+    memsz: u8,
+    disp8_scale: u8,
+    vsib: bool,
+    vindex_ymm: bool,
+) -> Option<ModRm> {
+    let .Some(b) = u8_at(code, pos) else { return .None }
+    let p = pos + 1
+    let md = b >> 6
+    let regf = ((b >> 3) & 7) | r_hi
+    let rm3 = b & 7
+    if md == 3 {
+        let rmfull = rm3 | rm_hi_reg
+        return .Some(ModRm {
+            reg: regf
+            rm: rmfull
+            is_mem: false
+            mem: blank_mem(memsz)
+            len: 1
+        })
+    }
+    let base: u8 = rm3 | b_hi
+    let index: u8 = 0
+    let has_index = false
+    let scale: u8 = 0
+    let rip_rel = false
+    let disp: i64 = 0
+    let vindex: u8 = 0
+    if rm3 == 4 {
+        let .Some(sib) = u8_at(code, p) else { return .None }
+        p += 1
+        scale = (sib >> 6) & 3
+        let idx = ((sib >> 3) & 7) | x_hi
+        let bs = (sib & 7) | b_hi
+        if vsib {
+            vindex = idx
+        } else if idx != 4 {
+            has_index = true
+            index = idx
+        }
+        base = bs
+        if md == 0 && (bs & 7) == 5 {
+            rip_rel = true
+        }
+    } else if rm3 == 5 && md == 0 {
+        rip_rel = true
+    }
+    if md == 0 {
+        if rip_rel {
+            let .Some(v) = u32_at(code, p) else { return .None }
+            p += 4
+            disp = signed32(v)
+        }
+    } else if md == 1 {
+        let .Some(v) = u8_at(code, p) else { return .None }
+        p += 1
+        disp = signed8(v) * disp8_scale.to_i64()
+    } else {
+        let .Some(v) = u32_at(code, p) else { return .None }
+        p += 4
+        disp = signed32(v)
+    }
+    let mem = lysis.isa.x86.MemOperand {
+        base: xreg(base)
+        index: xreg(index)
+        has_index: has_index
+        scale: scale
+        disp: disp
+        seg: seg
+        size: memsz
+        rip_rel: rip_rel
+        vsib: vsib
+        vindex: vindex
+        vindex_ymm: vindex_ymm
+    }
+    .Some(ModRm { reg: regf, rm: base, is_mem: true, mem: mem, len: p - pos })
+}
+
+priv fn mk(
+    op: lysis.ir.OpKind,
+    ops: [lysis.isa.x86.Operand; 4],
+    nops: u8,
+    pfx: lysis.isa.x86.Prefix,
+    imm: i64,
+    len: u64,
+    rip: u64,
+) -> Option<lysis.ir.DecodeResult> {
+    if len > 15 {
+        return bad(.TooLong, len)
+    }
+    .Some(.Ok(lysis.ir.Insn {
+        len: len.to_u8()
+        nops: nops
+        op: op
+        cc: lysis.isa.x86.CondCode.O
+        prefix: pfx
+        ops: ops
+        imm: imm
+        disp: 0
+        rip: rip
+    }))
+}
+
+priv fn table_lookup(map: u8, pp: u8, w: u8, opcode: u8) -> Option<Sel> {
+    let i: u64 = 0
+    loop {
+        if i >= 304 {
+            break
+        }
+        let meta = VEX_META[i]
+        let mm = (meta & 3).to_u8()
+        let mpp = ((meta >> 2) & 3).to_u8()
+        let mw = ((meta >> 4) & 3).to_u8()
+        let mop = ((meta >> 6) & 255).to_u8()
+        if mm == map && mpp == pp && mop == opcode && (mw == 2 || mw == w) {
+            return .Some(Sel {
+                op: VEX_OPS[i]
+                form: ((meta >> 14) & 63).to_u8()
+                elem: ((meta >> 20) & 255).to_u8()
+            })
+        }
+        i += 1
+    }
     .None
 }
+
+priv fn is_fp_pp1(opcode: u8) -> bool {
+    (opcode >= 0x10 && opcode <= 0x16)
+        || (opcode >= 0x28 && opcode <= 0x2F)
+        || opcode == 0x50
+        || opcode == 0x51
+        || (opcode >= 0x54 && opcode <= 0x5F)
+        || opcode == 0xC2
+        || opcode == 0xC6
+}
+
+priv fn bcast_elem(map: u8, pp: u8, w: u8, opcode: u8) -> u8 {
+    if map == 1 {
+        if pp == 0 {
+            return 4
+        }
+        if pp == 1 {
+            if is_fp_pp1(opcode) {
+                return 8
+            }
+            if w == 1 {
+                return 8
+            }
+            return 4
+        }
+        if pp == 2 {
+            return 4
+        }
+        return 8
+    }
+    if w == 1 {
+        return 8
+    }
+    4
+}
+
+priv fn select_op(
+    map: u8,
+    pp: u8,
+    w: u8,
+    l: u8,
+    opcode: u8,
+    md: u8,
+    is_evex: bool,
+) -> Option<Sel> {
+    if is_evex {
+        if map == 1 && (opcode == 0x6F || opcode == 0x7F) && (pp == 1 || pp == 2) {
+            let form: u8 = if opcode == 0x6F { F_V2 } else { F_VST }
+            let op: lysis.ir.OpKind = if pp == 1 {
+                if w == 0 { .Vmovdqa32 } else { .Vmovdqa64 }
+            } else {
+                if w == 0 { .Vmovdqu32 } else { .Vmovdqu64 }
+            }
+            return .Some(Sel { op: op, form: form, elem: 0 })
+        }
+        if map == 1 && pp == 1 && (opcode == 0x74 || opcode == 0x75 || opcode == 0x76 || opcode == 0x29) {
+            let op: lysis.ir.OpKind = if opcode == 0x74 {
+                .Vpcmpeqb
+            } else if opcode == 0x75 {
+                .Vpcmpeqw
+            } else if opcode == 0x76 {
+                .Vpcmpeqd
+            } else {
+                .Vpcmpeqq
+            }
+            return .Some(Sel { op: op, form: F_VCMPK, elem: 0 })
+        }
+        if map == 1 && pp == 1 && (opcode == 0x64 || opcode == 0x65 || opcode == 0x66 || opcode == 0x37) {
+            let op: lysis.ir.OpKind = if opcode == 0x64 {
+                .Vpcmpgtb
+            } else if opcode == 0x65 {
+                .Vpcmpgtw
+            } else if opcode == 0x66 {
+                .Vpcmpgtd
+            } else {
+                .Vpcmpgtq
+            }
+            return .Some(Sel { op: op, form: F_VCMPK, elem: 0 })
+        }
+        if map == 1 && pp == 1 && (opcode == 0xDB || opcode == 0xDF || opcode == 0xEB || opcode == 0xEF) {
+            let op: lysis.ir.OpKind = if opcode == 0xDB {
+                if w == 0 { .Vpandd } else { .Vpandq }
+            } else if opcode == 0xDF {
+                if w == 0 { .Vpandnd } else { .Vpandnq }
+            } else if opcode == 0xEB {
+                if w == 0 { .Vpord } else { .Vporq }
+            } else {
+                if w == 0 { .Vpxord } else { .Vpxorq }
+            }
+            return .Some(Sel { op: op, form: F_V3, elem: 0 })
+        }
+    }
+    if map == 1 && pp == 1 && (opcode == 0x6E || opcode == 0x7E) {
+        let form: u8 = if opcode == 0x6E { F_VMOVD_LD } else { F_VMOVD_ST }
+        let op: lysis.ir.OpKind = if w == 1 { .Vmovq } else { .Vmovd }
+        return .Some(Sel { op: op, form: form, elem: 0 })
+    }
+    if map == 1 && pp == 0 && opcode == 0x77 {
+        let op: lysis.ir.OpKind = if l == 1 { .Vzeroall } else { .Vzeroupper }
+        return .Some(Sel { op: op, form: F_ZERO, elem: 0 })
+    }
+    if map == 1 && pp == 0 && opcode == 0xAE {
+        let ext = (md >> 3) & 7
+        if ext == 2 {
+            return .Some(Sel { op: .Vldmxcsr, form: F_MEMONLY, elem: 0 })
+        }
+        if ext == 3 {
+            return .Some(Sel { op: .Vstmxcsr, form: F_MEMONLY, elem: 0 })
+        }
+        return .None
+    }
+    if map == 1 && pp == 1 && (opcode == 0x71 || opcode == 0x72 || opcode == 0x73) {
+        let ext = (md >> 3) & 7
+        let op: Option<lysis.ir.OpKind> = if opcode == 0x71 {
+            if ext == 2 { .Some(.Vpsrlw) } else if ext == 4 { .Some(.Vpsraw) } else if ext == 6 { .Some(.Vpsllw) } else { .None }
+        } else if opcode == 0x72 {
+            if ext == 2 { .Some(.Vpsrld) } else if ext == 4 { .Some(.Vpsrad) } else if ext == 6 { .Some(.Vpslld) } else { .None }
+        } else {
+            if ext == 2 { .Some(.Vpsrlq) } else if ext == 3 { .Some(.Vpsrldq) } else if ext == 6 { .Some(.Vpsllq) } else if ext == 7 { .Some(.Vpslldq) } else { .None }
+        }
+        match op {
+            .Some(v) => { return .Some(Sel { op: v, form: F_VSHIFTI, elem: 0 }) }
+            .None => { return .None }
+        }
+    }
+    if map == 2 && pp == 0 && opcode == 0xF3 {
+        let ext = (md >> 3) & 7
+        if ext == 1 {
+            return .Some(Sel { op: .Blsr, form: F_BMI_RM, elem: 0 })
+        }
+        if ext == 2 {
+            return .Some(Sel { op: .Blsmsk, form: F_BMI_RM, elem: 0 })
+        }
+        if ext == 3 {
+            return .Some(Sel { op: .Blsi, form: F_BMI_RM, elem: 0 })
+        }
+        return .None
+    }
+    if map == 2 && pp == 1 && opcode >= 0x96 && opcode <= 0xBF {
+        let n = opcode & 15
+        if n >= 6 {
+            let g = (opcode - 0x96) >> 4
+            let idx = (g.to_u64() * 20) + ((n - 6).to_u64() * 2) + w.to_u64()
+            let scalar = n >= 9 && (n & 1) == 1
+            let form: u8 = if scalar { F_VS3 } else { F_V3 }
+            let elem: u8 = if scalar {
+                if w == 1 { 8 } else { 4 }
+            } else {
+                0
+            }
+            return .Some(Sel { op: FMA_OPS[idx], form: form, elem: elem })
+        }
+    }
+    table_lookup(map, pp, w, opcode)
+}
+
+/// Decode a VEX/EVEX-prefixed instruction from `code` at guest RIP `rip`.
+pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult> {
+    if code.len() == 0 {
+        return .None
+    }
+    let b0 = code[0]
+    if b0 != 0xC4 && b0 != 0xC5 && b0 != 0x62 {
+        return .None
+    }
+    let pfx = lysis.isa.x86.Prefix.none()
+    let pos: u64 = 0
+    let map: u8 = 0
+    let pp: u8 = 0
+    let w: u8 = 0
+    let vvvv: u8 = 0
+    let l: u8 = 0
+    let aaa: u8 = 0
+    let evb = false
+    let zeroing = false
+    let is_evex = false
+    let r_hi: u8 = 0
+    let b_hi: u8 = 0
+    let x_hi: u8 = 0
+    let rm_hi_reg: u8 = 0
+
+    if b0 == 0xC5 {
+        if code.len() < 2 {
+            return bad(.Truncated, 1)
+        }
+        let p1 = code[1]
+        let r = ((p1 >> 7) & 1) ^ 1
+        vvvv = ((p1 >> 3) & 15) ^ 15
+        l = (p1 >> 2) & 1
+        pp = p1 & 3
+        map = 1
+        r_hi = r << 3
+        pos = 2
+        pfx.vex = 2
+    } else if b0 == 0xC4 {
+        if code.len() < 3 {
+            return bad(.Truncated, code.len())
+        }
+        let p1 = code[1]
+        let p2 = code[2]
+        let r = ((p1 >> 7) & 1) ^ 1
+        let x = ((p1 >> 6) & 1) ^ 1
+        let bb = ((p1 >> 5) & 1) ^ 1
+        map = p1 & 0x1F
+        if map == 0 || map > 3 {
+            return bad(.InvalidOpcode, 1)
+        }
+        w = (p2 >> 7) & 1
+        vvvv = ((p2 >> 3) & 15) ^ 15
+        l = (p2 >> 2) & 1
+        pp = p2 & 3
+        r_hi = r << 3
+        b_hi = bb << 3
+        x_hi = x << 3
+        rm_hi_reg = bb << 3
+        pos = 3
+        pfx.vex = 3
+    } else {
+        if code.len() < 4 {
+            return bad(.Truncated, code.len())
+        }
+        let p1 = code[1]
+        let p2 = code[2]
+        let p3 = code[3]
+        if ((p1 >> 2) & 3) != 0 {
+            return bad(.BadPrefix, 1)
+        }
+        let r = ((p1 >> 7) & 1) ^ 1
+        let x = ((p1 >> 6) & 1) ^ 1
+        let bb = ((p1 >> 5) & 1) ^ 1
+        let r2 = ((p1 >> 4) & 1) ^ 1
+        map = p1 & 3
+        if map == 0 || map > 3 {
+            return bad(.InvalidOpcode, 1)
+        }
+        w = (p2 >> 7) & 1
+        let vlo = ((p2 >> 3) & 15) ^ 15
+        let vp = ((p3 >> 3) & 1) ^ 1
+        vvvv = vlo | (vp << 4)
+        l = (p3 >> 5) & 3
+        zeroing = ((p3 >> 7) & 1) != 0
+        evb = ((p3 >> 4) & 1) != 0
+        aaa = p3 & 7
+        pp = p2 & 3
+        r_hi = (r << 3) | (r2 << 4)
+        b_hi = bb << 3
+        x_hi = x << 3
+        rm_hi_reg = (bb << 3) | (x << 4)
+        pos = 4
+        is_evex = true
+        pfx.vex = 4
+    }
+
+    pfx.map = map
+    pfx.pp = pp
+    pfx.w = w != 0
+    pfx.l = l
+    pfx.vvvv = vvvv
+    pfx.zero_upper = if is_evex { zeroing } else { true }
+    pfx.opmask = aaa
+    pfx.evex_b = evb
+    pfx.rex = (w << 3) | (((r_hi >> 3) & 1) << 2) | (((x_hi >> 3) & 1) << 1) | ((b_hi >> 3) & 1)
+
+    let .Some(opcode) = u8_at(code, pos) else { return bad(.Truncated, pos) }
+    let p0 = pos + 1
+    let md: u8 = if p0 < code.len() { code[p0] } else { 0 }
+    let .Some(sel) = select_op(map, pp, w, l, opcode, md, is_evex) else {
+        return bad(.InvalidOpcode, pos)
+    }
+    let form = sel.form
+    let op = sel.op
+    let elem = sel.elem
+    if l == 3 {
+        return bad(.InvalidOpcode, pos)
+    }
+    let vl: u8 = if is_evex && evb && ((md >> 6) == 3) { 2 } else { l }
+    let full: u8 = if vl == 0 {
+        16
+    } else if vl == 1 {
+        32
+    } else {
+        64
+    }
+    if form == F_ZERO || form == F_NONE {
+        return mk(op, [.None, .None, .None, .None], 0, pfx, 0, p0, rip)
+    }
+    if p0 >= code.len() {
+        return bad(.Truncated, p0)
+    }
+
+    let memsz: u8 = full
+    let vsib = false
+    let dst_l = vl
+    let idx_l = vl
+    if form == F_V3 || form == F_V2 || form == F_VST || form == F_V3I || form == F_V2I || form == F_VSHIFTI || form == F_VBLENDV || form == F_VCMPK || form == F_VCMPKI || form == F_MOVMSK || form == F_V2WIDE {
+        if elem != 0 {
+            memsz = elem
+        }
+    } else if form == F_VS3 || form == F_VS2 || form == F_VS3I || form == F_VSST || form == F_V2GPR || form == F_VBCAST || form == F_VPINSR || form == F_VPEXTR {
+        memsz = elem
+    } else if form == F_V2NARROW {
+        memsz = full / elem
+    } else if form == F_VINS128 || form == F_VEXT128 {
+        memsz = 16
+    } else if form == F_VMOVD_LD || form == F_VMOVD_ST || form == F_VCVTSI || form == F_KMOV {
+        if w == 1 {
+            memsz = 8
+        } else {
+            memsz = 4
+        }
+    } else if form == F_MEMONLY {
+        memsz = 4
+    } else if form == F_GATHER_VEX || form == F_GATHER_EVEX || form == F_SCATTER_EVEX {
+        if w == 1 {
+            memsz = 8
+        } else {
+            memsz = 4
+        }
+        vsib = true
+    } else if form == F_BMI_RVR || form == F_BMI_RRV || form == F_BMI_RM || form == F_BMI_RMI {
+        if w == 1 {
+            memsz = 8
+        } else {
+            memsz = 4
+        }
+    } else if form == F_K3 {
+        memsz = 1
+    }
+
+    if form == F_GATHER_VEX || form == F_GATHER_EVEX {
+        if opcode == 0x90 || opcode == 0x92 {
+            if w == 1 && vl > 0 {
+                idx_l = vl - 1
+            }
+        } else {
+            if w == 0 && vl > 0 {
+                dst_l = vl - 1
+            }
+        }
+    }
+    if is_evex && evb && (form == F_V3 || form == F_V2 || form == F_V3I || form == F_V2I) {
+        memsz = bcast_elem(map, pp, w, opcode)
+    }
+    let d8: u8 = if is_evex { memsz } else { 1 }
+    let vindex_ymm = idx_l >= 1
+    let .Some(m) = decode_modrm(code, p0, r_hi, b_hi, x_hi, rm_hi_reg, pfx.seg, memsz, d8, vsib, vindex_ymm) else {
+        return bad(.Truncated, p0)
+    }
+    let p = p0 + m.len
+
+    if form == F_V3 {
+        let o0 = vreg(m.reg, vl)
+        let o1 = vreg(vvvv, vl)
+        let o2 = rm_vec(m, vl)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_V2 {
+        let o0 = vreg(m.reg, vl)
+        let o1 = rm_vec(m, vl)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_VST {
+        let o0 = rm_vec(m, vl)
+        let o1 = vreg(m.reg, vl)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_V3I {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(m.reg, vl)
+        let o1 = vreg(vvvv, vl)
+        let o2 = rm_vec(m, vl)
+        return mk(op, [o0, o1, o2, .Imm(v.to_i64())], 4, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_V2I {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(m.reg, vl)
+        let o1 = rm_vec(m, vl)
+        return mk(op, [o0, o1, .Imm(v.to_i64()), .None], 3, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VS3 {
+        let o0 = vreg(m.reg, 0)
+        let o1 = vreg(vvvv, 0)
+        let o2 = rm_vec(m, 0)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_VS2 {
+        let o0 = vreg(m.reg, 0)
+        let o1 = rm_vec(m, 0)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_VS3I {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(m.reg, 0)
+        let o1 = vreg(vvvv, 0)
+        let o2 = rm_vec(m, 0)
+        return mk(op, [o0, o1, o2, .Imm(v.to_i64())], 4, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VSST {
+        let o0 = rm_vec(m, 0)
+        let o1 = vreg(m.reg, 0)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_VSHIFTI {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(vvvv, vl)
+        let o1 = rm_vec(m, vl)
+        return mk(op, [o0, o1, .Imm(v.to_i64()), .None], 3, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VBLENDV {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(m.reg, vl)
+        let o1 = vreg(vvvv, vl)
+        let o2 = rm_vec(m, vl)
+        let o3 = vreg((v >> 4) & 15, vl)
+        return mk(op, [o0, o1, o2, o3], 4, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VINS128 {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(m.reg, vl)
+        let o1 = vreg(vvvv, vl)
+        let o2 = rm_vec(m, 0)
+        return mk(op, [o0, o1, o2, .Imm(v.to_i64())], 4, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VEXT128 {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = rm_vec(m, 0)
+        let o1 = vreg(m.reg, vl)
+        return mk(op, [o0, o1, .Imm(v.to_i64()), .None], 3, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VMOVD_LD {
+        let o0 = vreg(m.reg, 0)
+        let o1 = rm_gpr(m)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_VMOVD_ST {
+        let o0 = rm_gpr(m)
+        let o1 = vreg(m.reg, 0)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_MOVMSK {
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
+        let o1 = rm_vec(m, vl)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_VBCAST {
+        let o0 = vreg(m.reg, vl)
+        let o1 = rm_vec(m, 0)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_V2NARROW {
+        let o0 = vreg(m.reg, vl)
+        let o1 = rm_vec(m, 0)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_V2WIDE {
+        let dl: u8 = if vl > 0 { vl - 1 } else { 0 }
+        let o0 = vreg(m.reg, dl)
+        let o1 = rm_vec(m, vl)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_VCVTSI {
+        let o0 = vreg(m.reg, 0)
+        let o1 = vreg(vvvv, 0)
+        let o2 = rm_gpr(m)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_V2GPR {
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
+        let o1 = rm_vec(m, 0)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_MEMONLY {
+        let o0: lysis.isa.x86.Operand = .Mem(m.mem)
+        return mk(op, [o0, .None, .None, .None], 1, pfx, 0, p, rip)
+    }
+    if form == F_GATHER_VEX || form == F_GATHER_EVEX {
+        if form == F_GATHER_VEX && is_evex {
+            let o0 = vreg(m.reg, dst_l)
+            let o1: lysis.isa.x86.Operand = .Mem(m.mem)
+            return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+        }
+        if form == F_GATHER_EVEX && !is_evex {
+            return bad(.InvalidOpcode, pos)
+        }
+        if is_evex {
+            let o0 = vreg(m.reg, dst_l)
+            let o1: lysis.isa.x86.Operand = .Mem(m.mem)
+            return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+        }
+        let o0 = vreg(m.reg, dst_l)
+        let o1: lysis.isa.x86.Operand = .Mem(m.mem)
+        let o2 = vreg(vvvv, dst_l)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_SCATTER_EVEX {
+        if !is_evex {
+            return bad(.InvalidOpcode, pos)
+        }
+        let o0: lysis.isa.x86.Operand = .Mem(m.mem)
+        let o1 = vreg(vvvv, vl)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_BMI_RVR {
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
+        let o1: lysis.isa.x86.Operand = .Reg(xreg(vvvv))
+        let o2 = rm_gpr(m)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_BMI_RRV {
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
+        let o1 = rm_gpr(m)
+        let o2: lysis.isa.x86.Operand = .Reg(xreg(vvvv))
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_BMI_RM {
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(vvvv))
+        let o1 = rm_gpr(m)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    if form == F_BMI_RMI {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
+        let o1 = rm_gpr(m)
+        return mk(op, [o0, o1, .Imm(v.to_i64()), .None], 3, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VCMPK {
+        let o0 = kreg(m.reg)
+        let o1 = vreg(vvvv, vl)
+        let o2 = rm_vec(m, vl)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_VCMPKI {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = kreg(m.reg)
+        let o1 = vreg(vvvv, vl)
+        let o2 = rm_vec(m, vl)
+        return mk(op, [o0, o1, o2, .Imm(v.to_i64())], 4, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VPINSR {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0 = vreg(m.reg, 0)
+        let o1 = vreg(vvvv, 0)
+        let o2 = rm_gpr(m)
+        return mk(op, [o0, o1, o2, .Imm(v.to_i64())], 4, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_VPEXTR {
+        let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
+        p += 1
+        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
+        let o1 = rm_vec(m, 0)
+        return mk(op, [o0, o1, .Imm(v.to_i64()), .None], 3, pfx, v.to_i64(), p, rip)
+    }
+    if form == F_K3 {
+        let o0 = kreg(m.reg)
+        let o1 = kreg(vvvv)
+        let o2 = kreg(m.rm)
+        return mk(op, [o0, o1, o2, .None], 3, pfx, 0, p, rip)
+    }
+    if form == F_KMOV {
+        let o0 = kreg(m.reg)
+        let o1 = rm_gpr(m)
+        return mk(op, [o0, o1, .None, .None], 2, pfx, 0, p, rip)
+    }
+    bad(.Unsupported, pos)
+}
+
+const VEX_META: [u32; 304] = [
+    0x00004421,
+    0x00008461,
+    0x000004A1,
+    0x00000521,
+    0x00000561,
+    0x000005A1,
+    0x00004A21,
+    0x00008A61,
+    0x00418BA1,
+    0x00418BE1,
+    0x00039421,
+    0x00005461,
+    0x000054A1,
+    0x000054E1,
+    0x00001521,
+    0x00001561,
+    0x000015A1,
+    0x000015E1,
+    0x00001621,
+    0x00001661,
+    0x00001721,
+    0x00001761,
+    0x000017A1,
+    0x000017E1,
+    0x002416A1,
+    0x000056E1,
+    0x00091DE1,
+    0x0000F0A1,
+    0x0000F1A1,
+    0x00004425,
+    0x00008465,
+    0x00000525,
+    0x00000565,
+    0x00004A25,
+    0x00008A65,
+    0x00818BA5,
+    0x00818BE5,
+    0x00039425,
+    0x00005465,
+    0x00001525,
+    0x00001565,
+    0x000015A5,
+    0x000015E5,
+    0x00001625,
+    0x00001665,
+    0x00001725,
+    0x00001765,
+    0x000017A5,
+    0x000017E5,
+    0x000896A5,
+    0x000056E5,
+    0x0000F0A5,
+    0x0000F1A5,
+    0x00001825,
+    0x00001865,
+    0x000018A5,
+    0x000018E5,
+    0x00001925,
+    0x00001965,
+    0x000019A5,
+    0x000019E5,
+    0x00001A25,
+    0x00001A65,
+    0x00001AA5,
+    0x00001AE5,
+    0x00001B25,
+    0x00001B65,
+    0x00031BA5,
+    0x00005BE5,
+    0x00011C25,
+    0x00001D25,
+    0x00001D65,
+    0x00001DA5,
+    0x00035FA5,
+    0x00009FE5,
+    0x00003465,
+    0x000034A5,
+    0x000034E5,
+    0x00003525,
+    0x00003565,
+    0x0003B5E5,
+    0x00003625,
+    0x00003665,
+    0x000036A5,
+    0x000036E5,
+    0x00003725,
+    0x00003765,
+    0x000037A5,
+    0x000037E5,
+    0x00003825,
+    0x00003865,
+    0x000038A5,
+    0x000038E5,
+    0x00003925,
+    0x00003965,
+    0x0000B9E5,
+    0x00003A25,
+    0x00003A65,
+    0x00003AA5,
+    0x00003AE5,
+    0x00003B25,
+    0x00003B65,
+    0x00003BA5,
+    0x00003BE5,
+    0x00003C65,
+    0x00003CA5,
+    0x00003CE5,
+    0x00003D25,
+    0x00003D65,
+    0x00003DA5,
+    0x00003E25,
+    0x00003E65,
+    0x00003EA5,
+    0x00003EE5,
+    0x00003F25,
+    0x00003F65,
+    0x00003FA5,
+    0x00414429,
+    0x0048C469,
+    0x00044AA9,
+    0x00448B29,
+    0x00448B69,
+    0x00415469,
+    0x004154A9,
+    0x004154E9,
+    0x00415629,
+    0x00415669,
+    0x004156A9,
+    0x00415729,
+    0x00415769,
+    0x004157A9,
+    0x004157E9,
+    0x000056E9,
+    0x00005BE9,
+    0x00805FA9,
+    0x00009FE9,
+    0x0040F0A9,
+    0x0081442D,
+    0x0088C46D,
+    0x00044AAD,
+    0x00848B2D,
+    0x00848B6D,
+    0x0081546D,
+    0x0081562D,
+    0x0081566D,
+    0x008156AD,
+    0x0081572D,
+    0x0081576D,
+    0x008157AD,
+    0x008157ED,
+    0x00805FAD,
+    0x0080F0AD,
+    0x00007C2D,
+    0x0088F5A5,
+    0x00000026,
+    0x00000066,
+    0x000000A6,
+    0x000000E6,
+    0x00000126,
+    0x00000166,
+    0x000001A6,
+    0x000001E6,
+    0x00000226,
+    0x00000266,
+    0x000002A6,
+    0x000002E6,
+    0x00000326,
+    0x00000A26,
+    0x00000A66,
+    0x00000AE6,
+    0x00000DE6,
+    0x00000E26,
+    0x00000E66,
+    0x00000EA6,
+    0x00000EE6,
+    0x00000F26,
+    0x00000F66,
+    0x00000FA6,
+    0x00000FE6,
+    0x00001026,
+    0x00000356,
+    0x000043A6,
+    0x000043E6,
+    0x00000586,
+    0x00000596,
+    0x000045E6,
+    0x0043C626,
+    0x0083C666,
+    0x00004726,
+    0x00004766,
+    0x000047A6,
+    0x00240826,
+    0x00440866,
+    0x008408A6,
+    0x002408E6,
+    0x00440926,
+    0x00240966,
+    0x00004AA6,
+    0x00000B06,
+    0x00000B56,
+    0x00240C26,
+    0x00440C66,
+    0x00840CA6,
+    0x00240CE6,
+    0x00440D26,
+    0x00240D66,
+    0x00000D86,
+    0x00005066,
+    0x00001146,
+    0x00001156,
+    0x00001186,
+    0x000011C6,
+    0x000011D6,
+    0x00405306,
+    0x00805316,
+    0x0043D626,
+    0x0083D666,
+    0x0103D6A6,
+    0x0013DE26,
+    0x0023DE66,
+    0x00002306,
+    0x00002316,
+    0x00007106,
+    0x00007116,
+    0x00005106,
+    0x00005116,
+    0x00003726,
+    0x00003766,
+    0x000037A6,
+    0x000037E6,
+    0x000076E6,
+    0x00056406,
+    0x00056446,
+    0x00056486,
+    0x000564C6,
+    0x00056416,
+    0x00056456,
+    0x00056496,
+    0x000564D6,
+    0x0005E806,
+    0x0005E816,
+    0x0005E846,
+    0x0005E856,
+    0x0005E886,
+    0x0005E896,
+    0x0005E8C6,
+    0x0005E8D6,
+    0x00063CA2,
+    0x00067DC2,
+    0x00067DD2,
+    0x00067D42,
+    0x00067D52,
+    0x00067DE6,
+    0x00067DEA,
+    0x00067DEE,
+    0x00063D6E,
+    0x00063D6A,
+    0x00063DAE,
+    0x0006BCE2,
+    0x0006BCE2,
+    0x0006BCE2,
+    0x00010017,
+    0x00010057,
+    0x0000C0A7,
+    0x00010127,
+    0x00010157,
+    0x0000C187,
+    0x00010227,
+    0x00010267,
+    0x0041C2A7,
+    0x0081C2F7,
+    0x0000C327,
+    0x0000C367,
+    0x0000C3A7,
+    0x0000C3E7,
+    0x0047C587,
+    0x0087C597,
+    0x00028607,
+    0x0002C647,
+    0x00178807,
+    0x0041C847,
+    0x00478887,
+    0x00878897,
+    0x0000C947,
+    0x0000C957,
+    0x004747C7,
+    0x008747D7,
+    0x004747CB,
+    0x008747DB,
+    0x00028E07,
+    0x0002CE47,
+    0x0000D027,
+    0x0080D047,
+    0x0000D127,
+    0x0000D187,
+    0x00025287,
+    0x000252D7,
+    0x00025307,
+    0x000137E7,
+    0x0006FC2F,
+    0x0008649D,
+    0x000812A1,
+    0x00011C29,
+    0x00011C2D
+]
+
+const VEX_OPS: [lysis.ir.OpKind; 304] = [
+    .Vmovups, .Vmovups, .Vmovhlps, .Vunpcklps, .Vunpckhps, .Vmovlhps, .Vmovaps, .Vmovaps,
+    .Vucomiss, .Vcomiss, .Vmovmskps, .Vsqrtps, .Vrsqrtps, .Vrcpps, .Vandps, .Vandnps,
+    .Vorps, .Vxorps, .Vaddps, .Vmulps, .Vsubps, .Vminps, .Vdivps, .Vmaxps,
+    .Vcvtps2pd, .Vcvtdq2ps, .Vzeroupper, .Vcmpps, .Vshufps, .Vmovupd, .Vmovupd, .Vunpcklpd,
+    .Vunpckhpd, .Vmovapd, .Vmovapd, .Vucomisd, .Vcomisd, .Vmovmskpd, .Vsqrtpd, .Vandpd,
+    .Vandnpd, .Vorpd, .Vxorpd, .Vaddpd, .Vmulpd, .Vsubpd, .Vminpd, .Vdivpd,
+    .Vmaxpd, .Vcvtpd2ps, .Vcvtps2dq, .Vcmppd, .Vshufpd, .Vpunpcklbw, .Vpunpcklwd, .Vpunpckldq,
+    .Vpacksswb, .Vpcmpgtb, .Vpcmpgtw, .Vpcmpgtd, .Vpackuswb, .Vpunpckhbw, .Vpunpckhwd, .Vpunpckhdq,
+    .Vpackssdw, .Vpunpcklqdq, .Vpunpckhqdq, .Vmovd, .Vmovdqa, .Vpshufd, .Vpcmpeqb, .Vpcmpeqw,
+    .Vpcmpeqd, .Vmovd, .Vmovdqa, .Vpsrlw, .Vpsrld, .Vpsrlq, .Vpaddq, .Vpmullw,
+    .Vpmovmskb, .Vpsubusb, .Vpsubusw, .Vpminub, .Vpand, .Vpaddusb, .Vpaddusw, .Vpmaxub,
+    .Vpandn, .Vpavgb, .Vpsraw, .Vpsrad, .Vpavgw, .Vpmulhuw, .Vpmulhw, .Vmovntdq,
+    .Vpsubsb, .Vpsubsw, .Vpminsw, .Vpor, .Vpaddsb, .Vpaddsw, .Vpmaxsw, .Vpxor,
+    .Vpsllw, .Vpslld, .Vpsllq, .Vpmuludq, .Vpmaddwd, .Vpsadbw, .Vpsubb, .Vpsubw,
+    .Vpsubd, .Vpsubq, .Vpaddb, .Vpaddw, .Vpaddd, .Vmovss, .Vmovss, .Vcvtsi2ss,
+    .Vcvttss2si, .Vcvtss2si, .Vsqrtss, .Vrsqrtss, .Vrcpss, .Vaddss, .Vmulss, .Vcvtss2sd,
+    .Vsubss, .Vminss, .Vdivss, .Vmaxss, .Vcvttps2dq, .Vmovdqu, .Vmovq, .Vmovdqu,
+    .Vcmpss, .Vmovsd, .Vmovsd, .Vcvtsi2sd, .Vcvttsd2si, .Vcvtsd2si, .Vsqrtsd, .Vaddsd,
+    .Vmulsd, .Vcvtsd2ss, .Vsubsd, .Vminsd, .Vdivsd, .Vmaxsd, .Vmovq, .Vcmpsd,
+    .Vlddqu, .Vmovq, .Vpshufb, .Vphaddw, .Vphaddd, .Vphaddsw, .Vpmaddubsw, .Vphsubw,
+    .Vphsubd, .Vphsubsw, .Vpsignb, .Vpsignw, .Vpsignd, .Vpmulhrsw, .Vpermilps, .Vpmuldq,
+    .Vpcmpeqq, .Vpackusdw, .Vpcmpgtq, .Vpminsb, .Vpminsd, .Vpminuw, .Vpminud, .Vpmaxsb,
+    .Vpmaxsd, .Vpmaxuw, .Vpmaxud, .Vpmulld, .Vpermilpd, .Vtestps, .Vtestpd, .Vpermps,
+    .Vpermpd, .Vptest, .Vbroadcastss, .Vbroadcastsd, .Vpabsb, .Vpabsw, .Vpabsd, .Vpmovsxbw,
+    .Vpmovsxbd, .Vpmovsxbq, .Vpmovsxwd, .Vpmovsxwq, .Vpmovsxdq, .Vmovntdqa, .Vmaskmovps, .Vmaskmovpd,
+    .Vpmovzxbw, .Vpmovzxbd, .Vpmovzxbq, .Vpmovzxwd, .Vpmovzxwq, .Vpmovzxdq, .Vpermd, .Vphminposuw,
+    .Vpsrlvd, .Vpsrlvq, .Vpsravd, .Vpsllvd, .Vpsllvq, .Vrcp14ps, .Vrcp14pd, .Vpbroadcastd,
+    .Vpbroadcastq, .Vbroadcasti128, .Vpbroadcastb, .Vpbroadcastw, .Vpmaskmovd, .Vpmaskmovq, .Vpconflictd, .Vpconflictq,
+    .Vplzcntd, .Vplzcntq, .Vaesenc, .Vaesenclast, .Vaesdec, .Vaesdeclast, .Vaesimc, .Vpgatherdd,
+    .Vpgatherqd, .Vgatherdps, .Vgatherqps, .Vpgatherdq, .Vpgatherqq, .Vgatherdpd, .Vgatherqpd, .Vpscatterdd,
+    .Vpscatterdq, .Vpscatterqd, .Vpscatterqq, .Vscatterdps, .Vscatterdpd, .Vscatterqps, .Vscatterqpd, .Andn,
+    .Bextr, .Bextr, .Bzhi, .Bzhi, .Shlx, .Sarx, .Shrx, .Pdep,
+    .Pext, .Mulx, .Blsi, .Blsmsk, .Blsr, .Vpermq, .Vpermpd, .Vpblendd,
+    .Vpermilps, .Vpermilpd, .Vperm2f128, .Vroundps, .Vroundpd, .Vroundss, .Vroundsd, .Vblendps,
+    .Vblendpd, .Vpblendw, .Vpalignr, .Vpextrd, .Vpextrq, .Vinsertf128, .Vextractf128, .Vpinsrb,
+    .Vinsertps, .Vpinsrd, .Vpinsrq, .Vpternlogd, .Vpternlogq, .Vpcmpd, .Vpcmpq, .Vpcmpud,
+    .Vpcmpuq, .Vinserti128, .Vextracti128, .Vdpps, .Vdppd, .Vpclmulqdq, .Vperm2i128, .Vblendvps,
+    .Vblendvpd, .Vpblendvb, .Vaeskeygenassist, .Rorx, .Kmovq, .Kaddw, .Vpshufhw, .Vpshuflw
+]
+
+const FMA_OPS: [lysis.ir.OpKind; 60] = [
+    .Vfmaddsub132ps, .Vfmaddsub132pd, .Vfmsubadd132ps, .Vfmsubadd132pd, .Vfmadd132ps, .Vfmadd132pd, .Vfmadd132ss, .Vfmadd132sd,
+    .Vfmsub132ps, .Vfmsub132pd, .Vfmsub132ss, .Vfmsub132sd, .Vfnmadd132ps, .Vfnmadd132pd, .Vfnmadd132ss, .Vfnmadd132sd,
+    .Vfnmsub132ps, .Vfnmsub132pd, .Vfnmsub132ss, .Vfnmsub132sd, .Vfmaddsub213ps, .Vfmaddsub213pd, .Vfmsubadd213ps, .Vfmsubadd213pd,
+    .Vfmadd213ps, .Vfmadd213pd, .Vfmadd213ss, .Vfmadd213sd, .Vfmsub213ps, .Vfmsub213pd, .Vfmsub213ss, .Vfmsub213sd,
+    .Vfnmadd213ps, .Vfnmadd213pd, .Vfnmadd213ss, .Vfnmadd213sd, .Vfnmsub213ps, .Vfnmsub213pd, .Vfnmsub213ss, .Vfnmsub213sd,
+    .Vfmaddsub231ps, .Vfmaddsub231pd, .Vfmsubadd231ps, .Vfmsubadd231pd, .Vfmadd231ps, .Vfmadd231pd, .Vfmadd231ss, .Vfmadd231sd,
+    .Vfmsub231ps, .Vfmsub231pd, .Vfmsub231ss, .Vfmsub231sd, .Vfnmadd231ps, .Vfnmadd231pd, .Vfnmadd231ss, .Vfnmadd231sd,
+    .Vfnmsub231ps, .Vfnmsub231pd, .Vfnmsub231ss, .Vfnmsub231sd
+]

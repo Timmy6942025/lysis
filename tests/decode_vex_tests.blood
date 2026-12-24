@@ -1,0 +1,2618 @@
+/// VEX/EVEX decoder tests: every VEX/EVEX vector from the W0-4 ISA handoff
+/// (`handoffs/isa/docs/test-vectors.json`), checking length, mnemonic (.op) and operand mapping.
+namespace lysis.tests
+
+priv fn is_xmm(o: lysis.isa.x86.Operand, n: u64) -> bool {
+    match o {
+        .Xmm(x) => x == n
+        _ => false
+    }
+}
+
+priv fn is_ymm(o: lysis.isa.x86.Operand, n: u64) -> bool {
+    match o {
+        .Ymm(x) => x == n
+        _ => false
+    }
+}
+
+priv fn is_zmm(o: lysis.isa.x86.Operand, n: u64) -> bool {
+    match o {
+        .Zmm(x) => x == n
+        _ => false
+    }
+}
+
+priv fn is_k(o: lysis.isa.x86.Operand, n: u8) -> bool {
+    match o {
+        .K(x) => x == n
+        _ => false
+    }
+}
+
+priv fn is_gpr(o: lysis.isa.x86.Operand, n: u64) -> bool {
+    match o {
+        .Reg(r) => lysis.isa.x86.XReg.code(r) == n
+        _ => false
+    }
+}
+
+priv fn is_imm(o: lysis.isa.x86.Operand, n: i64) -> bool {
+    match o {
+        .Imm(v) => v == n
+        _ => false
+    }
+}
+
+priv fn is_mem(o: lysis.isa.x86.Operand, size: u8) -> bool {
+    match o {
+        .Mem(m) => m.size == size
+        _ => false
+    }
+}
+
+priv fn is_vsib(o: lysis.isa.x86.Operand, vindex: u8, is_ymm: bool) -> bool {
+    match o {
+        .Mem(m) => m.vsib && m.vindex == vindex && m.vindex_ymm == is_ymm
+        _ => false
+    }
+}
+
+test "vex.vaddps.128" {
+    let code: [u8] = [0xC5, 0xF0, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddps.256" {
+    let code: [u8] = [0xC5, 0xF4, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddps.mem" {
+    let code: [u8] = [0xC5, 0xF0, 0x58, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_mem(i.ops[2], 16)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddps.r8" {
+    let code: [u8] = [0xC4, 0x41, 0x30, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 8)
+            assert is_xmm(i.ops[1], 9)
+            assert is_xmm(i.ops[2], 10)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddps.ymm.r8" {
+    let code: [u8] = [0xC4, 0x41, 0x34, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 8)
+            assert is_ymm(i.ops[1], 9)
+            assert is_ymm(i.ops[2], 10)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddpd.256" {
+    let code: [u8] = [0xC5, 0xF5, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vaddpd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddsd.scalar" {
+    let code: [u8] = [0xC5, 0xF3, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vaddsd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vaddss.scalar" {
+    let code: [u8] = [0xC5, 0xF2, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vaddss
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vsubps.256" {
+    let code: [u8] = [0xC5, 0xF4, 0x5C, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vsubps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmulps" {
+    let code: [u8] = [0xC5, 0xF4, 0x59, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmulps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vdivps" {
+    let code: [u8] = [0xC5, 0xF4, 0x5E, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vdivps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vsqrtps" {
+    let code: [u8] = [0xC5, 0xFC, 0x51, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vsqrtps
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmaxps" {
+    let code: [u8] = [0xC5, 0xF4, 0x5F, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmaxps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vandps" {
+    let code: [u8] = [0xC5, 0xF4, 0x54, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vandps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vandnps" {
+    let code: [u8] = [0xC5, 0xF0, 0x55, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vandnps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vorps" {
+    let code: [u8] = [0xC5, 0xF0, 0x56, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vorps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vxorps" {
+    let code: [u8] = [0xC5, 0xFC, 0x57, 0xC0]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vxorps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 0)
+            assert is_ymm(i.ops[2], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpxor" {
+    let code: [u8] = [0xC5, 0xF5, 0xEF, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpxor
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpand" {
+    let code: [u8] = [0xC5, 0xF5, 0xDB, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpand
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpandn" {
+    let code: [u8] = [0xC5, 0xF5, 0xDF, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpandn
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpor" {
+    let code: [u8] = [0xC5, 0xF1, 0xEB, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpor
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpaddd" {
+    let code: [u8] = [0xC5, 0xF5, 0xFE, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpaddd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpsubd" {
+    let code: [u8] = [0xC5, 0xF5, 0xFA, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpsubd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpmulld" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x40, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpmulld
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpmuldq" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x28, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpmuldq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpcmpeqd" {
+    let code: [u8] = [0xC5, 0xF5, 0x76, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpcmpeqd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpcmpgtd" {
+    let code: [u8] = [0xC5, 0xF5, 0x66, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpcmpgtd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vcomiss" {
+    let code: [u8] = [0xC5, 0xF8, 0x2F, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vcomiss
+            assert i.nops == 2
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vucomisd" {
+    let code: [u8] = [0xC5, 0xF9, 0x2E, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vucomisd
+            assert i.nops == 2
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpcmpeqq" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x29, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpcmpeqq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vptest" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x17, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vptest
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vtestps" {
+    let code: [u8] = [0xC4, 0xE2, 0x79, 0x0E, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vtestps
+            assert i.nops == 2
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovaps" {
+    let code: [u8] = [0xC5, 0xFC, 0x28, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovaps
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovups.mem" {
+    let code: [u8] = [0xC5, 0xFC, 0x10, 0x47, 0x20]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vmovups
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovdqa" {
+    let code: [u8] = [0xC5, 0xFD, 0x6F, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovdqa
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovdqu" {
+    let code: [u8] = [0xC5, 0xFE, 0x6F, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovdqu
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovd.expand" {
+    let code: [u8] = [0xC5, 0xF9, 0x6E, 0xC0]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovd
+            assert i.nops == 2
+            assert is_xmm(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovq.xmm" {
+    let code: [u8] = [0xC4, 0xE1, 0xF9, 0x6E, 0xC0]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vmovq
+            assert i.nops == 2
+            assert is_xmm(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovq.mem" {
+    let code: [u8] = [0xC5, 0xF9, 0xD6, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovq
+            assert i.nops == 2
+            assert is_mem(i.ops[0], 8)
+            assert is_xmm(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovdqa.mem" {
+    let code: [u8] = [0xC5, 0xF9, 0x7F, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovdqa
+            assert i.nops == 2
+            assert is_mem(i.ops[0], 16)
+            assert is_xmm(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovss" {
+    let code: [u8] = [0xC5, 0xF2, 0x10, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovss
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovsd" {
+    let code: [u8] = [0xC5, 0xF3, 0x10, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovsd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovhlps" {
+    let code: [u8] = [0xC5, 0xF0, 0x12, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovhlps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovntdq" {
+    let code: [u8] = [0xC5, 0xFD, 0xE7, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vmovntdq
+            assert i.nops == 2
+            assert is_mem(i.ops[0], 32)
+            assert is_ymm(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmovntdqa" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x2A, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vmovntdqa
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vlddqu" {
+    let code: [u8] = [0xC5, 0xFF, 0xF0, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vlddqu
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpmovmskb" {
+    let code: [u8] = [0xC5, 0xFD, 0xD7, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpmovmskb
+            assert i.nops == 2
+            assert is_gpr(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vmaskmovps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x2C, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vmaskmovps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_mem(i.ops[2], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vshufps" {
+    let code: [u8] = [0xC5, 0xF4, 0xC6, 0xC2, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vshufps
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpshufd" {
+    let code: [u8] = [0xC5, 0xFD, 0x70, 0xC1, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpshufd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpshufb" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x00, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpshufb
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpshufhw" {
+    let code: [u8] = [0xC5, 0xFE, 0x70, 0xC1, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpshufhw
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpshuflw" {
+    let code: [u8] = [0xC5, 0xFF, 0x70, 0xC1, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpshuflw
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vperm2f128" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x06, 0xC2, 0x20]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vperm2f128
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vperm2i128" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x46, 0xC2, 0x20]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vperm2i128
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 32)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vinsertf128" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x18, 0xC2, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vinsertf128
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vextractf128" {
+    let code: [u8] = [0xC4, 0xE3, 0x7D, 0x19, 0xC8, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vextractf128
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vinserti128" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x38, 0xC2, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vinserti128
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vextracti128" {
+    let code: [u8] = [0xC4, 0xE3, 0x7D, 0x39, 0xC8, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vextracti128
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpermd" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x36, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpermd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpermps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x16, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpermps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpermq" {
+    let code: [u8] = [0xC4, 0xE3, 0xFD, 0x00, 0xC1, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpermq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpermpd" {
+    let code: [u8] = [0xC4, 0xE3, 0xFD, 0x01, 0xC1, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpermpd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpermilps" {
+    let code: [u8] = [0xC4, 0xE3, 0x7D, 0x04, 0xC1, 0x1B]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpermilps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 27)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpermilps.var" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x0C, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpermilps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpermpd.256.var" {
+    let code: [u8] = [0x62, 0xF2, 0xF5, 0x28, 0x16, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpermpd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vblendps" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x0C, 0xC2, 0x5A]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vblendps
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 90)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vblendvps" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x4A, 0xC2, 0x30]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vblendvps
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_ymm(i.ops[3], 3)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpblendw" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x0E, 0xC2, 0xAA]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpblendw
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 170)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpblendd" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x02, 0xC2, 0xF0]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpblendd
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 240)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpalignr" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x0F, 0xC2, 0x04]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpalignr
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vbroadcastss" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x18, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vbroadcastss
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vbroadcastsd" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x19, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vbroadcastsd
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 8)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vbroadcasti128" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x5A, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vbroadcasti128
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 16)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpbroadcastd" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x58, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpbroadcastd
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpbroadcastb" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x78, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpbroadcastb
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpbroadcastw" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x79, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpbroadcastw
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpbroadcastq" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x59, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpbroadcastq
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 8)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpsllvd" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x47, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpsllvd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpsravd" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x46, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpsravd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpsllvq" {
+    let code: [u8] = [0xC4, 0xE2, 0xF5, 0x47, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpsllvq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpslld.imm" {
+    let code: [u8] = [0xC5, 0xFD, 0x72, 0xF1, 0x04]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpslld
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpsrldq.imm" {
+    let code: [u8] = [0xC5, 0xFD, 0x73, 0xD9, 0x04]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpsrldq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpmovsxbw" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x20, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpmovsxbw
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpmovzxbw" {
+    let code: [u8] = [0xC4, 0xE2, 0x7D, 0x30, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpmovzxbw
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpackusdw" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x2B, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vpackusdw
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vphaddd" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x02, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vphaddd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpsadbw" {
+    let code: [u8] = [0xC5, 0xF5, 0xF6, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vpsadbw
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vroundps" {
+    let code: [u8] = [0xC4, 0xE3, 0x7D, 0x08, 0xC1, 0x00]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vroundps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_imm(i.ops[2], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vdpps" {
+    let code: [u8] = [0xC4, 0xE3, 0x75, 0x40, 0xC2, 0xF1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vdpps
+            assert i.nops == 4
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 241)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vroundss" {
+    let code: [u8] = [0xC4, 0xE3, 0x71, 0x0A, 0xC2, 0x00]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vroundss
+            assert i.nops == 4
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vinsertps" {
+    let code: [u8] = [0xC4, 0xE3, 0x71, 0x21, 0xC2, 0x10]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vinsertps
+            assert i.nops == 4
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 16)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpinsrq" {
+    let code: [u8] = [0xC4, 0xE3, 0xF1, 0x22, 0xC0, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpinsrq
+            assert i.nops == 4
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_gpr(i.ops[2], 0)
+            assert is_imm(i.ops[3], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpextrq" {
+    let code: [u8] = [0xC4, 0xE3, 0xF9, 0x16, 0xC0, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpextrq
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 0)
+            assert is_imm(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vcvtsi2sd" {
+    let code: [u8] = [0xC4, 0xE1, 0xF3, 0x2A, 0xC0]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vcvtsi2sd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_gpr(i.ops[2], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vcvtss2sd" {
+    let code: [u8] = [0xC5, 0xF2, 0x5A, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vcvtss2sd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vcvtsd2ss" {
+    let code: [u8] = [0xC5, 0xF3, 0x5A, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vcvtsd2ss
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vcvtdq2ps" {
+    let code: [u8] = [0xC5, 0xFC, 0x5B, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vcvtdq2ps
+            assert i.nops == 2
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vzeroupper" {
+    let code: [u8] = [0xC5, 0xF8, 0x77]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 3
+            assert i.op is .Vzeroupper
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vzeroall" {
+    let code: [u8] = [0xC5, 0xFC, 0x77]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 3
+            assert i.op is .Vzeroall
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vldmxcsr" {
+    let code: [u8] = [0xC5, 0xF8, 0xAE, 0x17]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vldmxcsr
+            assert i.nops == 1
+            assert is_mem(i.ops[0], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vstmxcsr" {
+    let code: [u8] = [0xC5, 0xF8, 0xAE, 0x1F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Vstmxcsr
+            assert i.nops == 1
+            assert is_mem(i.ops[0], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vgatherdps" {
+    let code: [u8] = [0xC4, 0xE2, 0x6D, 0x92, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vgatherdps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+            assert is_vsib(i.ops[1], 1, true)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vgatherdpd" {
+    let code: [u8] = [0xC4, 0xE2, 0xED, 0x92, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vgatherdpd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 8)
+            assert is_vsib(i.ops[1], 1, false)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpgatherdd" {
+    let code: [u8] = [0xC4, 0xE2, 0x6D, 0x90, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpgatherdd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+            assert is_vsib(i.ops[1], 1, true)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpgatherdq" {
+    let code: [u8] = [0xC4, 0xE2, 0xED, 0x90, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpgatherdq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 8)
+            assert is_vsib(i.ops[1], 1, false)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpgatherqd" {
+    let code: [u8] = [0xC4, 0xE2, 0x6D, 0x91, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpgatherqd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+            assert is_vsib(i.ops[1], 1, true)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex.vpgatherqq" {
+    let code: [u8] = [0xC4, 0xE2, 0xED, 0x91, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpgatherqq
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 8)
+            assert is_vsib(i.ops[1], 1, true)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd213ps.128" {
+    let code: [u8] = [0xC4, 0xE2, 0x71, 0xA8, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd213ps
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd213ps.256" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xA8, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd213ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd132ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0x98, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd132ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd231ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xB8, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd231ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmsub213ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xAA, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmsub213ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfnmadd213ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xAC, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfnmadd213ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfnmsub213ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xAE, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfnmsub213ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmaddsub213ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xA6, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmaddsub213ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmsubadd213ps" {
+    let code: [u8] = [0xC4, 0xE2, 0x75, 0xA7, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmsubadd213ps
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd213pd" {
+    let code: [u8] = [0xC4, 0xE2, 0xF5, 0xA8, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd213pd
+            assert i.nops == 3
+            assert is_ymm(i.ops[0], 0)
+            assert is_ymm(i.ops[1], 1)
+            assert is_ymm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd213ss" {
+    let code: [u8] = [0xC4, 0xE2, 0x71, 0xA9, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd213ss
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd213sd" {
+    let code: [u8] = [0xC4, 0xE2, 0xF1, 0xA9, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd213sd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd132ss" {
+    let code: [u8] = [0xC4, 0xE2, 0x71, 0x99, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd132ss
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "fma.vfmadd231sd" {
+    let code: [u8] = [0xC4, 0xE2, 0xF1, 0xB9, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Vfmadd231sd
+            assert i.nops == 3
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.andn" {
+    let code: [u8] = [0xC4, 0xE2, 0x60, 0xF2, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Andn
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.andn.r64" {
+    let code: [u8] = [0xC4, 0xE2, 0xE0, 0xF2, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Andn
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.bextr" {
+    let code: [u8] = [0xC4, 0xE2, 0x70, 0xF7, 0xC3]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Bextr
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.blsi" {
+    let code: [u8] = [0xC4, 0xE2, 0x78, 0xF3, 0xDB]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Blsi
+            assert i.nops == 2
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.blsmsk" {
+    let code: [u8] = [0xC4, 0xE2, 0x78, 0xF3, 0xD3]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Blsmsk
+            assert i.nops == 2
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.blsr" {
+    let code: [u8] = [0xC4, 0xE2, 0x78, 0xF3, 0xCB]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Blsr
+            assert i.nops == 2
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.blsr.r64" {
+    let code: [u8] = [0xC4, 0xE2, 0xF8, 0xF3, 0xCB]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Blsr
+            assert i.nops == 2
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.bzhi" {
+    let code: [u8] = [0xC4, 0xE2, 0x70, 0xF5, 0xC3]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Bzhi
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.mulx" {
+    let code: [u8] = [0xC4, 0xE2, 0x63, 0xF6, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Mulx
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.mulx.r64" {
+    let code: [u8] = [0xC4, 0xE2, 0xE3, 0xF6, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Mulx
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.pdep" {
+    let code: [u8] = [0xC4, 0xE2, 0x63, 0xF5, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Pdep
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.pext" {
+    let code: [u8] = [0xC4, 0xE2, 0x62, 0xF5, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Pext
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.rorx" {
+    let code: [u8] = [0xC4, 0xE3, 0x7B, 0xF0, 0xC3, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Rorx
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_imm(i.ops[2], 7)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.sarx" {
+    let code: [u8] = [0xC4, 0xE2, 0x72, 0xF7, 0xC3]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Sarx
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.shlx" {
+    let code: [u8] = [0xC4, 0xE2, 0x71, 0xF7, 0xC3]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Shlx
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "bmi.shrx" {
+    let code: [u8] = [0xC4, 0xE2, 0x73, 0xF7, 0xC3]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Shrx
+            assert i.nops == 3
+            assert is_gpr(i.ops[0], 0)
+            assert is_gpr(i.ops[1], 3)
+            assert is_gpr(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.zmm" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x48, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.k1" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x49, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert i.prefix.opmask == 1
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.k1z" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0xC9, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert i.prefix.opmask == 1
+            assert i.prefix.zero_upper
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.disp8" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x48, 0x58, 0x47, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_mem(i.ops[2], 64)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.disp8.noscaled" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x48, 0x58, 0x47, 0x03]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_mem(i.ops[2], 64)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.broadcast" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x58, 0x58, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert i.prefix.evex_b
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_mem(i.ops[2], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.round" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x18, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert i.prefix.evex_b
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+            // unparsed operand ''
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddpd.zmm" {
+    let code: [u8] = [0x62, 0xF1, 0xF5, 0x48, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddpd
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddps.xmm.k1" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x09, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddps
+            assert i.nops == 3
+            assert i.prefix.opmask == 1
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vaddss.xmm" {
+    let code: [u8] = [0x62, 0xF1, 0x76, 0x09, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vaddss
+            assert i.nops == 3
+            assert i.prefix.opmask == 1
+            assert is_xmm(i.ops[0], 0)
+            assert is_xmm(i.ops[1], 1)
+            assert is_xmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpaddd.zmm" {
+    let code: [u8] = [0x62, 0xF1, 0x75, 0x48, 0xFE, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpaddd
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpxord.zmm" {
+    let code: [u8] = [0x62, 0xF1, 0x75, 0x48, 0xEF, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpxord
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpternlogd" {
+    let code: [u8] = [0x62, 0xF3, 0x75, 0x48, 0x25, 0xC2, 0x96]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            assert i.op is .Vpternlogd
+            assert i.nops == 4
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+            assert is_imm(i.ops[3], 150)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vmovdqu32" {
+    let code: [u8] = [0x62, 0xF1, 0x7E, 0x48, 0x6F, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vmovdqu32
+            assert i.nops == 2
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vmovdqa64" {
+    let code: [u8] = [0x62, 0xF1, 0xFD, 0x48, 0x6F, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vmovdqa64
+            assert i.nops == 2
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpermd" {
+    let code: [u8] = [0x62, 0xF2, 0x75, 0x48, 0x36, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpermd
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpshufb" {
+    let code: [u8] = [0x62, 0xF2, 0x75, 0x48, 0x00, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpshufb
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpcmpeqd.k" {
+    let code: [u8] = [0x62, 0xF1, 0x7D, 0x48, 0x76, 0xC9]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpcmpeqd
+            assert i.nops == 3
+            assert is_k(i.ops[0], 1)
+            assert is_zmm(i.ops[1], 0)
+            assert is_zmm(i.ops[2], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpcmpd.k" {
+    let code: [u8] = [0x62, 0xF3, 0x7D, 0x48, 0x1F, 0xC9, 0x00]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            assert i.op is .Vpcmpd
+            assert i.nops == 4
+            assert is_k(i.ops[0], 1)
+            assert is_zmm(i.ops[1], 0)
+            assert is_zmm(i.ops[2], 1)
+            assert is_imm(i.ops[3], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpbroadcastd.zmm" {
+    let code: [u8] = [0x62, 0xF2, 0x7D, 0x48, 0x58, 0x07]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpbroadcastd
+            assert i.nops == 2
+            assert is_zmm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vgatherdps.zmm" {
+    let code: [u8] = [0x62, 0xF2, 0x7D, 0x49, 0x92, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            assert i.op is .Vgatherdps
+            assert i.nops == 2
+            assert i.prefix.opmask == 1
+            assert is_zmm(i.ops[0], 0)
+            assert is_mem(i.ops[1], 4)
+            assert is_vsib(i.ops[1], 1, true)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vscatterdps" {
+    let code: [u8] = [0x62, 0xF2, 0x7D, 0x49, 0xA2, 0x04, 0x8F]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            assert i.op is .Vscatterdps
+            assert i.nops == 2
+            assert i.prefix.opmask == 1
+            assert is_mem(i.ops[0], 4)
+            assert is_vsib(i.ops[0], 1, true)
+            assert is_zmm(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.kmovq" {
+    let code: [u8] = [0xC4, 0xE1, 0xFB, 0x92, 0xC8]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 5
+            assert i.op is .Kmovq
+            assert i.nops == 2
+            assert is_k(i.ops[0], 1)
+            assert is_gpr(i.ops[1], 0)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.kaddw" {
+    let code: [u8] = [0xC5, 0xEC, 0x4A, 0xCB]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 4
+            assert i.op is .Kaddw
+            assert i.nops == 3
+            assert is_k(i.ops[0], 1)
+            assert is_k(i.ops[1], 2)
+            assert is_k(i.ops[2], 3)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vrcp14ps" {
+    let code: [u8] = [0x62, 0xF2, 0x7D, 0x48, 0x4C, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vrcp14ps
+            assert i.nops == 2
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vpconflictq" {
+    let code: [u8] = [0x62, 0xF2, 0xFD, 0x48, 0xC4, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vpconflictq
+            assert i.nops == 2
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vplzcntd" {
+    let code: [u8] = [0x62, 0xF2, 0x7D, 0x48, 0x44, 0xC1]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vplzcntd
+            assert i.nops == 2
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+        }
+        _ => assert false
+    }
+}
+
+test "evex.vfmadd213ps.zmm" {
+    let code: [u8] = [0x62, 0xF2, 0x75, 0x48, 0xA8, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 6
+            assert i.op is .Vfmadd213ps
+            assert i.nops == 3
+            assert is_zmm(i.ops[0], 0)
+            assert is_zmm(i.ops[1], 1)
+            assert is_zmm(i.ops[2], 2)
+        }
+        _ => assert false
+    }
+}
+
+test "vex truncated prefix is an error" {
+    let code: [u8] = [0xC5]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Err(e)) => assert e.kind is .Truncated
+        _ => assert false
+    }
+}
+
+test "decode_vex returns None for non-VEX bytes" {
+    let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00]
+    assert lysis.decode.vex.decode_vex(code, 0x1000).is_none()
+}
+
+test "evex prefix fields (vaddps zmm0{k1}{z}, zmm1, zmm2)" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0xC9, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.prefix.vex == 4
+            assert i.prefix.map == 1
+            assert i.prefix.pp == 0
+            assert i.prefix.w == false
+            assert i.prefix.l == 2
+            assert i.prefix.vvvv == 1
+            assert i.prefix.opmask == 1
+            assert i.prefix.zero_upper
+            assert !i.prefix.evex_b
+        }
+        _ => assert false
+    }
+}
+
+test "evex compressed disp8 scales by tuple size" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x48, 0x58, 0x47, 0x01]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.len == 7
+            match i.ops[2] {
+                .Mem(m) => {
+                    assert m.disp == 64
+                    assert m.size == 64
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "evex compressed disp8 noscaled (3*64)" {
+    let code: [u8] = [0x62, 0xF1, 0x74, 0x48, 0x58, 0x47, 0x03]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            match i.ops[2] {
+                .Mem(m) => assert m.disp == 192
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "vex vaddps 128 prefix fields" {
+    let code: [u8] = [0xC5, 0xF0, 0x58, 0xC2]
+    match lysis.decode.vex.decode_vex(code, 0x1000) {
+        .Some(.Ok(i)) => {
+            assert i.prefix.vex == 2
+            assert i.prefix.map == 1
+            assert i.prefix.pp == 0
+            assert i.prefix.l == 0
+            assert i.prefix.vvvv == 1
+            assert i.prefix.zero_upper
+        }
+        _ => assert false
+    }
+}
+
+test "decode_one routes VEX bytes to decode_vex" {
+    let code: [u8] = [0xC5, 0xF0, 0x58, 0xC2]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Vaddps
+            assert i.len == 4
+        }
+        .Err(e) => assert false
+    }
+}
