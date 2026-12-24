@@ -45,8 +45,13 @@ Mechanism:
    - `printf`/`fprintf`/`snprintf`/`sprintf` (+ `_chk` variants) are formatted by the C glue from
      the guest Cpu register file in SysV order (the guest format string decides whether the next
      argument is an integer or FP register; variadic arguments cannot be forwarded to host
-     `printf` because Apple arm64's va_list is a stack layout). `stdout`/`stderr`/`stdin` COPY/
-     GLOB_DAT cells get sentinel values 1/2/0.
+     `printf` because Apple arm64's va_list is a stack layout).
+   - `stdout`/`stderr`/`stdin` are glibc `FILE *` variables: a `COPY` relocation writes the
+     sentinel value 1/2/0 into the executable's data cell, and a `GLOB_DAT`/`R_X86_64_64`
+     reference gets the address of a context-allocated cell holding that sentinel (the guest
+     loads the `FILE *` value from it). `fflush` (NULL → flush all, sentinel 1/2 → host
+     stdout/stderr, unknown → 0) and `fputs`/`fputc`/`putc`/`fwrite` map sentinel streams to
+     host streams in the glue instead of forwarding the sentinel to host libc.
    - `pthread_create` allocates a 1 MiB guest stack and runs a host pthread whose entry is the
      exported Blood root `lysis_guest_thread_start` (`@export`, C-ABI). That root owns a fresh
      Cpu, a small Tier-1 block cache, and a minimal extern-service-only syscall bridge
@@ -83,4 +88,5 @@ tools/rootfs/run_tests.sh ./lysis       # lysis run vs expected/ -> dynamic-elf-
 
 `hello_dyn` (printf/exit code), `libc_dyn` (malloc/realloc/calloc/string/snprintf),
 `math_dyn` (libm), `pthread_dyn` (4 threads + atomic counter), `tso_dyn` (message-passing
-litmus: `mp violations 0`, `counter 200000`).
+litmus: `mp violations 0`, `counter 200000`), `fflush_dyn` (printf + fflush(stdout)/fflush(NULL)
++ fputs/fputc/fwrite on stdout, exit 3) — `dynamic-elf-pass: 6/6`.

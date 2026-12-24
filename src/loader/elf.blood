@@ -673,6 +673,8 @@ const DC_STUB_BASE: u64 = 40
 const DC_EXIT_STUB: u64 = 56
 const DC_START_STUB: u64 = 64
 const DC_THREAD_EXIT_STUB: u64 = 72
+const DC_CELL_N: u64 = 80
+const DC_CELLS_BASE: u64 = 40960
 const DC_TABLE: u64 = 256
 const DENT_STRIDE: u64 = 32
 const DENT_ARM: u64 = 8
@@ -816,7 +818,18 @@ priv fn dyn_apply_rela(ctx: u64, code: lysis.runtime.Region, bias: u64, symtab: 
                     let idx = dyn_resolve_func(ctx, code, name, bind == 2)
                     if idx != 0 { val = dyn_stub_addr(ctx, idx) }
                 } else if stype == 1 {
-                    val = dyn_resolve_data(name)
+                    let sp = lysis.syscall.Host.lysis_dyn_special(name)
+                    if sp == 19 || sp == 20 || sp == 21 {
+                        // glibc's stdout/stderr/stdin are FILE* variables: GLOB_DAT must
+                        // point at a cell holding the sentinel, not at the sentinel value.
+                        let cn = lysis.ffi.raw_read_u64(ctx + DC_CELL_N)
+                        lysis.ffi.raw_write_u64(ctx + DC_CELL_N, cn + 1)
+                        let cell = ctx + DC_CELLS_BASE + cn * 8
+                        lysis.ffi.raw_write_u64(cell, lysis.syscall.Host.lysis_dyn_helper(sp))
+                        val = cell
+                    } else {
+                        val = dyn_resolve_data(name)
+                    }
                 } else {
                     let idx = dyn_resolve_func(ctx, code, name, bind == 2)
                     if idx != 0 { val = dyn_stub_addr(ctx, idx) }
@@ -863,6 +876,7 @@ pub fn dyn_setup(bias: u64, phdrs: [Phdr]) -> bool needs { lysis.syscall.Host, l
     lysis.ffi.raw_write_u64(ctx + DC_CODE_BASE, code.base)
     lysis.ffi.raw_write_u64(ctx + DC_CODE_LEN, code.len)
     lysis.ffi.raw_write_u64(ctx + DC_STUB_BASE, stubs)
+    lysis.ffi.raw_write_u64(ctx + DC_CELL_N, 0)
     lysis.syscall.Host.lysis_dyn_set_ctx(ctx)
     let _ = write_guest_stub(ctx, 1)
     let _ = write_guest_stub(ctx, 6)

@@ -61,7 +61,11 @@ enum {
   SP_FPRINTF_CHK = 23,
   SP_SNPRINTF_CHK = 24,
   SP_SPRINTF_CHK = 25,
-  SP_EXIT_GROUP = 26
+  SP_EXIT_GROUP = 26,
+  SP_FFLUSH = 28,
+  SP_FPUTS = 29,
+  SP_FPUTC = 30,
+  SP_FWRITE = 31
 };
 
 uint64_t lysis_dyn_special(const char *n) {
@@ -88,6 +92,13 @@ uint64_t lysis_dyn_special(const char *n) {
   if (!strcmp(n, "__fprintf_chk")) return SP_FPRINTF_CHK;
   if (!strcmp(n, "__snprintf_chk")) return SP_SNPRINTF_CHK;
   if (!strcmp(n, "__sprintf_chk")) return SP_SPRINTF_CHK;
+  if (!strcmp(n, "stdout")) return SP_STDOUT;
+  if (!strcmp(n, "stderr")) return SP_STDERR;
+  if (!strcmp(n, "stdin")) return SP_STDIN;
+  if (!strcmp(n, "fflush")) return SP_FFLUSH;
+  if (!strcmp(n, "fputs")) return SP_FPUTS;
+  if (!strcmp(n, "fputc") || !strcmp(n, "putc")) return SP_FPUTC;
+  if (!strcmp(n, "fwrite")) return SP_FWRITE;
   return 0;
 }
 
@@ -451,6 +462,46 @@ uint64_t lysis_dyn_zero_c(uint64_t *w) {
   return 0;
 }
 
+// FILE* stream arguments arrive as the guest stdout/stderr/stdin sentinels
+// (1/2/0) written into the executable's data cells; map them to host streams.
+static FILE *guest_stream(uint64_t s) {
+  if (s == 2) return stderr;
+  if (s == 1) return stdout;
+  return NULL;
+}
+
+uint64_t lysis_dyn_fflush_c(uint64_t *w) {
+  uint64_t s = w[7];
+  if (s == 0) return (uint64_t)fflush(NULL);
+  FILE *f = guest_stream(s);
+  if (!f) return 0;
+  return (uint64_t)fflush(f);
+}
+
+uint64_t lysis_dyn_fputs_c(uint64_t *w) {
+  const char *str = (const char *)(uintptr_t)w[7];
+  FILE *f = guest_stream(w[6]);
+  if (!f) return 0;
+  if (!str) return 0;
+  return (uint64_t)fputs(str, f);
+}
+
+uint64_t lysis_dyn_fputc_c(uint64_t *w) {
+  int c = (int)w[7];
+  FILE *f = guest_stream(w[6]);
+  if (!f) return (uint64_t)(unsigned char)c;
+  return (uint64_t)(unsigned char)fputc(c, f);
+}
+
+uint64_t lysis_dyn_fwrite_c(uint64_t *w) {
+  const void *ptr = (const void *)(uintptr_t)w[7];
+  size_t size = (size_t)w[6];
+  size_t nmemb = (size_t)w[2];
+  FILE *f = guest_stream(w[1]);
+  if (!f || !ptr) return 0;
+  return (uint64_t)fwrite(ptr, size, nmemb, f);
+}
+
 uint64_t lysis_dyn_helper(uint64_t code) {
   switch (code) {
   case SP_PRINTF: return (uint64_t)(uintptr_t)lysis_dyn_printf_c;
@@ -472,6 +523,10 @@ uint64_t lysis_dyn_helper(uint64_t code) {
   case SP_FPRINTF_CHK: return (uint64_t)(uintptr_t)lysis_dyn_fprintf_chk_c;
   case SP_SNPRINTF_CHK: return (uint64_t)(uintptr_t)lysis_dyn_snprintf_chk_c;
   case SP_SPRINTF_CHK: return (uint64_t)(uintptr_t)lysis_dyn_sprintf_chk_c;
+  case SP_FFLUSH: return (uint64_t)(uintptr_t)lysis_dyn_fflush_c;
+  case SP_FPUTS: return (uint64_t)(uintptr_t)lysis_dyn_fputs_c;
+  case SP_FPUTC: return (uint64_t)(uintptr_t)lysis_dyn_fputc_c;
+  case SP_FWRITE: return (uint64_t)(uintptr_t)lysis_dyn_fwrite_c;
   case SP_STDOUT: return 1;
   case SP_STDERR: return 2;
   case SP_STDIN: return 0;
