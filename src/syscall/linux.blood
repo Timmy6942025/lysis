@@ -118,6 +118,7 @@ extern service Host {
     fn lysis_dyn_get_ctx() -> u64 = "lysis_dyn_get_ctx"
     fn lysis_dyn_set_ctx(p: u64) = "lysis_dyn_set_ctx"
     fn lysis_dyn_dlsym(name: u64) -> u64 = "lysis_dyn_dlsym"
+    fn lysis_dyn_dlopen(soname: u64) -> u64 = "lysis_dyn_dlopen"
     fn lysis_dyn_special(name: u64) -> u64 = "lysis_dyn_special"
     fn lysis_dyn_helper(code: u64) -> u64 = "lysis_dyn_helper"
     fn lysis_dyn_data_value(name: u64) -> u64 = "lysis_dyn_data_value"

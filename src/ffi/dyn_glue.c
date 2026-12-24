@@ -18,18 +18,157 @@
 #include <sched.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <time.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 static uint64_t g_ctx = 0;
 uint64_t lysis_dyn_get_ctx(void) { return g_ctx; }
 void lysis_dyn_set_ctx(uint64_t p) { g_ctx = p; }
 
+// -- Gate 3.1: guest DT_NEEDED soname -> host dylib mapping -------------------------
+// Linux graphics binaries declare libSDL2-2.0.so.0 / libGL.so.1 / libvulkan.so.1 in
+// DT_NEEDED. The host equivalents are the user-level SDL2 dylib, the OpenGL framework
+// (dyld shared cache) and MoltenVK. Imports are still resolved by symbol name through
+// dlsym; this table only decides which host images are dlopen'ed.
+typedef struct {
+  const char *soname;
+  const char *paths[4];
+} GuestLib;
+
+static const GuestLib g_guest_libs[] = {
+  {"libSDL2-2.0.so.0", {"%s/.homebrew/lib/libSDL2.dylib", "/opt/homebrew/lib/libSDL2.dylib", "libSDL2-2.0.0.dylib", 0}},
+  {"libSDL2.so", {"%s/.homebrew/lib/libSDL2.dylib", "/opt/homebrew/lib/libSDL2.dylib", "libSDL2-2.0.0.dylib", 0}},
+  {"libSDL2_image-2.0.so.0", {"%s/.homebrew/lib/libSDL2_image.dylib", "/opt/homebrew/lib/libSDL2_image.dylib", 0, 0}},
+  {"libSDL2_ttf-2.0.so.0", {"%s/.homebrew/lib/libSDL2_ttf.dylib", "/opt/homebrew/lib/libSDL2_ttf.dylib", 0, 0}},
+  {"libGL.so.1", {"/System/Library/Frameworks/OpenGL.framework/OpenGL", "%s/.homebrew/lib/libGL.dylib", 0, 0}},
+  {"libGLX.so.0", {"/System/Library/Frameworks/OpenGL.framework/OpenGL", 0, 0, 0}},
+  {"libOpenGL.so.0", {"/System/Library/Frameworks/OpenGL.framework/OpenGL", 0, 0, 0}},
+  {"libEGL.so.1", {"%s/.homebrew/lib/libEGL.dylib", "/opt/homebrew/lib/libEGL.dylib", "libEGL.dylib", 0}},
+  {"libGLESv2.so.2", {"%s/.homebrew/lib/libGLESv2.dylib", "/opt/homebrew/lib/libGLESv2.dylib", "libGLESv2.dylib", 0}},
+  {"libvulkan.so.1", {"%s/.homebrew/lib/libMoltenVK.dylib", "/usr/local/lib/libMoltenVK.dylib", "libMoltenVK.dylib", 0}},
+};
+
+static const char *g_vk_wide_names[] = {
+  "vkCmdPipelineBarrier",
+  "vkCmdWaitEvents",
+  "vkCmdBlitImage",
+  "vkCmdResolveImage",
+  "vkCmdBindDescriptorSets",
+};
+#define VK_WIDE_N 5
+#define GUEST_LIB_N ((int)(sizeof g_guest_libs / sizeof g_guest_libs[0]))
+static void *g_lib_handles[GUEST_LIB_N];
+static int g_lib_tried[GUEST_LIB_N];
+
+static int starts_with(const char *s, const char *p) {
+  while (*p) {
+    if (*s++ != *p++) return 0;
+  }
+  return 1;
+}
+
+static int find_guest_lib(const char *soname) {
+  if (!soname) return -1;
+  for (int i = 0; i < GUEST_LIB_N; i++) {
+    const char *s = g_guest_libs[i].soname;
+    if (starts_with(soname, s)) {
+      size_t n = strlen(s);
+      if (soname[n] == 0 || soname[n] == '.' || !strcmp(s, "libSDL2.so")) return i;
+    }
+  }
+  return -1;
+}
+
+static void *load_guest_lib_idx(int i) {
+  if (i < 0 || i >= GUEST_LIB_N) return 0;
+  if (g_lib_tried[i]) return g_lib_handles[i];
+  g_lib_tried[i] = 1;
+  const char *home = getenv("HOME");
+  char buf[1024];
+  for (int k = 0; k < 4; k++) {
+    const char *p = g_guest_libs[i].paths[k];
+    if (!p) break;
+    if (strstr(p, "%s")) {
+      if (!home) continue;
+      snprintf(buf, sizeof buf, p, home);
+    } else {
+      snprintf(buf, sizeof buf, "%s", p);
+    }
+    void *h = dlopen(buf, RTLD_NOW | RTLD_LOCAL);
+    if (h) {
+      g_lib_handles[i] = h;
+      return h;
+    }
+  }
+  return 0;
+}
+
+static void *guest_lib_handle(const char *soname) {
+  int i = find_guest_lib(soname);
+  return i < 0 ? 0 : load_guest_lib_idx(i);
+}
+
+static int core_lib(const char *s) {
+  return starts_with(s, "libc.so") || starts_with(s, "libm.so") || starts_with(s, "libpthread") ||
+         starts_with(s, "libdl.so") || starts_with(s, "librt.so") || starts_with(s, "libgcc_s") ||
+         starts_with(s, "ld-linux") || starts_with(s, "linux-vdso");
+}
+
+// Called by src/loader/elf.blood for each DT_NEEDED entry.
+uint64_t lysis_dyn_dlopen(const char *soname) {
+  if (!soname) return 0;
+  if (core_lib(soname)) return 1;
+  int i = find_guest_lib(soname);
+  if (i < 0) return 0;
+  return load_guest_lib_idx(i) ? 1 : 0;
+}
+
+uint64_t lysis_dyn_rss_kib(void) {
+#ifdef __APPLE__
+  mach_task_basic_info_data_t info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+    return (uint64_t)(info.resident_size / 1024);
+#endif
+  return 0;
+}
+
+uint64_t lysis_dyn_peak_rss_kib(void) {
+  struct rusage ru;
+  if (getrusage(RUSAGE_SELF, &ru) == 0) {
+#ifdef __APPLE__
+    return (uint64_t)(ru.ru_maxrss / 1024);
+#else
+    return (uint64_t)ru.ru_maxrss;
+#endif
+  }
+  return 0;
+}
+
 uint64_t lysis_dyn_dlsym(const char *name) {
   if (!name) return 0;
+  if (!strcmp(name, "lysis_dyn_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_rss_kib;
+  if (!strcmp(name, "lysis_dyn_peak_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_peak_rss_kib;
   void *p = dlsym(RTLD_DEFAULT, name);
-  if (!p) {
-    void *h = dlopen(0, RTLD_NOW | RTLD_GLOBAL);
-    if (h) p = dlsym(h, name);
+  if (p) return (uint64_t)(uintptr_t)p;
+  for (int i = 0; i < GUEST_LIB_N; i++) {
+    if (g_lib_handles[i]) {
+      p = dlsym(g_lib_handles[i], name);
+      if (p) return (uint64_t)(uintptr_t)p;
+    }
   }
+  for (int i = 0; i < GUEST_LIB_N; i++) {
+    void *h = load_guest_lib_idx(i);
+    if (h) {
+      p = dlsym(h, name);
+      if (p) return (uint64_t)(uintptr_t)p;
+    }
+  }
+  void *h = dlopen(0, RTLD_NOW | RTLD_GLOBAL);
+  if (h) p = dlsym(h, name);
   return (uint64_t)(uintptr_t)p;
 }
 
@@ -65,7 +204,23 @@ enum {
   SP_FFLUSH = 28,
   SP_FPUTS = 29,
   SP_FPUTC = 30,
-  SP_FWRITE = 31
+  SP_FWRITE = 31,
+  // Gate 3.1: Linux Vulkan surface path (Xlib/XCB/Wayland -> VK_EXT_metal_surface).
+  SP_VK_CREATE_INSTANCE = 32,
+  SP_VK_ENUM_INSTANCE_EXT = 33,
+  SP_VK_CREATE_SURFACE = 34,
+  SP_VK_PRESENT_SUPPORT = 35,
+  SP_VK_ACQUIRE_NEXT_IMAGE = 36,
+  SP_VK_QUEUE_PRESENT = 37,
+  // Linux clock ids differ from macOS (MONOTONIC 1 vs 6, *CPUTIME 2/3 vs 12/16).
+  SP_CLOCK_GETTIME = 38,
+  SP_CLOCK_GETRES = 39,
+  // glReadPixels takes 7 arguments (6 regs + 1 stack); the generic thunk only carries
+  // register args, so the glue reads the stack arg from the saved guest RSP.
+  SP_GL_READ_PIXELS = 40,
+  // Vulkan entry points with more than 6 integer/pointer args: the glue reads the
+  // overflow args from the saved guest RSP (SysV stack layout).
+  SP_VK_WIDE_BASE = 48
 };
 
 uint64_t lysis_dyn_special(const char *n) {
@@ -99,6 +254,21 @@ uint64_t lysis_dyn_special(const char *n) {
   if (!strcmp(n, "fputs")) return SP_FPUTS;
   if (!strcmp(n, "fputc") || !strcmp(n, "putc")) return SP_FPUTC;
   if (!strcmp(n, "fwrite")) return SP_FWRITE;
+  if (!strcmp(n, "vkCreateInstance")) return SP_VK_CREATE_INSTANCE;
+  if (!strcmp(n, "vkEnumerateInstanceExtensionProperties")) return SP_VK_ENUM_INSTANCE_EXT;
+  if (!strcmp(n, "vkCreateXlibSurfaceKHR") || !strcmp(n, "vkCreateXcbSurfaceKHR") ||
+      !strcmp(n, "vkCreateWaylandSurfaceKHR"))
+    return SP_VK_CREATE_SURFACE;
+  if (!strcmp(n, "vkGetPhysicalDeviceXlibPresentationSupportKHR") ||
+      !strcmp(n, "vkGetPhysicalDeviceXcbPresentationSupportKHR"))
+    return SP_VK_PRESENT_SUPPORT;
+  if (!strcmp(n, "vkAcquireNextImageKHR")) return SP_VK_ACQUIRE_NEXT_IMAGE;
+  if (!strcmp(n, "vkQueuePresentKHR")) return SP_VK_QUEUE_PRESENT;
+  if (!strcmp(n, "clock_gettime")) return SP_CLOCK_GETTIME;
+  if (!strcmp(n, "clock_getres")) return SP_CLOCK_GETRES;
+  if (!strcmp(n, "glReadPixels")) return SP_GL_READ_PIXELS;
+  for (int i = 0; i < 4; i++)
+    if (!strcmp(n, g_vk_wide_names[i])) return SP_VK_WIDE_BASE + (uint64_t)i;
   return 0;
 }
 
@@ -268,13 +438,15 @@ uint64_t lysis_dyn_printf_c(uint64_t *w) {
   return (uint64_t)n;
 }
 
+static FILE *guest_stream(uint64_t s);
+
 uint64_t lysis_dyn_fprintf_c(uint64_t *w) {
   uint64_t stream = w[7];
   const char *fmt = (const char *)(uintptr_t)w[6];
   int n = fmt_core(w, 2, 0, fmt ? fmt : "(null)", g_fmtbuf, sizeof g_fmtbuf);
   size_t m = (size_t)n < sizeof g_fmtbuf ? (size_t)n : sizeof g_fmtbuf - 1;
-  FILE *f = stream == 2 ? stderr : stdout;
-  fwrite(g_fmtbuf, 1, m, f);
+  FILE *f = guest_stream(stream);
+  if (f) fwrite(g_fmtbuf, 1, m, f);
   return (uint64_t)n;
 }
 
@@ -467,6 +639,7 @@ uint64_t lysis_dyn_zero_c(uint64_t *w) {
 static FILE *guest_stream(uint64_t s) {
   if (s == 2) return stderr;
   if (s == 1) return stdout;
+  if (s >= 4096) return (FILE *)(uintptr_t)s; // host FILE* from fopen/cloned stream
   return NULL;
 }
 
@@ -502,7 +675,177 @@ uint64_t lysis_dyn_fwrite_c(uint64_t *w) {
   return (uint64_t)fwrite(ptr, size, nmemb, f);
 }
 
+// -- Gate 3.1: Linux Vulkan WSI -> MoltenVK / Metal ---------------------------------
+// A Linux Vulkan guest asks for VK_KHR_xlib_surface / VK_KHR_xcb_surface. On this host
+// MoltenVK only implements VK_EXT_metal_surface: the instance create info is rewritten by
+// gfx_metal.m, the guest surface create info is discarded and replaced with the
+// NSWindow/CAMetalLayer surface, and acquire/present pump AppKit events.
+
+extern uint64_t lysis_gfx_vk_rewrite_instance(uint64_t p_ci);
+extern uint64_t lysis_gfx_vk_metal_surface_ci(uint64_t hwnd, uint32_t w, uint32_t h);
+extern void lysis_gfx_metal_pump(void);
+
+static uint64_t vk_fn(const char *name) {
+  void *h = guest_lib_handle("libvulkan.so.1");
+  if (!h) return 0;
+  return (uint64_t)(uintptr_t)dlsym(h, name);
+}
+
+uint64_t lysis_dyn_vk_create_instance_c(uint64_t *w) {
+  uint64_t p_ci = w[7], p_alloc = w[6], p_inst = w[2];
+  uint64_t rci = p_ci ? lysis_gfx_vk_rewrite_instance(p_ci) : 0;
+  uint64_t fn = vk_fn("vkCreateInstance");
+  if (!fn) return (uint64_t)(uint32_t)(int32_t)-9;
+  return (uint64_t)(uint32_t)((int32_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)fn)(rci, p_alloc, p_inst);
+}
+
+typedef struct {
+  char name[256];
+  uint32_t spec_version;
+} VkExtPropC;
+
+uint64_t lysis_dyn_vk_enum_instance_ext_c(uint64_t *w) {
+  uint64_t layer = w[7], p_count = w[6], p_props = w[2];
+  if (!p_count) return (uint64_t)(uint32_t)(int32_t)-5; // VK_ERROR_INITIALIZATION_FAILED
+  uint32_t *count = (uint32_t *)(uintptr_t)p_count;
+  uint64_t fn = vk_fn("vkEnumerateInstanceExtensionProperties");
+  if (!fn) return (uint64_t)(uint32_t)(int32_t)-9;
+  int32_t (*enumfn)(uint64_t, uint32_t *, void *) = (int32_t (*)(uint64_t, uint32_t *, void *))(uintptr_t)fn;
+  if (!p_props) {
+    uint32_t n = 0;
+    int32_t r = enumfn(layer, &n, 0);
+    if (r != 0) return (uint64_t)(uint32_t)r;
+    *count = n + 2;
+    return 0;
+  }
+  uint32_t cap = *count;
+  uint32_t n = cap;
+  int32_t r = enumfn(layer, &n, (void *)(uintptr_t)p_props);
+  if (r != 0 && r != 5) { // VK_INCOMPLETE: still append if room
+    *count = n;
+    return (uint64_t)(uint32_t)r;
+  }
+  VkExtPropC *out = (VkExtPropC *)(uintptr_t)p_props;
+  static const char *extra[2] = {"VK_KHR_xlib_surface", "VK_KHR_xcb_surface"};
+  uint32_t total = n;
+  for (int i = 0; i < 2; i++) {
+    if (total < cap) {
+      memset(&out[total], 0, sizeof out[total]);
+      strncpy(out[total].name, extra[i], sizeof out[total].name - 1);
+      out[total].spec_version = 6;
+    }
+    total++;
+  }
+  *count = total;
+  return 0;
+}
+
+uint64_t lysis_dyn_vk_create_surface_c(uint64_t *w) {
+  uint64_t inst = w[7], p_alloc = w[2], p_surf = w[1];
+  uint64_t mci = lysis_gfx_vk_metal_surface_ci(0, 960, 540);
+  uint64_t fn = vk_fn("vkCreateMetalSurfaceEXT");
+  if (!fn || !mci) return (uint64_t)(uint32_t)(int32_t)-7; // VK_ERROR_EXTENSION_NOT_PRESENT
+  return (uint64_t)(uint32_t)((int32_t (*)(uint64_t, uint64_t, uint64_t, uint64_t))(uintptr_t)fn)(
+      inst, mci, p_alloc, p_surf);
+}
+
+uint64_t lysis_dyn_vk_present_support_c(uint64_t *w) {
+  (void)w;
+  return 1;
+}
+
+uint64_t lysis_dyn_vk_acquire_next_image_c(uint64_t *w) {
+  uint64_t fn = vk_fn("vkAcquireNextImageKHR");
+  if (!fn) return (uint64_t)(uint32_t)(int32_t)-3; // VK_ERROR_INITIALIZATION_FAILED
+  int32_t r = ((int32_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))(uintptr_t)fn)(
+      w[7], w[6], w[2], w[1], w[8], w[9]);
+  lysis_gfx_metal_pump();
+  return (uint64_t)(uint32_t)r;
+}
+
+uint64_t lysis_dyn_vk_queue_present_c(uint64_t *w) {
+  uint64_t fn = vk_fn("vkQueuePresentKHR");
+  if (!fn) return (uint64_t)(uint32_t)(int32_t)-3;
+  lysis_gfx_metal_pump();
+  int32_t r = ((int32_t (*)(uint64_t, uint64_t))(uintptr_t)fn)(w[7], w[6]);
+  lysis_gfx_metal_pump();
+  return (uint64_t)(uint32_t)r;
+}
+
+static int map_clock_id(int c) {
+  switch (c) {
+  case 0: return 0;   // CLOCK_REALTIME
+  case 1: return 6;   // CLOCK_MONOTONIC -> macOS CLOCK_MONOTONIC
+  case 2: return 12;  // CLOCK_PROCESS_CPUTIME_ID
+  case 3: return 16;  // CLOCK_THREAD_CPUTIME_ID
+  case 4: return 4;   // CLOCK_MONOTONIC_RAW
+  default: return c;
+  }
+}
+
+uint64_t lysis_dyn_clock_gettime_c(uint64_t *w) {
+  int clk = (int)w[7];
+  uint64_t ts = w[6];
+  struct timespec t;
+  int r = clock_gettime(map_clock_id(clk), &t);
+  if (r == 0 && ts) {
+    *(int64_t *)(uintptr_t)ts = (int64_t)t.tv_sec;
+    *(int64_t *)(uintptr_t)(ts + 8) = (int64_t)t.tv_nsec;
+  }
+  return (uint64_t)(int64_t)r;
+}
+
+uint64_t lysis_dyn_clock_getres_c(uint64_t *w) {
+  int clk = (int)w[7];
+  uint64_t ts = w[6];
+  struct timespec t;
+  int r = clock_getres(map_clock_id(clk), &t);
+  if (r == 0 && ts) {
+    *(int64_t *)(uintptr_t)ts = (int64_t)t.tv_sec;
+    *(int64_t *)(uintptr_t)(ts + 8) = (int64_t)t.tv_nsec;
+  }
+  return (uint64_t)(int64_t)r;
+}
+
+uint64_t lysis_dyn_gl_read_pixels_c(uint64_t *w) {
+  int x = (int)w[7], y = (int)w[6], ww = (int)w[2], hh = (int)w[1];
+  unsigned fmt = (unsigned)w[8], type = (unsigned)w[9];
+  void *data = (void *)(uintptr_t)get_int_arg(w, 6);
+  void *h = guest_lib_handle("libGL.so.1");
+  if (!h) return 0;
+  void (*fn)(int, int, int, int, unsigned, unsigned, void *) =
+      (void (*)(int, int, int, int, unsigned, unsigned, void *))dlsym(h, "glReadPixels");
+  if (fn) fn(x, y, ww, hh, fmt, type, data);
+  return 0;
+}
+
+static uint64_t call_wide_vk(const char *name, uint64_t *w) {
+  uint64_t fn = vk_fn(name);
+  if (!fn) return 0;
+  uint64_t a[12];
+  for (int i = 0; i < 12; i++) a[i] = get_int_arg(w, i);
+  typedef uint64_t (*F12)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                          uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+  return ((F12)(uintptr_t)fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+}
+
+#define VK_WIDE_WRAP(idx) \
+  static uint64_t lysis_dyn_vk_wide_##idx(uint64_t *w) { return call_wide_vk(g_vk_wide_names[idx], w); }
+VK_WIDE_WRAP(0)
+VK_WIDE_WRAP(1)
+VK_WIDE_WRAP(2)
+VK_WIDE_WRAP(3)
+VK_WIDE_WRAP(4)
+
 uint64_t lysis_dyn_helper(uint64_t code) {
+  if (code >= SP_VK_WIDE_BASE && code < SP_VK_WIDE_BASE + VK_WIDE_N) {
+    int i = (int)(code - SP_VK_WIDE_BASE);
+    if (i == 0) return (uint64_t)(uintptr_t)lysis_dyn_vk_wide_0;
+    if (i == 1) return (uint64_t)(uintptr_t)lysis_dyn_vk_wide_1;
+    if (i == 2) return (uint64_t)(uintptr_t)lysis_dyn_vk_wide_2;
+    if (i == 3) return (uint64_t)(uintptr_t)lysis_dyn_vk_wide_3;
+    if (i == 4) return (uint64_t)(uintptr_t)lysis_dyn_vk_wide_4;
+  }
   switch (code) {
   case SP_PRINTF: return (uint64_t)(uintptr_t)lysis_dyn_printf_c;
   case SP_FPRINTF: return (uint64_t)(uintptr_t)lysis_dyn_fprintf_c;
@@ -527,6 +870,15 @@ uint64_t lysis_dyn_helper(uint64_t code) {
   case SP_FPUTS: return (uint64_t)(uintptr_t)lysis_dyn_fputs_c;
   case SP_FPUTC: return (uint64_t)(uintptr_t)lysis_dyn_fputc_c;
   case SP_FWRITE: return (uint64_t)(uintptr_t)lysis_dyn_fwrite_c;
+  case SP_VK_CREATE_INSTANCE: return (uint64_t)(uintptr_t)lysis_dyn_vk_create_instance_c;
+  case SP_VK_ENUM_INSTANCE_EXT: return (uint64_t)(uintptr_t)lysis_dyn_vk_enum_instance_ext_c;
+  case SP_VK_CREATE_SURFACE: return (uint64_t)(uintptr_t)lysis_dyn_vk_create_surface_c;
+  case SP_VK_PRESENT_SUPPORT: return (uint64_t)(uintptr_t)lysis_dyn_vk_present_support_c;
+  case SP_VK_ACQUIRE_NEXT_IMAGE: return (uint64_t)(uintptr_t)lysis_dyn_vk_acquire_next_image_c;
+  case SP_VK_QUEUE_PRESENT: return (uint64_t)(uintptr_t)lysis_dyn_vk_queue_present_c;
+  case SP_CLOCK_GETTIME: return (uint64_t)(uintptr_t)lysis_dyn_clock_gettime_c;
+  case SP_CLOCK_GETRES: return (uint64_t)(uintptr_t)lysis_dyn_clock_getres_c;
+  case SP_GL_READ_PIXELS: return (uint64_t)(uintptr_t)lysis_dyn_gl_read_pixels_c;
   case SP_STDOUT: return 1;
   case SP_STDERR: return 2;
   case SP_STDIN: return 0;
