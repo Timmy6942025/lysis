@@ -421,6 +421,9 @@ pub enum EndKind {
     Call(u64, u64)
     Ret
     Halt
+    // W1-10 additions: indirect control transfers (runtime target left in X16).
+    IndirectJump
+    IndirectCall
 }
 
 /// Metadata for one translated block.

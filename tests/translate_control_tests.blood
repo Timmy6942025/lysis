@@ -1,0 +1,608 @@
+/// W1-10 control-flow seam tests: translate_control lowering, block-exit bookkeeping,
+/// indirect transfers, loop family, ret imm16, and direct block chaining.
+namespace lysis.tests
+
+priv fn tc_rx(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(n)
+}
+
+priv fn tc_state() -> lysis.translate.TrState {
+    lysis.translate.TrState {
+        terminated: false
+        end: lysis.ir.EndKind.Fallthrough
+        has_exit: false
+        exit_at: 0
+        has_cond: false
+        cond_at: 0
+        cond: lysis.isa.arm64.Cond.Eq
+        cond_target: 0
+    }
+}
+
+priv fn tc_prologue(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.mov_reg_x(mut b, tc_rx(28), tc_rx(0))
+    for i in 0..16 {
+        lysis.emit.arm64.ldr_x(mut b, tc_rx(i), tc_rx(28), i * 8)
+    }
+    lysis.emit.arm64.ldr_x(mut b, tc_rx(17), tc_rx(28), lysis.runtime.OFF_NZCV)
+    lysis.emit.arm64.msr_nzcv(mut b, tc_rx(17))
+}
+
+priv fn tc_epilogue(mut b: lysis.emit.CodeBuf) {
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut b, tc_rx(i), tc_rx(28), i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut b, tc_rx(17))
+    lysis.emit.arm64.str_x(mut b, tc_rx(17), tc_rx(28), lysis.runtime.OFF_NZCV)
+    lysis.emit.arm64.str_x(mut b, tc_rx(16), tc_rx(28), lysis.runtime.OFF_RIP)
+    lysis.emit.arm64.mov_reg_x(mut b, tc_rx(0), tc_rx(16))
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Patch the terminator's exit/cond slots the same way translate_block does, then run the
+/// resulting one-terminator block through MAP_JIT.
+priv fn tc_run_insn(insn: lysis.ir.Insn, mut cpu: lysis.runtime.Cpu) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+        return lysis.runtime.RunResult { ok: false, steps: 0, code_bytes: 0, fault: lysis.runtime.FAULT_ALLOC }
+    }
+    defer lysis.runtime.free_region(regv)
+    let buf = lysis.emit.CodeBuf.new()
+    tc_prologue(mut buf)
+    let st = tc_state()
+    if !lysis.translate.control.translate_control(insn, mut buf, mut st) {
+        return lysis.runtime.RunResult { ok: false, steps: 0, code_bytes: 0, fault: lysis.runtime.FAULT_TRANSLATE }
+    }
+    let epi = buf.len()
+    tc_epilogue(mut buf)
+    if st.has_exit {
+        lysis.emit.arm64.b_patch(mut buf, st.exit_at, epi)
+    }
+    if st.has_cond {
+        lysis.emit.arm64.b_cond_patch(mut buf, st.cond_at, st.cond, st.cond_target)
+    }
+    lysis.runtime.write_code_buf(regv, 0, buf)
+    let next = lysis.runtime.call_block(regv, 0, mut cpu)
+    cpu.set_rip(next)
+    lysis.runtime.RunResult { ok: true, steps: 1, code_bytes: buf.len(), fault: lysis.runtime.FAULT_NONE }
+}
+
+priv fn tc_insn(
+    op: lysis.ir.OpKind,
+    ops: [lysis.isa.x86.Operand; 4],
+    cc: lysis.isa.x86.CondCode,
+    len: u8,
+    rip: u64,
+    addr4: bool,
+) -> lysis.ir.Insn {
+    let pfx = lysis.isa.x86.Prefix.none()
+    if addr4 {
+        pfx.addr_size = 4
+    }
+    lysis.ir.Insn {
+        len: len
+        nops: 1
+        src_size: 0
+        op: op
+        cc: cc
+        prefix: pfx
+        ops: ops
+        imm: 0
+        disp: 0
+        rip: rip
+    }
+}
+
+priv fn tc_rel_insn(op: lysis.ir.OpKind, rel: i64, cc: lysis.isa.x86.CondCode, len: u8, rip: u64, addr4: bool) -> lysis.ir.Insn {
+    let ops: [lysis.isa.x86.Operand; 4] = [.Rel(rel), .None, .None, .None]
+    let insn = tc_insn(op, ops, cc, len, rip, addr4)
+    lysis.ir.Insn { imm: rel, ..insn }
+}
+
+// ---------------------------------------------------------------------------
+// Bookkeeping / block-exit protocol
+// ---------------------------------------------------------------------------
+
+test "control: jmp rel records Jump(target) and a patchable exit slot" {
+    let insn = tc_rel_insn(.Jmp, 10, .O, 2, 0x1000, false)
+    let buf = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert lysis.translate.control.translate_control(insn, mut buf, mut st)
+    assert st.terminated
+    assert st.has_exit
+    assert !st.has_cond
+    assert st.exit_at + 4 == buf.len()
+    match st.end {
+        .Jump(t) => assert t == 0x100C
+        _ => assert false
+    }
+}
+
+test "control: jcc rel records Branch(target, fall) and cond slots" {
+    let insn = tc_rel_insn(.Jcc, 6, .E, 2, 0x1000, false)
+    let buf = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert lysis.translate.control.translate_control(insn, mut buf, mut st)
+    assert st.terminated
+    assert st.has_exit
+    assert st.has_cond
+    assert st.cond == lysis.isa.arm64.Cond.Eq
+    assert st.cond_at < st.exit_at
+    assert st.exit_at < st.cond_target
+    assert st.cond_target < buf.len()
+    match st.end {
+        .Branch(t, f) => {
+            assert t == 0x1008
+            assert f == 0x1002
+        }
+        _ => assert false
+    }
+}
+
+test "control: parity jcc routes through flags.eval_cond and branches on Ne" {
+    let insn = tc_rel_insn(.Jcc, 4, .P, 2, 0x1000, false)
+    let buf = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert lysis.translate.control.translate_control(insn, mut buf, mut st)
+    assert st.terminated
+    assert st.has_cond
+    assert st.cond == lysis.isa.arm64.Cond.Ne
+}
+
+test "control: call rel records Call(target, return_to)" {
+    let insn = tc_rel_insn(.Call, 16, .O, 5, 0x1000, false)
+    let buf = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert lysis.translate.control.translate_control(insn, mut buf, mut st)
+    assert st.terminated
+    assert st.has_exit
+    match st.end {
+        .Call(t, r) => {
+            assert t == 0x1015
+            assert r == 0x1005
+        }
+        _ => assert false
+    }
+}
+
+test "control: indirect jmp reg/mem and call reg/mem record indirect end kinds" {
+    let reg_ops: [lysis.isa.x86.Operand; 4] = [.Reg(.Rax), .None, .None, .None]
+    let j = tc_insn(.Jmp, reg_ops, .O, 2, 0x1000, false)
+    let b = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert lysis.translate.control.translate_control(j, mut b, mut st)
+    assert st.terminated && st.has_exit
+    assert st.end is .IndirectJump
+    let c = tc_insn(.Call, reg_ops, .O, 2, 0x1000, false)
+    let b2 = lysis.emit.CodeBuf.new()
+    let st2 = tc_state()
+    assert lysis.translate.control.translate_control(c, mut b2, mut st2)
+    assert st2.terminated && st2.has_exit
+    assert st2.end is .IndirectCall
+    let mem: lysis.isa.x86.MemOperand = lysis.isa.x86.MemOperand {
+        base: .Rbx
+        index: .Rax
+        has_index: false
+        scale: 0
+        disp: 0
+        seg: .None
+        size: 8
+        rip_rel: false
+    }
+    let mem_ops: [lysis.isa.x86.Operand; 4] = [.Mem(mem), .None, .None, .None]
+    let jm = tc_insn(.Jmp, mem_ops, .O, 2, 0x1000, false)
+    let b3 = lysis.emit.CodeBuf.new()
+    let st3 = tc_state()
+    assert lysis.translate.control.translate_control(jm, mut b3, mut st3)
+    assert st3.end is .IndirectJump
+    let cm = tc_insn(.Call, mem_ops, .O, 2, 0x1000, false)
+    let b4 = lysis.emit.CodeBuf.new()
+    let st4 = tc_state()
+    assert lysis.translate.control.translate_control(cm, mut b4, mut st4)
+    assert st4.end is .IndirectCall
+}
+
+test "control: hlt ends with Halt and x16 = 0" {
+    let ops: [lysis.isa.x86.Operand; 4] = [.None, .None, .None, .None]
+    let insn = tc_insn(.Hlt, ops, .O, 1, 0x1000, false)
+    let buf = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert lysis.translate.control.translate_control(insn, mut buf, mut st)
+    assert st.terminated
+    assert st.has_exit
+    assert st.end is .Halt
+    assert st.exit_at == 4
+}
+
+test "control: int3 and syscall stay unsupported for the runtime hooks" {
+    let ops: [lysis.isa.x86.Operand; 4] = [.None, .None, .None, .None]
+    let i3 = tc_insn(.Int3, ops, .O, 1, 0x1000, false)
+    let sc = tc_insn(.Syscall, ops, .O, 2, 0x1000, false)
+    let b = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    assert !lysis.translate.control.translate_control(i3, mut b, mut st)
+    assert !lysis.translate.control.translate_control(sc, mut b, mut st)
+    assert b.len() == 0
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end through decode -> translate -> MAP_JIT (run_snippet)
+// ---------------------------------------------------------------------------
+
+priv fn tc_snippet(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
+}
+
+test "control: indirect jmp through register" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // Legacy 0xFF /4 decoding is W1-1's; exercise the seam with a built Insn.
+            let ops: [lysis.isa.x86.Operand; 4] = [.Reg(.Rax), .None, .None, .None]
+            let insn = tc_insn(.Jmp, ops, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0x1012)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+        }
+    }
+}
+
+test "control: indirect jmp through memory" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0, 0x1012)
+            let mem: lysis.isa.x86.MemOperand = lysis.isa.x86.MemOperand {
+                base: .Rbx
+                index: .Rax
+                has_index: false
+                scale: 0
+                disp: 0
+                seg: .None
+                size: 8
+                rip_rel: false
+            }
+            let ops: [lysis.isa.x86.Operand; 4] = [.Mem(mem), .None, .None, .None]
+            let insn = tc_insn(.Jmp, ops, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(3, data.base)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+        }
+    }
+}
+
+test "control: indirect call through register pushes past the return address" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            let ops: [lysis.isa.x86.Operand; 4] = [.Reg(.Rax), .None, .None, .None]
+            let insn = tc_insn(.Call, ops, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0x1012)
+            cpu.set_gpr(4, data.base + 2048)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+            assert cpu.gpr(4) == data.base + 2048 - 8
+            assert lysis.runtime.read_u64(data, 2048 - 8) == 0x1002
+        }
+    }
+}
+
+test "control: indirect call through memory pushes past the return address" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            lysis.runtime.write_u64(data, 0, 0x1012)
+            let mem: lysis.isa.x86.MemOperand = lysis.isa.x86.MemOperand {
+                base: .Rbx
+                index: .Rax
+                has_index: false
+                scale: 0
+                disp: 0
+                seg: .None
+                size: 8
+                rip_rel: false
+            }
+            let ops: [lysis.isa.x86.Operand; 4] = [.Mem(mem), .None, .None, .None]
+            let insn = tc_insn(.Call, ops, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(3, data.base)
+            cpu.set_gpr(4, data.base + 2048)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+            assert cpu.gpr(4) == data.base + 2048 - 8
+            assert lysis.runtime.read_u64(data, 2048 - 8) == 0x1002
+        }
+    }
+}
+
+test "control: nested call and ret" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // 0x1000: B8 00 00 00 00   mov eax, 0
+            // 0x1005: E8 06 00 00 00   call 0x1010
+            // 0x100a: C3               ret
+            // 0x100b: 90 90 90 90 90
+            // 0x1010: E8 06 00 00 00   call 0x101b
+            // 0x1015: 83 C0 01         add eax, 1
+            // 0x1018: C3               ret
+            // 0x1019: 90 90
+            // 0x101b: 83 C0 02         add eax, 2
+            // 0x101e: C3               ret
+            let code: [u8] = [
+                0xB8, 0x00, 0x00, 0x00, 0x00,
+                0xE8, 0x06, 0x00, 0x00, 0x00,
+                0xC3,
+                0x90, 0x90, 0x90, 0x90, 0x90,
+                0xE8, 0x06, 0x00, 0x00, 0x00,
+                0x83, 0xC0, 0x01,
+                0xC3,
+                0x90, 0x90,
+                0x83, 0xC0, 0x02,
+                0xC3,
+            ]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = tc_snippet(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 3
+        }
+    }
+}
+
+test "control: jrcxz taken when rcx == 0" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // 0x1000: B9 00 00 00 00   mov ecx, 0
+            // 0x1005: E3 0A            jrcxz -> 0x1011
+            // 0x1007: B8 2A 00 00 00   mov eax, 42   (not taken)
+            // 0x100c: C3               ret
+            // 0x100d: 90 90 90 90
+            // 0x1011: B8 00 00 00 00   mov eax, 0    (taken)
+            // 0x1016: C3               ret
+            let code: [u8] = [
+                0xB9, 0x00, 0x00, 0x00, 0x00, 0xE3, 0x0A,
+                0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3,
+                0x90, 0x90, 0x90, 0x90,
+                0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3,
+            ]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = tc_snippet(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0
+        }
+    }
+}
+
+test "control: jrcxz not taken when rcx != 0" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [
+                0xB9, 0x01, 0x00, 0x00, 0x00, 0xE3, 0x0A,
+                0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3,
+                0x90, 0x90, 0x90, 0x90,
+                0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3,
+            ]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = tc_snippet(code, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 42
+        }
+    }
+}
+
+test "control: jmp backward and jcc backward loop" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // 0x1000: B8 00 00 00 00   mov eax, 0
+            // 0x1005: 83 C0 01         add eax, 1
+            // 0x1008: 83 F8 05         cmp eax, 5
+            // 0x100b: 75 F8            jne 0x1005  (target = 0x100d - 8 = 0x1005)
+            // 0x100d: C3               ret
+            let code: [u8] = [
+                0xB8, 0x00, 0x00, 0x00, 0x00,
+                0x83, 0xC0, 0x01,
+                0x83, 0xF8, 0x05,
+                0x75, 0xF8,
+                0xC3,
+            ]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = tc_snippet(code, mut cpu, 128)
+            assert r.ok
+            assert cpu.gpr(0) == 5
+        }
+    }
+}
+
+test "control: hlt returns the halt sentinel" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [0xF4]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = tc_snippet(code, mut cpu, 16)
+            assert r.ok
+            assert r.steps == 1
+            assert cpu.rip() == 0
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hand-built terminator blocks: loop family, jecxz, ret imm16
+// ---------------------------------------------------------------------------
+
+test "control: loop taken and falls through" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let insn = tc_rel_insn(.Loop, 16, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(1, 3)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+            assert cpu.gpr(1) == 2
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(1, 1)
+            let r2 = tc_run_insn(insn, mut cpu2)
+            assert r2.ok
+            assert cpu2.rip() == 0x1002
+            assert cpu2.gpr(1) == 0
+        }
+    }
+}
+
+test "control: loope taken only when ZF=1 and preserves NZCV" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let insn = tc_rel_insn(.Loope, 16, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(1, 2)
+            cpu.set_nzcv(0x4000_0000)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+            assert cpu.gpr(1) == 1
+            assert cpu.nzcv() == 0x4000_0000
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(1, 2)
+            cpu2.set_nzcv(0)
+            let r2 = tc_run_insn(insn, mut cpu2)
+            assert r2.ok
+            assert cpu2.rip() == 0x1002
+            assert cpu2.gpr(1) == 1
+            assert cpu2.nzcv() == 0
+        }
+    }
+}
+
+test "control: loopne taken only when ZF=0 and preserves NZCV" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let insn = tc_rel_insn(.Loopne, 16, .O, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(1, 2)
+            cpu.set_nzcv(0)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+            assert cpu.gpr(1) == 1
+            assert cpu.nzcv() == 0
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(1, 2)
+            cpu2.set_nzcv(0x4000_0000)
+            let r2 = tc_run_insn(insn, mut cpu2)
+            assert r2.ok
+            assert cpu2.rip() == 0x1002
+            assert cpu2.gpr(1) == 1
+            assert cpu2.nzcv() == 0x4000_0000
+        }
+    }
+}
+
+test "control: jecxz tests only ECX and preserves NZCV" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let insn = tc_rel_insn(.Jecxz, 16, .O, 2, 0x1000, true)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(1, 0x1_0000_0000)
+            cpu.set_nzcv(0x8000_0000)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1012
+            assert cpu.nzcv() == 0x8000_0000
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(1, 0x1_0000_0001)
+            let r2 = tc_run_insn(insn, mut cpu2)
+            assert r2.ok
+            assert cpu2.rip() == 0x1002
+        }
+    }
+}
+
+test "control: ret imm16 pops return address and adjusts RSP" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(stack) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(stack)
+            lysis.runtime.write_u64(stack, 2048, 0x3000)
+            let ops: [lysis.isa.x86.Operand; 4] = [.Imm(16), .None, .None, .None]
+            let insn = tc_insn(.Ret, ops, .O, 3, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(4, stack.base + 2048)
+            cpu.set_nzcv(0x2000_0000)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x3000
+            assert cpu.gpr(4) == stack.base + 2048 + 8 + 16
+            assert cpu.nzcv() == 0x2000_0000
+        }
+    }
+}
+
+test "control: ret without immediate leaves RSP after the popped address" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(stack) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(stack)
+            lysis.runtime.write_u64(stack, 2048, 0x3000)
+            let ops: [lysis.isa.x86.Operand; 4] = [.None, .None, .None, .None]
+            let insn = tc_insn(.Ret, ops, .O, 1, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(4, stack.base + 2048)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x3000
+            assert cpu.gpr(4) == stack.base + 2048 + 8
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Direct chaining via the patchable exit slot
+// ---------------------------------------------------------------------------
+
+test "control: direct chaining patches the exit B to the next block host PC" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(8192) else { assert false }
+            defer lysis.runtime.free_region(regv)
+            let .Some(stack) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(stack)
+            lysis.runtime.write_u64(stack, 2048, 0)
+            let b1 = lysis.emit.CodeBuf.new()
+            tc_prologue(mut b1)
+            let st = tc_state()
+            // guest 0x1000: EB 02 -> jmp +2 -> 0x1004
+            let jmp = tc_rel_insn(.Jmp, 2, .O, 2, 0x1000, false)
+            assert lysis.translate.control.translate_control(jmp, mut b1, mut st)
+            let epi1 = b1.len()
+            tc_epilogue(mut b1)
+            lysis.emit.arm64.b_patch(mut b1, st.exit_at, epi1)
+            let off2 = b1.len()
+            // Patch the exit slot to branch straight into block 2 (no epilogue/run loop).
+            lysis.emit.arm64.b_patch(mut b1, st.exit_at, off2 + 76)
+            let code2: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+            let b2 = lysis.emit.CodeBuf.new()
+            match lysis.translate.translate_block(code2, 0x1004, mut b2) {
+                .Ok(blk) => assert blk.end is .Ret
+                .Err(e) => assert false
+            }
+            lysis.runtime.write_code_buf(regv, 0, b1)
+            lysis.runtime.write_code_buf(regv, off2, b2)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(4, stack.base + 2048)
+            let next = lysis.runtime.call_block(regv, 0, mut cpu)
+            assert next == 0
+            assert cpu.gpr(0) == 42
+        }
+    }
+}
+
