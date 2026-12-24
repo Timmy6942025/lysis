@@ -649,15 +649,14 @@ pub fn load_elf(path: str, args: Vec<str>) -> LoadedImage needs { lysis.ffi.Libc
 /// Map the main thread's static TLS block (x86-64 variant II: TLS data sits just below
 /// the thread pointer). Returns the thread pointer, or 0 when the image has no PT_TLS.
 priv fn setup_main_tls(img: LoadedImage) -> u64 needs { lysis.ffi.Libc, std.Unsafe } {
-    if img.tls_memsz == 0 { return 0 }
     let align = if img.tls_align > 16 { img.tls_align } else { 16 }
     let span_align = if img.tls_align > 8 { img.tls_align } else { 8 }
     let mem_aligned = ((img.tls_memsz + span_align - 1) / span_align) * span_align
-    let len = mem_aligned + 64 + align
+    let len = mem_aligned + 256 + align
     let base = lysis.ffi.Libc.mmap(0, len, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
     if base == lysis.runtime.MAP_FAILED { return 0 }
     lysis.ffi.raw_zero(base, len)
-    let tp = (((base + 64 + mem_aligned) + align - 1) / align) * align
+    let tp = (((base + 128 + mem_aligned) + align - 1) / align) * align
     let data = tp - mem_aligned
     if img.tls_filesz != 0 && img.tls_addr != 0 {
         lysis.ffi.raw_copy(data, img.tls_addr, img.tls_filesz)
@@ -665,6 +664,7 @@ priv fn setup_main_tls(img: LoadedImage) -> u64 needs { lysis.ffi.Libc, std.Unsa
     lysis.ffi.raw_write_u64(tp, tp)
     lysis.ffi.raw_write_u64(tp + 8, 0)
     lysis.ffi.raw_write_u64(tp + 16, tp)
+    lysis.ffi.raw_write_u64(tp + 0x28, 0x6C797369_7363616E)
     tp
 }
 

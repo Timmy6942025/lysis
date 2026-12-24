@@ -10,6 +10,7 @@
 // from the guest Cpu words in SysV order. pthread_create/join run guest start routines on
 // host pthreads that re-enter Blood through the exported lysis_guest_thread_start.
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,10 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <time.h>
+#include <ctype.h>
+#include <wchar.h>
+#include <stdarg.h>
+#include <errno.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
@@ -152,12 +157,211 @@ long lysis_host_sum8(long, long, long, long, long, long, long, long);
 typedef struct { long quot; long rem; } lysis_ldiv_t;
 lysis_ldiv_t lysis_host_ldiv(long, long);
 
+
+// -- glibc compatibility shims for real Linux binaries -------------------------
+static FILE *guest_stream(uint64_t s);
+static unsigned char g_fake_stdout[256];
+static unsigned char g_fake_stderr[256];
+static unsigned char g_fake_stdin[256];
+static const unsigned short *g_ctype_b_ptr;
+static const int *g_ctype_upper_ptr;
+static const int *g_ctype_lower_ptr;
+static unsigned short g_ctype_b[384];
+static int g_ctype_upper[384];
+static int g_ctype_lower[384];
+static int g_ctype_ready;
+
+static void ctype_init(void) {
+  if (g_ctype_ready) return;
+  for (int i = 0; i < 384; i++) {
+    int c = i - 128;
+    unsigned short f = 0;
+    int uc = (c >= 0 && c < 256) ? c : 0;
+    if (c >= 0 && c < 256) {
+      if (isupper(uc)) f |= 0x0100;
+      if (islower(uc)) f |= 0x0200;
+      if (isalpha(uc)) f |= 0x0400;
+      if (isdigit(uc)) f |= 0x0800;
+      if (isxdigit(uc)) f |= 0x1000;
+      if (isspace(uc)) f |= 0x2000;
+      if (isprint(uc)) f |= 0x4000;
+      if (isgraph(uc)) f |= 0x8000;
+      if (uc == ' ' || uc == '\t') f |= 0x0001;
+      if (iscntrl(uc)) f |= 0x0002;
+      if (ispunct(uc)) f |= 0x0004;
+      if (isalnum(uc)) f |= 0x0008;
+    }
+    g_ctype_b[i] = f;
+    g_ctype_upper[i] = (c >= 0 && c < 256) ? toupper(uc) : c;
+    g_ctype_lower[i] = (c >= 0 && c < 256) ? tolower(uc) : c;
+  }
+  g_ctype_b_ptr = g_ctype_b + 128;
+  g_ctype_upper_ptr = g_ctype_upper + 128;
+  g_ctype_lower_ptr = g_ctype_lower + 128;
+  g_ctype_ready = 1;
+}
+const unsigned short **__ctype_b_loc(void) { ctype_init(); return &g_ctype_b_ptr; }
+const int **__ctype_toupper_loc(void) { ctype_init(); return &g_ctype_upper_ptr; }
+const int **__ctype_tolower_loc(void) { ctype_init(); return &g_ctype_lower_ptr; }
+size_t __ctype_get_mb_cur_max(void) { return 1; }
+int __fpending(FILE *f) { (void)f; return 0; }
+int __freading(FILE *f) { (void)f; return 0; }
+int fputs_unlocked(const char *s, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fputs(s, g) : 0; }
+int fputc_unlocked(int c, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fputc(c, g) : c; }
+char *fgets_unlocked(char *s, int n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fgets(s, n, g) : NULL; }
+int __overflow(FILE *f, int c) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fputc(c, g) : EOF; }
+int __underflow(FILE *f) { (void)f; return EOF; }
+char *textdomain(const char *d) { return (char *)(d ? d : "messages"); }
+char *bindtextdomain(const char *d, const char *dir) { (void)d; return (char *)(dir ? dir : "/usr/share/locale"); }
+char *dcgettext(const char *d, const char *msg, int cat) { (void)d; (void)cat; return (char *)msg; }
+char *dgettext(const char *d, const char *msg) { (void)d; return (char *)msg; }
+char *gettext(const char *msg) { return (char *)msg; }
+int __isoc23_strtol(const char *s, char **e, int b) { return (int)strtol(s, e, b); }
+long __isoc23_strtoul(const char *s, char **e, int b) { return (long)strtoul(s, e, b); }
+long long __isoc23_strtoll(const char *s, char **e, int b) { return strtoll(s, e, b); }
+unsigned long long __isoc23_strtoull(const char *s, char **e, int b) { return strtoull(s, e, b); }
+uintmax_t __isoc23_strtoumax(const char *s, char **e, int b) { return strtoumax(s, e, b); }
+intmax_t __isoc23_strtoimax(const char *s, char **e, int b) { return strtoimax(s, e, b); }
+void *__mempcpy_chk(void *d, const void *s, size_t n, size_t dl) { (void)dl; return (char *)memcpy(d, s, n) + n; }
+void *rawmemchr(const void *s, int c) { const unsigned char *p = (const unsigned char *)s; while (*p != (unsigned char)c) p++; return (void *)p; }
+size_t __mbstowcs_chk(wchar_t *d, const char *s, size_t n, size_t dl) { (void)dl; size_t i = 0; if (!d) return strlen(s); while (i < n && s[i]) { d[i] = (wchar_t)(unsigned char)s[i]; i++; } return i; }
+int mbrtoc32(uint32_t *p, const char *s, size_t n, mbstate_t *ps) {
+  (void)ps;
+  if (!s) return 0;
+  if (n == 0) return (size_t)-2;
+  if (p) *p = (uint32_t)(unsigned char)*s;
+  return *s ? 1 : 0;
+}
+size_t mbrtowc(wchar_t *p, const char *s, size_t n, mbstate_t *ps) {
+  (void)ps;
+  if (!s) return 0;
+  if (n == 0) return (size_t)-2;
+  if (p) *p = (wchar_t)(unsigned char)*s;
+  return *s ? 1 : 0;
+}
+void __assert_fail(const char *msg, const char *file, unsigned line, const char *fn) {
+  fprintf(stderr, "assertion failed: %s (%s:%u in %s)\n", msg ? msg : "", file ? file : "", line, fn ? fn : "");
+  abort();
+}
+void error(int status, int errnum, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(stderr, fmt, ap);
+  va_end(ap);
+  if (errnum) fprintf(stderr, ": %s", strerror(errnum));
+  fputc('\n', stderr);
+  if (status) exit(status);
+}
+
+int __fpurge(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) fflush(g); return 0; }
+int posix_fadvise(int fd, long off, long len, int adv) { (void)fd; (void)off; (void)len; (void)adv; return 0; }
+int sysinfo(void *info) { if (info) memset(info, 0, 112); return 0; }
+char *dcngettext(const char *d, const char *m1, const char *m2, unsigned long n, int cat) { (void)d;(void)m2;(void)n;(void)cat; return (char *)m1; }
+int __sched_cpucount(size_t sz, const void *set) { (void)sz;(void)set; return 1; }
+ssize_t getrandom(void *buf, size_t len, unsigned flags) { (void)flags; arc4random_buf(buf, len); return (ssize_t)len; }
+int euidaccess(const char *p, int m) { return access(p, m); }
+int inotify_init(void) { errno = ENOSYS; return -1; }
+int inotify_init1(int f) { (void)f; errno = ENOSYS; return -1; }
+int inotify_add_watch(int fd, const char *p, uint32_t m) { (void)fd;(void)p;(void)m; errno = ENOSYS; return -1; }
+int inotify_rm_watch(int fd, int w) { (void)fd;(void)w; errno = ENOSYS; return -1; }
+ssize_t copy_file_range(int a, long *b, int c, long *d, size_t e, unsigned f) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f; errno = ENOSYS; return -1; }
+int getcon(char **con) { if (con) *con = NULL; return -1; }
+int is_selinux_enabled(void) { return 0; }
+int is_selinux_mls_enabled(void) { return 0; }
+int __libc_current_sigrtmin(void) { return 34; }
+int __libc_current_sigrtmax(void) { return 64; }
+int __uflow(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? getc(g) : EOF; }
+int strverscmp(const char *a, const char *b) { return strcmp(a, b); }
+int endmntent(FILE *f) { (void)f; return 1; }
+char *canonicalize_file_name(const char *p) { char *r = realpath(p, NULL); return r; }
+ssize_t __getdelim(char **line, size_t *cap, int delim, FILE *f) {
+  FILE *g = guest_stream((uint64_t)(uintptr_t)f);
+  if (!g) return -1;
+  return getdelim(line, cap, delim, g);
+}
+
+size_t fread_unlocked(void *p, size_t sz, size_t n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
+size_t __fread_unlocked_chk(void *p, size_t sz, size_t n, FILE *f, size_t dl) { (void)dl; return fread_unlocked(p, sz, n, f); }
+void __explicit_bzero_chk(void *p, size_t n, size_t dl) { (void)dl; if (p) memset(p, 0, n); }
+void explicit_bzero(void *p, size_t n) { if (p) memset(p, 0, n); }
+
+static void put_uts(char *base, int off, const char *v) { strncpy(base + off, v, 64); base[off + 64] = 0; }
+int lysis_uname(void *buf) {
+  char *b = (char *)buf;
+  if (!b) return -1;
+  memset(b, 0, 390);
+  put_uts(b, 0, "Linux"); put_uts(b, 65, "lysis"); put_uts(b, 130, "6.6.0-lysis");
+  put_uts(b, 195, "#1 SMP lysis"); put_uts(b, 260, "x86_64"); put_uts(b, 325, "(none)");
+  return 0;
+}
+
+int freecon(char *con) { (void)con; return 0; }
+ssize_t __readlink_chk(const char *path, char *buf, size_t len, size_t dl) { (void)dl; return readlink(path, buf, len); }
+
 uint64_t lysis_dyn_dlsym(const char *name) {
   if (!name) return 0;
   if (!strcmp(name, "lysis_dyn_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_rss_kib;
   if (!strcmp(name, "lysis_dyn_peak_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_peak_rss_kib;
   if (!strcmp(name, "lysis_host_sum8")) return (uint64_t)(uintptr_t)lysis_host_sum8;
   if (!strcmp(name, "lysis_host_ldiv")) return (uint64_t)(uintptr_t)lysis_host_ldiv;
+  if (!strcmp(name, "uname")) return (uint64_t)(uintptr_t)lysis_uname;
+  if (!strcmp(name, "fread_unlocked")) return (uint64_t)(uintptr_t)fread_unlocked;
+  if (!strcmp(name, "__fread_unlocked_chk")) return (uint64_t)(uintptr_t)__fread_unlocked_chk;
+  if (!strcmp(name, "__explicit_bzero_chk")) return (uint64_t)(uintptr_t)__explicit_bzero_chk;
+  if (!strcmp(name, "explicit_bzero")) return (uint64_t)(uintptr_t)explicit_bzero;
+  if (!strcmp(name, "__fpurge")) return (uint64_t)(uintptr_t)__fpurge;
+  if (!strcmp(name, "posix_fadvise")) return (uint64_t)(uintptr_t)posix_fadvise;
+  if (!strcmp(name, "sysinfo")) return (uint64_t)(uintptr_t)sysinfo;
+  if (!strcmp(name, "dcngettext")) return (uint64_t)(uintptr_t)dcngettext;
+  if (!strcmp(name, "__sched_cpucount")) return (uint64_t)(uintptr_t)__sched_cpucount;
+  if (!strcmp(name, "getrandom")) return (uint64_t)(uintptr_t)getrandom;
+  if (!strcmp(name, "euidaccess")) return (uint64_t)(uintptr_t)euidaccess;
+  if (!strcmp(name, "inotify_init")) return (uint64_t)(uintptr_t)inotify_init;
+  if (!strcmp(name, "inotify_init1")) return (uint64_t)(uintptr_t)inotify_init1;
+  if (!strcmp(name, "inotify_add_watch")) return (uint64_t)(uintptr_t)inotify_add_watch;
+  if (!strcmp(name, "inotify_rm_watch")) return (uint64_t)(uintptr_t)inotify_rm_watch;
+  if (!strcmp(name, "copy_file_range")) return (uint64_t)(uintptr_t)copy_file_range;
+  if (!strcmp(name, "getcon")) return (uint64_t)(uintptr_t)getcon;
+  if (!strcmp(name, "is_selinux_enabled")) return (uint64_t)(uintptr_t)is_selinux_enabled;
+  if (!strcmp(name, "is_selinux_mls_enabled")) return (uint64_t)(uintptr_t)is_selinux_mls_enabled;
+  if (!strcmp(name, "__libc_current_sigrtmin")) return (uint64_t)(uintptr_t)__libc_current_sigrtmin;
+  if (!strcmp(name, "__libc_current_sigrtmax")) return (uint64_t)(uintptr_t)__libc_current_sigrtmax;
+  if (!strcmp(name, "__uflow")) return (uint64_t)(uintptr_t)__uflow;
+  if (!strcmp(name, "strverscmp")) return (uint64_t)(uintptr_t)strverscmp;
+  if (!strcmp(name, "endmntent")) return (uint64_t)(uintptr_t)endmntent;
+  if (!strcmp(name, "canonicalize_file_name")) return (uint64_t)(uintptr_t)canonicalize_file_name;
+  if (!strcmp(name, "__getdelim")) return (uint64_t)(uintptr_t)__getdelim;
+  if (!strcmp(name, "__ctype_b_loc")) return (uint64_t)(uintptr_t)__ctype_b_loc;
+  if (!strcmp(name, "__ctype_toupper_loc")) return (uint64_t)(uintptr_t)__ctype_toupper_loc;
+  if (!strcmp(name, "__ctype_tolower_loc")) return (uint64_t)(uintptr_t)__ctype_tolower_loc;
+  if (!strcmp(name, "__ctype_get_mb_cur_max")) return (uint64_t)(uintptr_t)__ctype_get_mb_cur_max;
+  if (!strcmp(name, "__fpending")) return (uint64_t)(uintptr_t)__fpending;
+  if (!strcmp(name, "__freading")) return (uint64_t)(uintptr_t)__freading;
+  if (!strcmp(name, "fputs_unlocked")) return (uint64_t)(uintptr_t)fputs_unlocked;
+  if (!strcmp(name, "fputc_unlocked")) return (uint64_t)(uintptr_t)fputc_unlocked;
+  if (!strcmp(name, "fgets_unlocked")) return (uint64_t)(uintptr_t)fgets_unlocked;
+  if (!strcmp(name, "__overflow")) return (uint64_t)(uintptr_t)__overflow;
+  if (!strcmp(name, "__underflow")) return (uint64_t)(uintptr_t)__underflow;
+  if (!strcmp(name, "textdomain")) return (uint64_t)(uintptr_t)textdomain;
+  if (!strcmp(name, "bindtextdomain")) return (uint64_t)(uintptr_t)bindtextdomain;
+  if (!strcmp(name, "dcgettext")) return (uint64_t)(uintptr_t)dcgettext;
+  if (!strcmp(name, "dgettext")) return (uint64_t)(uintptr_t)dgettext;
+  if (!strcmp(name, "gettext")) return (uint64_t)(uintptr_t)gettext;
+  if (!strcmp(name, "__isoc23_strtol")) return (uint64_t)(uintptr_t)__isoc23_strtol;
+  if (!strcmp(name, "__isoc23_strtoul")) return (uint64_t)(uintptr_t)__isoc23_strtoul;
+  if (!strcmp(name, "__isoc23_strtoll")) return (uint64_t)(uintptr_t)__isoc23_strtoll;
+  if (!strcmp(name, "__isoc23_strtoull")) return (uint64_t)(uintptr_t)__isoc23_strtoull;
+  if (!strcmp(name, "__isoc23_strtoumax")) return (uint64_t)(uintptr_t)__isoc23_strtoumax;
+  if (!strcmp(name, "__isoc23_strtoimax")) return (uint64_t)(uintptr_t)__isoc23_strtoimax;
+  if (!strcmp(name, "__mempcpy_chk")) return (uint64_t)(uintptr_t)__mempcpy_chk;
+  if (!strcmp(name, "rawmemchr")) return (uint64_t)(uintptr_t)rawmemchr;
+  if (!strcmp(name, "__mbstowcs_chk")) return (uint64_t)(uintptr_t)__mbstowcs_chk;
+  if (!strcmp(name, "mbrtoc32")) return (uint64_t)(uintptr_t)mbrtoc32;
+  if (!strcmp(name, "mbrtowc")) return (uint64_t)(uintptr_t)mbrtowc;
+  if (!strcmp(name, "__assert_fail")) return (uint64_t)(uintptr_t)__assert_fail;
+  if (!strcmp(name, "error")) return (uint64_t)(uintptr_t)error;
+  if (!strcmp(name, "freecon")) return (uint64_t)(uintptr_t)freecon;
+  if (!strcmp(name, "__readlink_chk")) return (uint64_t)(uintptr_t)__readlink_chk;
   void *p = dlsym(RTLD_DEFAULT, name);
   if (p) return (uint64_t)(uintptr_t)p;
   for (int i = 0; i < GUEST_LIB_N; i++) {
@@ -256,10 +460,10 @@ uint64_t lysis_dyn_special(const char *n) {
   if (!strcmp(n, "stdout")) return SP_STDOUT;
   if (!strcmp(n, "stderr")) return SP_STDERR;
   if (!strcmp(n, "stdin")) return SP_STDIN;
-  if (!strcmp(n, "fflush")) return SP_FFLUSH;
+  if (!strcmp(n, "fflush") || !strcmp(n, "fflush_unlocked")) return SP_FFLUSH;
   if (!strcmp(n, "fputs")) return SP_FPUTS;
   if (!strcmp(n, "fputc") || !strcmp(n, "putc")) return SP_FPUTC;
-  if (!strcmp(n, "fwrite")) return SP_FWRITE;
+  if (!strcmp(n, "fwrite") || !strcmp(n, "fwrite_unlocked")) return SP_FWRITE;
   if (!strcmp(n, "vkCreateInstance")) return SP_VK_CREATE_INSTANCE;
   if (!strcmp(n, "vkEnumerateInstanceExtensionProperties")) return SP_VK_ENUM_INSTANCE_EXT;
   if (!strcmp(n, "vkCreateXlibSurfaceKHR") || !strcmp(n, "vkCreateXcbSurfaceKHR") ||
@@ -490,7 +694,7 @@ uint64_t lysis_dyn_fprintf_chk_c(uint64_t *w) {
   const char *fmt = (const char *)(uintptr_t)w[2];
   int n = fmt_core(w, 3, 0, fmt ? fmt : "(null)", g_fmtbuf, sizeof g_fmtbuf);
   size_t m = (size_t)n < sizeof g_fmtbuf ? (size_t)n : sizeof g_fmtbuf - 1;
-  fwrite(g_fmtbuf, 1, m, stream == 2 ? stderr : stdout);
+  { FILE *sf = guest_stream(stream); if (sf) fwrite(g_fmtbuf, 1, m, sf); }
   return (uint64_t)n;
 }
 
@@ -643,8 +847,9 @@ uint64_t lysis_dyn_zero_c(uint64_t *w) {
 // FILE* stream arguments arrive as the guest stdout/stderr/stdin sentinels
 // (1/2/0) written into the executable's data cells; map them to host streams.
 static FILE *guest_stream(uint64_t s) {
-  if (s == 2) return stderr;
-  if (s == 1) return stdout;
+  if (s == 2 || s == (uint64_t)(uintptr_t)g_fake_stderr) return stderr;
+  if (s == 1 || s == (uint64_t)(uintptr_t)g_fake_stdout) return stdout;
+  if (s == 0 || s == (uint64_t)(uintptr_t)g_fake_stdin) return stdin;
   if (s >= 4096) return (FILE *)(uintptr_t)s; // host FILE* from fopen/cloned stream
   return NULL;
 }
@@ -885,21 +1090,27 @@ uint64_t lysis_dyn_helper(uint64_t code) {
   case SP_CLOCK_GETTIME: return (uint64_t)(uintptr_t)lysis_dyn_clock_gettime_c;
   case SP_CLOCK_GETRES: return (uint64_t)(uintptr_t)lysis_dyn_clock_getres_c;
   case SP_GL_READ_PIXELS: return (uint64_t)(uintptr_t)lysis_dyn_gl_read_pixels_c;
-  case SP_STDOUT: return 1;
-  case SP_STDERR: return 2;
-  case SP_STDIN: return 0;
+  case SP_STDOUT: return (uint64_t)(uintptr_t)g_fake_stdout;
+  case SP_STDERR: return (uint64_t)(uintptr_t)g_fake_stderr;
+  case SP_STDIN: return (uint64_t)(uintptr_t)g_fake_stdin;
   default: return 0;
   }
 }
+
+static char g_progname_buf[] = "lysis";
+static char *g_progname_ptr = g_progname_buf;
+static char *g_progshort_ptr = g_progname_buf;
 
 // Data symbols the guest expects in libc (glibc pshared/stdout objects). Returns the
 // value to store into the guest's GOT/COPY cell.
 uint64_t lysis_dyn_data_value(const char *name) {
   if (!name) return 0;
-  if (!strcmp(name, "stdout")) return 1;
-  if (!strcmp(name, "stderr")) return 2;
-  if (!strcmp(name, "stdin")) return 0;
+  if (!strcmp(name, "stdout")) return (uint64_t)(uintptr_t)g_fake_stdout;
+  if (!strcmp(name, "stderr")) return (uint64_t)(uintptr_t)g_fake_stderr;
+  if (!strcmp(name, "stdin")) return (uint64_t)(uintptr_t)g_fake_stdin;
   if (!strcmp(name, "__libc_single_threaded")) return 0;
+  if (!strcmp(name, "program_invocation_name")) return (uint64_t)(uintptr_t)&g_progname_ptr;
+  if (!strcmp(name, "program_invocation_short_name")) return (uint64_t)(uintptr_t)&g_progshort_ptr;
   return 0;
 }
 
