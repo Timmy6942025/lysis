@@ -1,0 +1,10 @@
+/// VEX2/VEX3 and EVEX decoder seam (W1-2). `decode_one` routes 0xC4/0xC5/0x62 here;
+/// return `.Some(result)` once the instruction is decoded, or `.None` to fall back to
+/// the legacy decoder.
+namespace lysis.decode.vex
+
+pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult> {
+    let _ = code
+    let _ = rip
+    .None
+}

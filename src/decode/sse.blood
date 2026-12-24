@@ -1,0 +1,21 @@
+/// MMX / SSE / SSE2–4.2 decoder seam (W1-3). Called from the legacy 0F dispatcher for
+/// map 0 (0F), map 1 (0F 38) and map 2 (0F 3A); `pos` is the offset of the first byte
+/// after the opcode byte. Return `.Some(result)` when the opcode is handled.
+namespace lysis.decode.sse
+
+pub fn decode_sse(
+    code: [u8]
+    rip: u64
+    prefix: lysis.isa.x86.Prefix
+    map: u8
+    opcode: u8
+    pos: u64
+) -> Option<lysis.ir.DecodeResult> {
+    let _ = code
+    let _ = rip
+    let _ = prefix
+    let _ = map
+    let _ = opcode
+    let _ = pos
+    .None
+}

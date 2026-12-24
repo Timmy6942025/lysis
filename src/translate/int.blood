@@ -1,0 +1,9 @@
+/// Tier-1 integer lowering seam (W1-6): integer ALU, mul/div, shifts, bit ops, cmov/setcc, lea.
+/// Return true when this seam handled the instruction (and emitted its ARM64 into `b`).
+namespace lysis.translate.int
+
+pub fn translate_int(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+    let _ = insn
+    let _ = b
+    false
+}

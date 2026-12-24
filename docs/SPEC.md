@@ -262,6 +262,91 @@ The block is called as `fn(target: u64, state: *mut u64) -> next_rip: u64` via
   CF/OF are approximated; 8/16-bit ALU is not translated; `not`, `syscall`, indirect `jmp`/
   `call`, `leave` return `Unsupported`.
 
+## Wave-1 seam stubs and dispatch (frozen)
+
+Each Wave-1 seam owns exactly one file and fills in the marked stub; the spine's Tier-0
+implementation stays as the fallback so every seam can land independently without conflicts.
+
+### Decode seams
+
+`src/decode/mod.blood` (spine) routes:
+
+```blood
+pub fn decode_one(code: [u8], rip: u64) -> lysis.ir.DecodeResult
+// code[0] is 0xC4 (VEX3), 0xC5 (VEX2) or 0x62 (EVEX) -> lysis.decode.vex.decode_vex(code, rip);
+// if that returns Some(result) return it; otherwise fall through to decode_legacy.
+// Everything else -> lysis.decode.legacy.decode_legacy(code, rip).
+```
+
+| File | Namespace | Stub signature (return `.None` until implemented) |
+|---|---|---|
+| `src/decode/legacy.blood` | `lysis.decode.legacy` | `pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult` (W1-1; working Tier-0 body) |
+| `src/decode/vex.blood` | `lysis.decode.vex` | `pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult>` (W1-2) |
+| `src/decode/sse.blood` | `lysis.decode.sse` | `pub fn decode_sse(code: [u8], rip: u64, prefix: lysis.isa.x86.Prefix, map: u8, opcode: u8, pos: u64) -> Option<lysis.ir.DecodeResult>` (W1-3) |
+| `src/decode/x87.blood` | `lysis.decode.x87` | `pub fn decode_x87(code: [u8], rip: u64, opcode: u8, pos: u64) -> Option<lysis.ir.DecodeResult>` (W1-4) |
+
+Hooks in `decode_legacy`: opcodes `0xD8..0xDF` call `decode_x87(code, rip, opcode, pos)` with
+`pos` = offset after the opcode byte; `0x0F` maps call `decode_sse` **before** the legacy 0F
+table, with `map` 0 = 0F, 1 = 0F 38, 2 = 0F 3A and `pos` = offset of the first byte after the
+opcode byte (for map 1/2 the opcode is the byte after `0x38`/`0x3A`). If a hook returns `Some`,
+that result is returned.
+
+### Translate seams
+
+`src/translate/mod.blood` (spine) exposes:
+
+```blood
+@derive(Copy)
+pub struct TrState {
+    pub terminated: bool
+    pub end: lysis.ir.EndKind
+    pub has_exit: bool
+    pub exit_at: u64
+    pub has_cond: bool
+    pub cond_at: u64
+    pub cond: lysis.isa.arm64.Cond
+    pub cond_target: u64
+}
+```
+
+Dispatch order inside `translate_block` for each decoded instruction (first seam returning
+`true` wins; if all are false the spine's Tier-0 `emit_insn` fallback runs, and its error is
+returned):
+
+1. `lysis.translate.control.translate_control(insn, mut buf, mut st) -> bool` — W1-10
+2. `lysis.translate.int.translate_int(insn, mut buf) -> bool` — W1-6
+3. `lysis.translate.mem.translate_mem(insn, mut buf) -> bool` — W1-8
+4. `lysis.translate.sse.translate_sse(insn, mut buf) -> bool` — W1-9
+5. spine `emit_insn` fallback (Tier-0)
+
+`src/translate/mem.blood` also provides the working Tier-0 memory helpers (plain LDR/STR; W1-8
+adds TSO ordering):
+
+```blood
+pub fn emit_ea(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg) -> ()
+pub fn emit_load(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool) -> ()
+pub fn emit_store(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, size: u8) -> ()
+```
+
+`emit_load` with `signed = true` sign-extends 8/16-bit loads into the 32-bit lane
+(`sxtb_w`/`sxth_w`); callers extending to 64 bits apply `sxtw_x` themselves.
+
+### Flags seam (`src/translate/flags.blood`, namespace `lysis.translate.flags`, W1-7)
+
+```blood
+pub fn record(mut b: lysis.emit.CodeBuf, kind: u8, result: lysis.isa.arm64.ArmReg, lhs: lysis.isa.arm64.ArmReg, rhs: lysis.isa.arm64.ArmReg, width: u8) -> ()
+pub fn eval_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode, out: lysis.isa.arm64.ArmReg) -> ()
+pub fn store_rflags(mut b: lysis.emit.CodeBuf) -> ()
+pub fn load_rflags(mut b: lysis.emit.CodeBuf) -> ()
+pub fn materialize_nzcv(mut b: lysis.emit.CodeBuf) -> ()
+pub fn is_nzcv_cond(cc: lysis.isa.x86.CondCode) -> bool
+```
+
+Tier-1 behaviour: `record` is a no-op (NZCV is already live); `eval_cond` emits
+`cset_w out, cond` from NZCV (`mov_imm_w out, 0` for parity conditions); `store_rflags` /
+`load_rflags` sync NZCV with `Cpu.words[18]` (`MRS`/`STR` and `LDR`/`MSR` with X17/X28);
+`materialize_nzcv` is a no-op; `is_nzcv_cond` answers whether `Cond.of_x86` maps the condition.
+
 ## CodeBuf (frozen)
 
 `src/emit/buf.blood`, namespace `lysis.emit`:

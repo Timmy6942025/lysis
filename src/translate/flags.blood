@@ -1,0 +1,48 @@
+/// Lazy EFLAGS state machine seam (W1-7). Tier-1 carries NZCV directly; these helpers define
+/// the agreed seam API: `record` (lazy tag; no-op in Tier 1), `eval_cond` (materialize a
+/// condition into a 0/1 register), `store_rflags`/`load_rflags` (sync NZCV with Cpu word 18),
+/// `materialize_nzcv` (no-op in Tier 1), `is_nzcv_cond` (which x86 conditions NZCV covers).
+namespace lysis.translate.flags
+
+pub fn record(mut b: lysis.emit.CodeBuf, kind: u8, result: lysis.isa.arm64.ArmReg, lhs: lysis.isa.arm64.ArmReg, rhs: lysis.isa.arm64.ArmReg, width: u8) -> () {
+    let _ = b
+    let _ = kind
+    let _ = result
+    let _ = lhs
+    let _ = rhs
+    let _ = width
+}
+
+/// Emit `out = cond ? 1 : 0` from the live NZCV flags. Parity conditions (not representable
+/// in NZCV) produce 0 until W1-7 materializes PF from the lazy state.
+pub fn eval_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode, out: lysis.isa.arm64.ArmReg) -> () {
+    match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
+        .Some(c) => { lysis.emit.arm64.cset_w(mut b, out, c) }
+        .None => { lysis.emit.arm64.mov_imm_w(mut b, out, 0) }
+    }
+}
+
+pub fn store_rflags(mut b: lysis.emit.CodeBuf) -> () {
+    let x17 = lysis.isa.arm64.r(17)
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.mrs_nzcv(mut b, x17)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
+}
+
+pub fn load_rflags(mut b: lysis.emit.CodeBuf) -> () {
+    let x17 = lysis.isa.arm64.r(17)
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+}
+
+pub fn materialize_nzcv(mut b: lysis.emit.CodeBuf) -> () {
+    let _ = b
+}
+
+pub fn is_nzcv_cond(cc: lysis.isa.x86.CondCode) -> bool {
+    match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
+        .Some(_) => true
+        .None => false
+    }
+}

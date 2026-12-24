@@ -1,0 +1,8 @@
+/// SSE/AVX → NEON lowering seam (W1-9). Return true when this seam handled the instruction.
+namespace lysis.translate.sse
+
+pub fn translate_sse(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+    let _ = insn
+    let _ = b
+    false
+}

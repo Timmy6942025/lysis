@@ -1,0 +1,84 @@
+/// Memory lowering seam (W1-8): effective address, loads/stores, TSO ordering, push/pop,
+/// FS/GS. `translate_mem` returns true when this seam handled the instruction; the Tier-0
+/// memory helpers below are working and used by the spine fallback translator.
+namespace lysis.translate.mem
+
+pub fn translate_mem(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+    let _ = insn
+    let _ = b
+    false
+}
+
+/// Compute an x86 memory operand's effective address into `out`.
+pub fn emit_ea(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg) -> () {
+    let x17 = lysis.isa.arm64.r(17)
+    if m.rip_rel {
+        let target: i64 = rip.to_i64() + len.to_i64() + m.disp
+        lysis.emit.arm64.mov_imm_x(mut b, out, target.to_u64())
+    } else {
+        let base = lysis.isa.arm64.r(lysis.isa.x86.XReg.code(m.base))
+        if m.has_index {
+            let idx = lysis.isa.arm64.r(lysis.isa.x86.XReg.code(m.index))
+            lysis.emit.arm64.add_reg_lsl_x(mut b, out, base, idx, m.scale.to_u64())
+        } else {
+            lysis.emit.arm64.mov_reg_x(mut b, out, base)
+        }
+        if m.disp > 0 {
+            if m.disp <= 4095 {
+                lysis.emit.arm64.add_imm_x(mut b, out, out, m.disp.to_u64())
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, x17, m.disp.to_u64())
+                lysis.emit.arm64.add_reg_x(mut b, out, out, x17)
+            }
+        } else if m.disp < 0 {
+            let d = - m.disp
+            if d <= 4095 {
+                lysis.emit.arm64.sub_imm_x(mut b, out, out, d.to_u64())
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, x17, d.to_u64())
+                lysis.emit.arm64.sub_reg_x(mut b, out, out, x17)
+            }
+        }
+    }
+}
+
+/// Load `size` bytes from the x86 memory operand into `out`.
+/// `signed` sign-extends 8/16-bit loads into the 32-bit lane (`sxtb_w`/`sxth_w`); callers
+/// extending to 64 bits apply `sxtw_x` themselves.
+pub fn emit_load(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool) -> () {
+    emit_ea(mut b, m, rip, len, out)
+    if signed {
+        if size <= 1 {
+            lysis.emit.arm64.ldrb_w(mut b, out, out, 0)
+            lysis.emit.arm64.sxtb_w(mut b, out, out)
+        } else if size == 2 {
+            lysis.emit.arm64.ldrh_w(mut b, out, out, 0)
+            lysis.emit.arm64.sxth_w(mut b, out, out)
+        } else {
+            lysis.emit.arm64.ldr_w(mut b, out, out, 0)
+        }
+    } else if size == 8 {
+        lysis.emit.arm64.ldr_x(mut b, out, out, 0)
+    } else if size == 4 {
+        lysis.emit.arm64.ldr_w(mut b, out, out, 0)
+    } else if size == 2 {
+        lysis.emit.arm64.ldrh_w(mut b, out, out, 0)
+    } else {
+        lysis.emit.arm64.ldrb_w(mut b, out, out, 0)
+    }
+}
+
+/// Store `size` bytes from `src` to the x86 memory operand (plain store; W1-8 adds TSO).
+pub fn emit_store(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, size: u8) -> () {
+    let x16 = lysis.isa.arm64.r(16)
+    emit_ea(mut b, m, rip, len, x16)
+    if size == 8 {
+        lysis.emit.arm64.str_x(mut b, src, x16, 0)
+    } else if size == 4 {
+        lysis.emit.arm64.str_w(mut b, src, x16, 0)
+    } else if size == 2 {
+        lysis.emit.arm64.strh_w(mut b, src, x16, 0)
+    } else {
+        lysis.emit.arm64.strb_w(mut b, src, x16, 0)
+    }
+}

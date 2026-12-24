@@ -1,0 +1,10 @@
+/// Control-flow lowering seam (W1-10): jmp/jcc/call/ret/loop, chaining, IBTC, block epilogue.
+/// Return true when this seam handled the instruction and updated `st`.
+namespace lysis.translate.control
+
+pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+    let _ = insn
+    let _ = b
+    let _ = st
+    false
+}

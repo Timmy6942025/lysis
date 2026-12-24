@@ -169,3 +169,38 @@ test "loop: sum 1..10 using jcc = 55" {
         }
     }
 }
+
+test "seam stubs wired (decode/sse/x87/vex/translate/flags)" {
+    let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Mov
+            assert i.len == 5
+            let buf = lysis.emit.CodeBuf.new()
+            assert !lysis.translate.int.translate_int(i, mut buf)
+            assert !lysis.translate.mem.translate_mem(i, mut buf)
+            assert !lysis.translate.sse.translate_sse(i, mut buf)
+            let st = lysis.translate.TrState {
+                terminated: false
+                end: lysis.ir.EndKind.Fallthrough
+                has_exit: false
+                exit_at: 0
+                has_cond: false
+                cond_at: 0
+                cond: lysis.isa.arm64.Cond.Eq
+                cond_target: 0
+            }
+            assert !lysis.translate.control.translate_control(i, mut buf, mut st)
+        }
+        .Err(e) => assert false
+    }
+    assert lysis.decode.vex.decode_vex(code, 0x1000).is_none()
+    let pfx = lysis.isa.x86.Prefix.none()
+    assert lysis.decode.sse.decode_sse(code, 0x1000, pfx, 0, 0xB8, 1).is_none()
+    assert lysis.decode.x87.decode_x87(code, 0x1000, 0xD8, 1).is_none()
+    assert lysis.translate.flags.is_nzcv_cond(.E)
+    assert !lysis.translate.flags.is_nzcv_cond(.P)
+    let buf2 = lysis.emit.CodeBuf.new()
+    lysis.translate.flags.eval_cond(mut buf2, .E, lysis.isa.arm64.r(0))
+    assert buf2.len() == 4
+}

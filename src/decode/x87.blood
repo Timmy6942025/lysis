@@ -1,0 +1,11 @@
+/// x87 FPU decoder seam (W1-4). Called from the legacy decoder for opcodes 0xD8..0xDF;
+/// `pos` is the offset after the opcode byte. Return `.Some(result)` when handled.
+namespace lysis.decode.x87
+
+pub fn decode_x87(code: [u8], rip: u64, opcode: u8, pos: u64) -> Option<lysis.ir.DecodeResult> {
+    let _ = code
+    let _ = rip
+    let _ = opcode
+    let _ = pos
+    .None
+}
