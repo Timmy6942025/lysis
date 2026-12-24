@@ -277,8 +277,7 @@ priv fn restore_r22(mut b: lysis.emit.CodeBuf) {
 
 /// Clear the W1-7 lazy EFLAGS kind to NONE so consumers read the live NZCV this seam wrote.
 pub fn clear_kind(mut b: lysis.emit.CodeBuf) {
-    lysis.emit.arm64.mov_imm_w(mut b, x16(), 0)
-    lysis.emit.arm64.str_x(mut b, x16(), lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
 }
 
 /// out = zero-extended width-w low bits of a guest register.
@@ -638,7 +637,6 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
     let k = flag_kind(op)
     match n.ops[0] {
         .Reg(rd) => {
-            let d = xr(rd)
             save_r19(mut b)
             save_r20(mut b)
             save_r21(mut b)
@@ -651,7 +649,7 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
                 restore_r19(mut b)
                 return false
             }
-            read_reg(mut b, x16(), d, w)
+            read_reg_any(mut b, x16(), rd, w)
             lysis.emit.arm64.mov_reg_x(mut b, x20(), x16())
             lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
             if !apply_alu(mut b, op, w, x16(), x17()) {
@@ -662,7 +660,7 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
             }
             lysis.emit.arm64.mov_reg_x(mut b, x19(), x16())
             if !is_cmp {
-                write_reg(mut b, d, x19(), w)
+                write_reg_any(mut b, rd, x19(), w)
             }
             lysis.translate.flags.record(mut b, k, x19(), x20(), x21(), w)
             restore_r21(mut b)
@@ -674,7 +672,6 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
             match n.ops[1] {
                 .Mem(_) => false,
                 .Reg(rs) => {
-                    let s = xr(rs)
                     save_r19(mut b)
                     save_r20(mut b)
                     save_r21(mut b)
@@ -682,7 +679,7 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
                         prepare_carry(mut b, op == .Sbb)
                     }
                     load_mem(mut b, m, n.rip, n.len, x16(), w)
-                    read_reg(mut b, x17(), s, w)
+                    read_reg_any(mut b, x17(), rs, w)
                     lysis.emit.arm64.mov_reg_x(mut b, x20(), x16())
                     lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
                     if !apply_alu(mut b, op, w, x16(), x17()) {
@@ -1447,16 +1444,24 @@ priv fn cmov_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
         restore_r19(mut b)
         return false
     }
+    // CMOV must not disturb the flags: keep NZCV in X17 across the 0/1 test.
+    lysis.emit.arm64.mrs_nzcv(mut b, x17())
     lysis.emit.arm64.cmp_reg_w(mut b, x19(), lysis.isa.arm64.xzr())
     if w == 8 {
         lysis.emit.arm64.csel_x(mut b, dst, x16(), dst, lysis.isa.arm64.Cond.Ne)
     } else if w == 4 {
         lysis.emit.arm64.csel_w(mut b, dst, x16(), dst, lysis.isa.arm64.Cond.Ne)
     } else {
+        lysis.emit.arm64.str_x_pre(mut b, x17(), lysis.isa.arm64.sp(), -16)
         read_reg(mut b, x17(), dst, 2)
         lysis.emit.arm64.csel_w(mut b, x17(), x16(), x17(), lysis.isa.arm64.Cond.Ne)
         write_reg(mut b, dst, x17(), 2)
+        lysis.emit.arm64.msr_nzcv(mut b, x17())
+        lysis.emit.arm64.ldr_x_post(mut b, x17(), lysis.isa.arm64.sp(), 16)
+        restore_r19(mut b)
+        return true
     }
+    lysis.emit.arm64.msr_nzcv(mut b, x17())
     restore_r19(mut b)
     true
 }
@@ -2117,6 +2122,8 @@ priv fn rotate_carry_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_left: bo
     if w != 1 && w != 2 && w != 4 && w != 8 {
         return false
     }
+    lysis.translate.flags.store_rflags(mut b)
+    lysis.translate.flags.load_rflags(mut b)
     let skip_zero = false
     let is_zero_imm = false
     if !shift_count(mut b, n, w, mut skip_zero, mut is_zero_imm) {
@@ -3100,7 +3107,7 @@ priv fn double_shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_left: bo
     true
 }
 
-pub fn translate_int(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
     if b.remaining() < 512 {
         return false
     }
@@ -3207,4 +3214,497 @@ pub fn translate_int(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
         .Cpuid => cpuid_op(mut b),
         _ => false,
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// W3-1 fast Tier-1 lowering: direct guest-register ALU ops with live NZCV and a
+// deferred flags record (flushed by mod.blood only when a consumer/exit needs it).
+// ---------------------------------------------------------------------------
+
+priv fn pending_store(mut b: lysis.emit.CodeBuf, src: lysis.isa.arm64.ArmReg, off: u64) {
+    lysis.emit.arm64.str_x(mut b, src, lysis.isa.arm64.r(28), off)
+}
+
+priv fn pending_store_w(mut b: lysis.emit.CodeBuf, src: lysis.isa.arm64.ArmReg, w: u8, off: u64) {
+    if w == 4 {
+        lysis.emit.arm64.mov_reg_w(mut b, x17(), src)
+        pending_store(mut b, x17(), off)
+    } else {
+        pending_store(mut b, src, off)
+    }
+}
+
+priv fn pending_store_imm(mut b: lysis.emit.CodeBuf, w: u8, v: u64, off: u64) {
+    let t = x16()
+    if w == 8 {
+        lysis.emit.arm64.mov_imm_x(mut b, t, v)
+    } else {
+        lysis.emit.arm64.mov_imm_w(mut b, t, v.to_u32())
+    }
+    pending_store(mut b, t, off)
+}
+
+/// Emit the deferred lazy record: classic kind (1..9), result, lhs, rhs.
+pub fn flush_pending(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
+    flush_core(mut b, mut st)
+}
+
+/// Fallback alias kept for callers that drive the lazy state machine directly.
+pub fn flush_pending_lazy(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
+    flush_core(mut b, mut st)
+}
+
+priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
+    if !st.fl_pending {
+        return
+    }
+    st.fl_pending = false
+    let z = lysis.isa.arm64.r(28)
+    let t = x16()
+    let u = x17()
+    let w = st.fl_w
+    let kbyte: u64 = st.fl_op.to_u64() | (w.to_u64() << 8)
+    lysis.emit.arm64.mov_imm_x(mut b, t, kbyte)
+    lysis.emit.arm64.str_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
+    let d = lysis.isa.arm64.ArmReg(st.fl_dst)
+    let op = st.fl_op
+    let has_reg = st.fl_rhs_reg != 255
+    let rhsr = if has_reg { lysis.isa.arm64.ArmReg(st.fl_rhs_reg) } else { lysis.isa.arm64.r(0) }
+    let iv = st.fl_rhs_imm
+    if op == 3 {
+        pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_RESULT)
+        pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_LHS)
+        lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), z, lysis.runtime.OFF_FLAGS_RHS)
+    } else if op == 4 || op == 5 {
+        pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_RESULT)
+        if w == 4 {
+            if op == 4 {
+                lysis.emit.arm64.sub_imm_w(mut b, u, d, 1)
+            } else {
+                lysis.emit.arm64.add_imm_w(mut b, u, d, 1)
+            }
+        } else {
+            if op == 4 {
+                lysis.emit.arm64.sub_imm_x(mut b, u, d, 1)
+            } else {
+                lysis.emit.arm64.add_imm_x(mut b, u, d, 1)
+            }
+        }
+        pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_LHS)
+        pending_store_imm(mut b, w, 1, lysis.runtime.OFF_FLAGS_RHS)
+    } else if op == 1 {
+        // ADD: d holds the result, lhs = d - rhs
+        pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_RESULT)
+        if has_reg {
+            if w == 4 {
+                lysis.emit.arm64.sub_reg_w(mut b, u, d, rhsr)
+            } else {
+                lysis.emit.arm64.sub_reg_x(mut b, u, d, rhsr)
+            }
+            pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_LHS)
+            pending_store_w(mut b, rhsr, w, lysis.runtime.OFF_FLAGS_RHS)
+        } else {
+            if w == 4 {
+                lysis.emit.arm64.mov_imm_w(mut b, t, iv.to_u32())
+                lysis.emit.arm64.sub_reg_w(mut b, u, d, t)
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, t, iv)
+                lysis.emit.arm64.sub_reg_x(mut b, u, d, t)
+            }
+            pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_LHS)
+            pending_store_imm(mut b, w, iv, lysis.runtime.OFF_FLAGS_RHS)
+        }
+    } else if op == 2 {
+        // SUB: d holds the result, lhs = d + rhs
+        pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_RESULT)
+        if has_reg {
+            if w == 4 {
+                lysis.emit.arm64.add_reg_w(mut b, u, d, rhsr)
+            } else {
+                lysis.emit.arm64.add_reg_x(mut b, u, d, rhsr)
+            }
+            pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_LHS)
+            pending_store_w(mut b, rhsr, w, lysis.runtime.OFF_FLAGS_RHS)
+        } else {
+            if w == 4 {
+                lysis.emit.arm64.mov_imm_w(mut b, t, iv.to_u32())
+                lysis.emit.arm64.add_reg_w(mut b, u, d, t)
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, t, iv)
+                lysis.emit.arm64.add_reg_x(mut b, u, d, t)
+            }
+            pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_LHS)
+            pending_store_imm(mut b, w, iv, lysis.runtime.OFF_FLAGS_RHS)
+        }
+    } else {
+        // CMP (6) / TEST (7): d is the unchanged left operand
+        if has_reg {
+            if op == 6 {
+                if w == 4 {
+                    lysis.emit.arm64.sub_reg_w(mut b, u, d, rhsr)
+                } else {
+                    lysis.emit.arm64.sub_reg_x(mut b, u, d, rhsr)
+                }
+            } else {
+                if w == 4 {
+                    lysis.emit.arm64.and_reg_w(mut b, u, d, rhsr)
+                } else {
+                    lysis.emit.arm64.and_reg_x(mut b, u, d, rhsr)
+                }
+            }
+            pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_RESULT)
+            pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_LHS)
+            pending_store_w(mut b, rhsr, w, lysis.runtime.OFF_FLAGS_RHS)
+        } else {
+            if w == 4 {
+                lysis.emit.arm64.mov_imm_w(mut b, t, iv.to_u32())
+                if op == 6 {
+                    lysis.emit.arm64.sub_reg_w(mut b, u, d, t)
+                } else {
+                    lysis.emit.arm64.and_reg_w(mut b, u, d, t)
+                }
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, t, iv)
+                if op == 6 {
+                    lysis.emit.arm64.sub_reg_x(mut b, u, d, t)
+                } else {
+                    lysis.emit.arm64.and_reg_x(mut b, u, d, t)
+                }
+            }
+            pending_store_w(mut b, u, w, lysis.runtime.OFF_FLAGS_RESULT)
+            pending_store_w(mut b, d, w, lysis.runtime.OFF_FLAGS_LHS)
+            pending_store_imm(mut b, w, iv, lysis.runtime.OFF_FLAGS_RHS)
+        }
+    }
+    if st.fl_op == 4 || st.fl_op == 5 {
+        // Lazy INC/DEC expects the preserved CF in RFLAGS bit 0.
+        lysis.emit.arm64.mrs_nzcv(mut b, t)
+        lysis.emit.arm64.lsr_imm_x(mut b, t, t, 29)
+        lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+        lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+        if !st.fl_pos {
+            lysis.emit.arm64.mvn_x(mut b, t, t)
+            lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+            lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+        }
+        lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_RFLAGS)
+        lysis.emit.arm64.lsr_imm_x(mut b, u, u, 1)
+        lysis.emit.arm64.lsl_imm_x(mut b, u, u, 1)
+        lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+        lysis.emit.arm64.str_x(mut b, u, z, lysis.runtime.OFF_RFLAGS)
+    }
+}
+
+
+/// True when a Jcc can be lowered directly from the live NZCV for this condition/state.
+pub fn can_fast_jcc(cc: lysis.isa.x86.CondCode, st: lysis.translate.TrState) -> bool {
+    if !st.nzcv_valid {
+        return false
+    }
+    match cc {
+        .P => false
+        .Np => false
+        .B => true
+        .Ae => true
+        .Be => !st.cf_pos
+        .A => !st.cf_pos
+        _ => lysis.translate.flags.is_nzcv_cond(cc)
+    }
+}
+
+/// Fast Jcc: mirrors control.blood's emit_cond_exit (chain budget + patchable exit/taken slots)
+/// but branches on the live NZCV without clobbering it, so flags survive across the branch.
+pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+    let rel = match insn.ops[0] {
+        .Rel(x) => x,
+        _ => return false,
+    }
+    if !can_fast_jcc(insn.cc, st) {
+        return false
+    }
+    let fall = insn.rip + insn.len.to_u64()
+    let target = (fall.to_i64() + rel).to_u64()
+    let cond = match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(insn.cc)) {
+        .Some(c) => {
+            if st.cf_pos {
+                if insn.cc == .B {
+                    lysis.isa.arm64.Cond.Cs
+                } else if insn.cc == .Ae {
+                    lysis.isa.arm64.Cond.Cc
+                } else {
+                    c
+                }
+            } else {
+                c
+            }
+        }
+        .None => return false,
+    }
+    let x16 = x16()
+    let x17 = x17()
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    st.cond_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, cond, 0)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.slow_a = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    let taken = b.len()
+    lysis.emit.arm64.b_cond_patch(mut b, st.cond_at, cond, taken)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    st.taken_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.slow_b = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.cond_target = taken
+    st.has_cond = true
+    st.has_exit = true
+    st.cond = cond
+    st.end = lysis.ir.EndKind.Branch(target, fall)
+    st.terminated = true
+    true
+}
+
+priv fn set_pending(
+    mut st: lysis.translate.TrState,
+    op: u8,
+    w: u8,
+    d: lysis.isa.arm64.ArmReg,
+    rhs_reg: u64,
+    rhs_imm: u64,
+    pos: bool,
+) {
+    st.fl_pending = true
+    st.fl_op = op
+    st.fl_w = w
+    let dv: u64 = d
+    st.fl_dst = dv
+    st.fl_rhs_reg = rhs_reg
+    st.fl_rhs_imm = rhs_imm
+    st.fl_pos = pos
+    st.nzcv_valid = true
+    st.cf_pos = pos
+}
+
+/// Direct lowering for 32/64-bit Add/Sub/And/Or/Xor/Cmp/Test with a register or immediate
+/// right operand. Leaves NZCV live with the x86 meaning (CF polarity tracked in the pending
+/// kind) and defers the lazy operand record.
+priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, mut st: lysis.translate.TrState) -> bool {
+    let w = n.prefix.op_size
+    if w != 4 && w != 8 {
+        return false
+    }
+    if n.prefix.lock {
+        return false
+    }
+    let rd = match n.ops[0] {
+        .Reg(x) => x,
+        _ => return false,
+    }
+    let d = xr(rd)
+    let zr = lysis.isa.arm64.xzr()
+    let x17r = x17()
+    let k = flag_kind(op)
+    let pos = !(op == .Sub || op == .Cmp)
+    let is_logic = op == .And || op == .Or || op == .Xor || op == .Test
+    let rhs_reg: u64 = 255
+    let rhs_imm: u64 = 0
+    match n.ops[1] {
+        .Reg(rs) => {
+            if rs == rd {
+                return false
+            }
+            let s = xr(rs)
+            if op == .Add {
+                if w == 8 { lysis.emit.arm64.adds_reg_x(mut b, d, d, s) } else { lysis.emit.arm64.adds_reg_w(mut b, d, d, s) }
+            } else if op == .Sub {
+                if w == 8 { lysis.emit.arm64.subs_reg_x(mut b, d, d, s) } else { lysis.emit.arm64.subs_reg_w(mut b, d, d, s) }
+            } else if op == .Cmp {
+                if w == 8 { lysis.emit.arm64.subs_reg_x(mut b, zr, d, s) } else { lysis.emit.arm64.subs_reg_w(mut b, zr, d, s) }
+            } else if op == .And {
+                if w == 8 { lysis.emit.arm64.ands_reg_x(mut b, d, d, s) } else { lysis.emit.arm64.ands_reg_w(mut b, d, d, s) }
+            } else if op == .Test {
+                if w == 8 { lysis.emit.arm64.ands_reg_x(mut b, zr, d, s) } else { lysis.emit.arm64.ands_reg_w(mut b, zr, d, s) }
+            } else if op == .Or {
+                if w == 8 {
+                    lysis.emit.arm64.orr_reg_x(mut b, d, d, s)
+                    lysis.emit.arm64.tst_reg_x(mut b, d, d)
+                } else {
+                    lysis.emit.arm64.orr_reg_w(mut b, d, d, s)
+                    lysis.emit.arm64.tst_reg_w(mut b, d, d)
+                }
+            } else {
+                if w == 8 {
+                    lysis.emit.arm64.eor_reg_x(mut b, d, d, s)
+                    lysis.emit.arm64.tst_reg_x(mut b, d, d)
+                } else {
+                    lysis.emit.arm64.eor_reg_w(mut b, d, d, s)
+                    lysis.emit.arm64.tst_reg_w(mut b, d, d)
+                }
+            }
+            let sv: u64 = s
+            set_pending(mut st, k, w, d, sv, 0, pos)
+            true
+        }
+        .Imm(v) => {
+            let uv = mask_w(v.to_u64(), w)
+            if op == .Add {
+                if v >= 0 && v <= 4095 {
+                    if w == 8 { lysis.emit.arm64.adds_imm_x(mut b, d, d, v.to_u64()) } else { lysis.emit.arm64.adds_imm_w(mut b, d, d, v.to_u64()) }
+                } else if v < 0 && v >= -4095 {
+                    let a = (0 - v).to_u64()
+                    if w == 8 { lysis.emit.arm64.subs_imm_x(mut b, d, d, a) } else { lysis.emit.arm64.subs_imm_w(mut b, d, d, a) }
+                } else {
+                    if w == 8 {
+                        lysis.emit.arm64.mov_imm_x(mut b, x17r, uv)
+                        lysis.emit.arm64.adds_reg_x(mut b, d, d, x17r)
+                    } else {
+                        lysis.emit.arm64.mov_imm_w(mut b, x17r, uv.to_u32())
+                        lysis.emit.arm64.adds_reg_w(mut b, d, d, x17r)
+                    }
+                }
+            } else if op == .Sub || op == .Cmp {
+                let dest = if op == .Cmp { zr } else { d }
+                if v >= 0 && v <= 4095 {
+                    if w == 8 { lysis.emit.arm64.subs_imm_x(mut b, dest, d, v.to_u64()) } else { lysis.emit.arm64.subs_imm_w(mut b, dest, d, v.to_u64()) }
+                } else if v < 0 && v >= -4095 {
+                    let a = (0 - v).to_u64()
+                    if w == 8 { lysis.emit.arm64.adds_imm_x(mut b, dest, d, a) } else { lysis.emit.arm64.adds_imm_w(mut b, dest, d, a) }
+                } else {
+                    if w == 8 {
+                        lysis.emit.arm64.mov_imm_x(mut b, x17r, uv)
+                        lysis.emit.arm64.subs_reg_x(mut b, dest, d, x17r)
+                    } else {
+                        lysis.emit.arm64.mov_imm_w(mut b, x17r, uv.to_u32())
+                        lysis.emit.arm64.subs_reg_w(mut b, dest, d, x17r)
+                    }
+                }
+            } else {
+                // logical/test with immediate
+                if w == 8 {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17r, uv)
+                } else {
+                    lysis.emit.arm64.mov_imm_w(mut b, x17r, uv.to_u32())
+                }
+                if op == .And {
+                    if w == 8 { lysis.emit.arm64.ands_reg_x(mut b, d, d, x17r) } else { lysis.emit.arm64.ands_reg_w(mut b, d, d, x17r) }
+                } else if op == .Test {
+                    if w == 8 { lysis.emit.arm64.ands_reg_x(mut b, zr, d, x17r) } else { lysis.emit.arm64.ands_reg_w(mut b, zr, d, x17r) }
+                } else if op == .Or {
+                    if w == 8 {
+                        lysis.emit.arm64.orr_reg_x(mut b, d, d, x17r)
+                        lysis.emit.arm64.tst_reg_x(mut b, d, d)
+                    } else {
+                        lysis.emit.arm64.orr_reg_w(mut b, d, d, x17r)
+                        lysis.emit.arm64.tst_reg_w(mut b, d, d)
+                    }
+                } else {
+                    if w == 8 {
+                        lysis.emit.arm64.eor_reg_x(mut b, d, d, x17r)
+                        lysis.emit.arm64.tst_reg_x(mut b, d, d)
+                    } else {
+                        lysis.emit.arm64.eor_reg_w(mut b, d, d, x17r)
+                        lysis.emit.arm64.tst_reg_w(mut b, d, d)
+                    }
+                }
+            }
+            let _ = is_logic
+            rhs_imm = uv
+            set_pending(mut st, k, w, d, rhs_reg, rhs_imm, pos)
+            true
+        }
+        _ => false,
+    }
+}
+
+/// INC/DEC fast path: preserves CF from the current live NZCV and updates the rest.
+priv fn fast_incdec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_dec: bool, mut st: lysis.translate.TrState) -> bool {
+    let w = n.prefix.op_size
+    if w != 4 && w != 8 {
+        return false
+    }
+    if n.prefix.lock || !st.nzcv_valid {
+        return false
+    }
+    let rd = match n.ops[0] {
+        .Reg(x) => x,
+        _ => return false,
+    }
+    let d = xr(rd)
+    let old_pos = st.cf_pos
+    lysis.emit.arm64.mrs_nzcv(mut b, x16())
+    if w == 8 {
+        if is_dec { lysis.emit.arm64.subs_imm_x(mut b, d, d, 1) } else { lysis.emit.arm64.adds_imm_x(mut b, d, d, 1) }
+    } else {
+        if is_dec { lysis.emit.arm64.subs_imm_w(mut b, d, d, 1) } else { lysis.emit.arm64.adds_imm_w(mut b, d, d, 1) }
+    }
+    lysis.emit.arm64.mrs_nzcv(mut b, x17())
+    lysis.emit.arm64.lsr_imm_x(mut b, x16(), x16(), 29)
+    lysis.emit.arm64.lsl_imm_x(mut b, x16(), x16(), 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, x16(), x16(), 63)
+    bfm_x(mut b, x17(), x16(), 29, 1)
+    lysis.emit.arm64.msr_nzcv(mut b, x17())
+    let opk: u8 = if is_dec { 5 } else { 4 }
+    set_pending(mut st, opk, w, d, 255, 1, old_pos)
+    true
+}
+
+/// Tier-1 integer lowering with deferred flag state (called from translate_block).
+pub fn translate_int_ex(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+    if b.remaining() < 512 {
+        return false
+    }
+    if insn.prefix.lock {
+        return false
+    }
+    match insn.op {
+        .Add => { if fast_alu(mut b, insn, .Add, mut st) { return true } }
+        .Sub => { if fast_alu(mut b, insn, .Sub, mut st) { return true } }
+        .And => { if fast_alu(mut b, insn, .And, mut st) { return true } }
+        .Or => { if fast_alu(mut b, insn, .Or, mut st) { return true } }
+        .Xor => { if fast_alu(mut b, insn, .Xor, mut st) { return true } }
+        .Cmp => { if fast_alu(mut b, insn, .Cmp, mut st) { return true } }
+        .Test => { if fast_alu(mut b, insn, .Test, mut st) { return true } }
+        .Inc => { if fast_incdec(mut b, insn, false, mut st) { return true } }
+        .Dec => { if fast_incdec(mut b, insn, true, mut st) { return true } }
+        _ => {}
+    }
+    translate_int_slow(insn, mut b)
+}
+
+priv fn fresh_state() -> lysis.translate.TrState {
+    lysis.translate.TrState {
+        terminated: false
+        end: lysis.ir.EndKind.Fallthrough
+        has_exit: false
+        exit_at: 0
+        has_cond: false
+        cond_at: 0
+        cond: lysis.isa.arm64.Cond.Eq
+        cond_target: 0
+        taken_at: 0
+        slow_a: 0
+        slow_b: 0
+        chain_fall: false
+        fall_rip: 0
+    }
+}
+
+/// Standalone single-instruction lowering (tests / direct callers): flushes the deferred
+/// flag record so the Cpu state is complete even without a surrounding block.
+pub fn translate_int(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+    let st = fresh_state()
+    let handled = translate_int_ex(insn, mut b, mut st)
+    flush_pending(mut b, mut st)
+    handled
 }
