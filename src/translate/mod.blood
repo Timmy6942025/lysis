@@ -49,6 +49,8 @@ pub struct TrState {
     // W4-2: last known constant in guest RAX (for inline syscall number matching).
     pub rax_known: bool = false
     pub rax_val: u64 = 0
+    // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
+    pub win_abi: bool = false
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -60,8 +62,17 @@ priv fn rx(i: u64) -> lysis.isa.arm64.ArmReg {
 }
 
 pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
+    translate_block_abi(code, rip, mut buf, false)
+}
+
+pub fn translate_block_win(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
+    translate_block_abi(code, rip, mut buf, true)
+}
+
+priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, win_abi: bool) -> BlockResult needs { lysis.ffi.Libc } {
     buf.clear()
     let st = TrState {
+        win_abi: win_abi
         terminated: false
         end: lysis.ir.EndKind.Fallthrough
         has_exit: false
@@ -76,7 +87,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
         chain_fall: false
         fall_rip: 0
     }
-    emit_prologue(mut buf)
+    emit_prologue(mut buf, win_abi)
     lysis.translate.sse.emit_v_prologue(mut buf)
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
@@ -232,6 +243,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), rx(28), i * 8)
     }
+    if !st.win_abi { lysis.emit.arm64.str_x(mut buf, rx(23), rx(28), lysis.runtime.OFF_CHAIN_BUDGET) }
     lysis.emit.arm64.mrs_nzcv(mut buf, rx(17))
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), lysis.runtime.OFF_RIP)
@@ -239,6 +251,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     lysis.emit.arm64.ldr_x_post(mut buf, rx(21), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(20), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(19), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(23), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(28), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ret_default(mut buf)
     if st.has_exit {
@@ -273,11 +286,17 @@ priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u
     // W2-9: chainable split block (budget check + exit slot + epilogue slow slot).
     let x17 = rx(17)
     let x28 = rx(28)
+    let x23 = rx(23)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), next_rip)
-    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
-    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    if st.win_abi {
+        lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+        lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+        lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+        lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    } else {
+        lysis.emit.arm64.sub_imm_x(mut b, x23, x23, 1)
+        lysis.emit.arm64.cbz_x_here(mut b, x23, 8)
+    }
     st.exit_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.slow_a = b.len()
@@ -289,7 +308,7 @@ priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u
     st.terminated = true
 }
 
-priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
+priv fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     let x0 = rx(0)
     let x16 = rx(16)
     let x17 = rx(17)
@@ -301,6 +320,8 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
     }
     lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
+    lysis.emit.arm64.str_x_pre(mut b, rx(23), lysis.isa.arm64.sp(), -16)
+    if !win_abi { lysis.emit.arm64.ldr_x(mut b, rx(23), x28, lysis.runtime.OFF_CHAIN_BUDGET) }
     lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.str_x_pre(mut b, rx(20), lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.str_x_pre(mut b, rx(21), lysis.isa.arm64.sp(), -16)
