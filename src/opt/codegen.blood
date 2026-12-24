@@ -921,6 +921,9 @@ priv fn fast_movd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is64: bool) -> bo
     match n.ops[0] {
         .Xmm(dv) => {
             let d: u32 = dv.to_u32() & 31
+            if lysis.translate.sse.emit_movd_mem_vec(mut b, n, d.to_u64(), is64) {
+                return true
+            }
             b.emit32(0x6F00_E400u32 | d)
             match n.ops[1] {
                 .Mem(m) => {
