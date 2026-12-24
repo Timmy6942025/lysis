@@ -2,11 +2,11 @@
 /// `tools/win/gen_registry.py`; do not edit by hand.
 namespace lysis.win32
 
-pub const API_COUNT: u64 = 439
-pub const API_REAL_COUNT: u64 = 344
+pub const API_COUNT: u64 = 466
+pub const API_REAL_COUNT: u64 = 371
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 439] = [
+const IMPORT_NAMES: [str; 466] = [
     "init"
     "set_main"
     "set_args"
@@ -351,6 +351,33 @@ const IMPORT_NAMES: [str; 439] = [
     "localeconv"
     "setlocale"
     "rand_s"
+    "StretchDIBits"
+    "SwapBuffers"
+    "RegisterClassExA"
+    "AdjustWindowRect"
+    "DefWindowProcA"
+    "TranslateMessage"
+    "DispatchMessageA"
+    "PostQuitMessage"
+    "SetWindowTextA"
+    "MessageBoxW"
+    "tolower"
+    "toupper"
+    "isspace"
+    "strrchr"
+    "strstr"
+    "_stricmp"
+    "_strnicmp"
+    "atoi"
+    "atof"
+    "_mkdir"
+    "rename"
+    "_fpreset"
+    "_set_invalid_parameter_handler"
+    "__stdio_common_vsscanf"
+    "putchar"
+    "puts"
+    "fseek"
     "GetEnvironmentVariableA"
     "SetCurrentDirectoryW"
     "FindClose"
@@ -448,7 +475,7 @@ const IMPORT_NAMES: [str; 439] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 439] = [
+const EXPORT_SYMBOLS: [str; 466] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"
@@ -793,6 +820,33 @@ const EXPORT_SYMBOLS: [str; 439] = [
     "lysis_win_localeconv"
     "lysis_win_setlocale"
     "lysis_win_rand_s"
+    "lysis_win_StretchDIBits"
+    "lysis_win_SwapBuffers"
+    "lysis_win_RegisterClassExA"
+    "lysis_win_AdjustWindowRect"
+    "lysis_win_DefWindowProcA"
+    "lysis_win_TranslateMessage"
+    "lysis_win_DispatchMessageA"
+    "lysis_win_PostQuitMessage"
+    "lysis_win_SetWindowTextA"
+    "lysis_win_MessageBoxW"
+    "lysis_win_tolower"
+    "lysis_win_toupper"
+    "lysis_win_isspace"
+    "lysis_win_strrchr"
+    "lysis_win_strstr"
+    "lysis_win__stricmp"
+    "lysis_win__strnicmp"
+    "lysis_win_atoi"
+    "lysis_win_atof"
+    "lysis_win__mkdir"
+    "lysis_win_rename"
+    "lysis_win__fpreset"
+    "lysis_win__set_invalid_parameter_handler"
+    "lysis_win___stdio_common_vsscanf"
+    "lysis_win_putchar"
+    "lysis_win_puts"
+    "lysis_win_fseek"
     "stub_GetEnvironmentVariableA"
     "stub_SetCurrentDirectoryW"
     "stub_FindClose"
@@ -1060,9 +1114,9 @@ pub fn resolve_api_trampoline(tramp_base: u64, name: str) -> Option<u64> {
     }
 }
 
-/// Dispatch API `id` with MS x64 integer arguments `a[0..8]` (already marshalled from
+/// Dispatch API `id` with MS x64 integer arguments `a[0..16]` (already marshalled from
 /// guest RCX/RDX/R8/R9 + stack by the runner). Returns the value for guest RAX.
-pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
     if id >= API_REAL_COUNT { return stub_call(id - API_REAL_COUNT, mut st, a) }
     match id {
         0 => api_init(mut st).to_u64()
@@ -1348,10 +1402,10 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi
         280 => api_dx_32(a[0], a[1].to_i64(), a[2].to_i32())
         281 => api_dx_33(a[0], a[1], a[2].to_u32())
         282 => api_dx_34(a[0], a[1], a[2].to_u32())
-        283 => api_dx_35(a[0], a[1])
+        283 => api_dx_35(mut st, a[0], a[1])
         284 => api_dx_36(a[0], a[1])
         285 => api_dx_37(a[0], a[1])
-        286 => api_dx_38(a[0])
+        286 => api_dx_38(mut st, a[0])
         287 => api_dx_39(a[0])
         288 => api_dx_40(a[0].to_u32(), a[1])
         289 => api_dx_41(a[0], a[1])
@@ -1409,6 +1463,33 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi
         341 => api_dx_93(st)
         342 => api_dx_94(st, a[0].to_u32(), a[1])
         343 => api_dx_95(a[0])
+        344 => api_dx_stretchdibits(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5].to_i32(), a[6].to_i32(), a[7].to_i32(), a[8].to_i32(), a[9], a[10], a[11].to_u32(), a[12].to_u32())
+        345 => api_dx_swapbuffers(a[0])
+        346 => api_dx_registerclassexa(a[0])
+        347 => api_dx_adjustwindowrect(a[0], a[1].to_u32(), a[2].to_u32())
+        348 => api_dx_defwindowproca(a[0], a[1].to_u32(), a[2], a[3])
+        349 => api_dx_translatemessage(a[0])
+        350 => api_dx_dispatchmessagea(a[0])
+        351 => { api_dx_postquitmessage(a[0].to_u32()); 0 }
+        352 => api_dx_setwindowtexta(a[0], a[1])
+        353 => api_dx_messageboxw(a[0], a[1], a[2], a[3].to_u32())
+        354 => api_dx_tolower(a[0].to_u32())
+        355 => api_dx_toupper(a[0].to_u32())
+        356 => api_dx_isspace(a[0].to_u32())
+        357 => api_dx_strrchr(a[0], a[1].to_u32())
+        358 => api_dx_strstr(a[0], a[1])
+        359 => api_dx_stricmp(a[0], a[1])
+        360 => api_dx_strnicmp(a[0], a[1], a[2])
+        361 => api_dx_atoi(a[0])
+        362 => api_dx_atof(a[0])
+        363 => api_dx_mkdir(a[0])
+        364 => api_dx_rename(a[0], a[1])
+        365 => { api_dx_fpreset(); 0 }
+        366 => api_dx_setiph(a[0])
+        367 => api_dx_vsscanf(a[0], a[1], a[2])
+        368 => api_dx_putchar(a[0].to_u32())
+        369 => api_dx_puts(a[0])
+        370 => api_dx_fseek(a[0], a[1].to_i32(), a[2].to_i32())
         _ => 0
     }
 }

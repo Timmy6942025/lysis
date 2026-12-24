@@ -148,7 +148,7 @@ priv fn read_ms_args16(cpu: lysis.runtime.Cpu) -> [u64; 16] needs { std.Unsafe }
 
 /// Call one Win32 export. `GetProcAddress` is resolved against the same registry so a
 /// dynamically fetched kernel32/ntdll symbol returns its trampoline rather than a stub.
-priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc, std.Unsafe } {
+priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 16], tramp_base: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc, std.Unsafe } {
     if api_import_name(idx) == "GetProcAddress" {
         if a[1] >= 0x10000 {
             let name = lysis.ffi.raw_read_cstr(a[1], 256)
@@ -218,6 +218,8 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
     }
     if nm == "Sleep" || nm == "SleepEx" {
         let ms = a[0].to_u32()
+        if ms > 0 { lysis.ffi.WinMem.sleep_ns(ms.to_u64() * 1_000_000) }
+        return 0
         if st.wait_phase == 1 && st.wait_kind == 5 {
             if lysis.ffi.WinMem.now_ns() >= st.wait_d { return 0 }
             st.yield_req = 1
@@ -237,7 +239,7 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
             lysis.runtime.write_mem_u64(vbase + k * 8, a[k + 1])
             k += 1
         }
-        let b: [u64; 8] = [a[0], vbase, 7, 0, 0, 0, 0, 0]
+        let b: [u64; 16] = [a[0], vbase, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         return api_call(idx, mut st, b)
     }
     api_call(idx, mut st, a)
@@ -493,7 +495,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             cpu.set_rip(retaddr)
         } else if rip >= tramp_base && rip < vk_base {
             let idx = (rip - tramp_base) / API_STRIDE
-            let args = read_ms_args(cpu)
+            let args = read_ms_args16(cpu)
             let ret = if idx >= API_COUNT { unimplemented_calls += 1; 0 } else { dispatch_api(idx, mut st, args, tramp_base) }
             api_calls += 1
             if trace {

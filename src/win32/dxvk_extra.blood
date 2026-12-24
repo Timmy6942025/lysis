@@ -124,49 +124,306 @@ pub fn dx_create_compatible_dc(hdc: u64) -> u64 { let _ = hdc; 0 }
 
 pub const DX_IOB_BASE: u64 = 8192
 
-pub fn dx_acrt_iob_func(st: WinState, idx: u64) -> u64 {
-    st.scratch + DX_IOB_BASE + (idx & 3) * 64
+pub const DX_STRM_MAGIC: u32 = 0x5354524D
+
+pub fn dx_acrt_iob_func(st: WinState, idx: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let cell = st.scratch + DX_IOB_BASE + (idx & 3) * 64
+    if r32(cell + 8) != DX_STRM_MAGIC {
+        w32(cell, idx.to_u32())
+        w32(cell + 8, DX_STRM_MAGIC)
+    }
+    cell
 }
 
-pub fn dx_stdio_common_vfprintf(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 {
-    let _ = options; let _ = stream; let _ = fmt; let _ = locale; let _ = va
-    0
+priv fn dx_strm_fd(stream: u64) -> i32 needs { lysis.ffi.WinMem } {
+    if stream == 0 { return -1 }
+    r32(stream).to_i32()
+}
+
+priv fn dx_push_dec(mut b: std.bytes.Bytes, v: u64) {
+    if v == 0 { b.push_byte(48u8); return }
+    let buf: [u8; 24] = [0u8; 24]
+    let n: u64 = 0
+    let x = v
+    while x > 0 {
+        buf[n] = (48u64 + (x % 10)).to_u8()
+        x = x / 10
+        n += 1
+    }
+    while n > 0 {
+        n -= 1
+        b.push_byte(buf[n])
+    }
+}
+
+priv fn dx_push_hex(mut b: std.bytes.Bytes, v: u64) {
+    if v == 0 { b.push_byte(48u8); return }
+    let buf: [u8; 16] = [0u8; 16]
+    let n: u64 = 0
+    let x = v
+    while x > 0 {
+        let d = x & 15
+        buf[n] = if d < 10 { (48u64 + d).to_u8() } else { (87u64 + d).to_u8() }
+        x = x >> 4
+        n += 1
+    }
+    while n > 0 {
+        n -= 1
+        b.push_byte(buf[n])
+    }
+}
+
+priv fn dx_pad_out(mut b: std.bytes.Bytes, mut tmp: std.bytes.Bytes, left: bool, zero: bool, width: u64) {
+    let tl = tmp.len()
+    let pads = if width > tl { width - tl } else { 0 }
+    if !left {
+        let k: u64 = 0
+        while k < pads {
+            b.push_byte(if zero { 48u8 } else { 32u8 })
+            k += 1
+        }
+    }
+    let k2: u64 = 0
+    while k2 < tl {
+        b.push_byte(tmp.byte(k2))
+        k2 += 1
+    }
+    if left {
+        let k3: u64 = 0
+        while k3 < pads {
+            b.push_byte(32u8)
+            k3 += 1
+        }
+    }
+}
+
+priv fn dx_vformat(mut b: std.bytes.Bytes, fmt: u64, va: u64) needs { lysis.ffi.WinMem } {
+    if fmt == 0 { return }
+    let i: u64 = 0
+    let argi: u64 = 0
+    while r8(fmt + i) != 0 {
+        let ch = r8(fmt + i)
+        if ch != 37u8 {
+            b.push_byte(ch)
+            i += 1
+            continue
+        }
+        i += 1
+        let left = false
+        let zero = false
+        let done = false
+        while !done {
+            let cc = r8(fmt + i)
+            if cc == 45u8 {
+                left = true
+                i += 1
+            } else if cc == 48u8 {
+                zero = true
+                i += 1
+            } else if cc == 43u8 || cc == 32u8 || cc == 35u8 {
+                i += 1
+            } else { done = true }
+        }
+        let width: u64 = 0
+        while r8(fmt + i) >= 48u8 && r8(fmt + i) <= 57u8 {
+            width = width * 10 + (r8(fmt + i) - 48u8).to_u64()
+            i += 1
+        }
+        let hasprec = false
+        let prec: u64 = 0
+        if r8(fmt + i) == 46u8 {
+            i += 1
+            hasprec = true
+            while r8(fmt + i) >= 48u8 && r8(fmt + i) <= 57u8 {
+                prec = prec * 10 + (r8(fmt + i) - 48u8).to_u64()
+                i += 1
+            }
+        }
+        let spec = r8(fmt + i)
+        if spec == 108u8 || spec == 104u8 || spec == 122u8 || spec == 73u8 {
+            i += 1
+            spec = r8(fmt + i)
+        }
+        if spec == 100u8 || spec == 105u8 {
+            let v = r32(va + argi * 8).to_i32().to_i64()
+            let tmp = std.bytes.Bytes.new()
+            if v < 0 {
+                tmp.push_byte(45u8)
+                dx_push_dec(mut tmp, 0u64 - v.to_u64())
+            } else {
+                dx_push_dec(mut tmp, v.to_u64())
+            }
+            let w = if hasprec && prec > 0 { prec + (if v < 0 { 1 } else { 0 }) } else { width }
+            let z2 = zero || (hasprec && prec > 0)
+            dx_pad_out(mut b, mut tmp, left, z2, w)
+            argi += 1
+        } else if spec == 117u8 {
+            let tmp = std.bytes.Bytes.new()
+            dx_push_dec(mut tmp, r32(va + argi * 8).to_u64())
+            let w = if hasprec && prec > 0 { prec } else { width }
+            let z3 = zero || (hasprec && prec > 0)
+            dx_pad_out(mut b, mut tmp, left, z3, w)
+            argi += 1
+        } else if spec == 120u8 || spec == 88u8 {
+            let tmp = std.bytes.Bytes.new()
+            dx_push_hex(mut tmp, r32(va + argi * 8).to_u64())
+            let w = if hasprec && prec > 0 { prec } else { width }
+            let z4 = zero || (hasprec && prec > 0)
+            dx_pad_out(mut b, mut tmp, left, z4, w)
+            argi += 1
+        } else if spec == 115u8 {
+            let tmp = std.bytes.Bytes.new()
+            let sp2 = r64(va + argi * 8)
+            if sp2 != 0 {
+                let j: u64 = 0
+                while r8(sp2 + j) != 0 {
+                    if !(hasprec && j >= prec) { tmp.push_byte(r8(sp2 + j)) }
+                    j += 1
+                }
+            }
+            dx_pad_out(mut b, mut tmp, left, false, width)
+            argi += 1
+        } else if spec == 99u8 {
+            b.push_byte(r32(va + argi * 8).to_u8())
+            argi += 1
+        } else if spec == 112u8 {
+            let tmp = std.bytes.Bytes.new()
+            tmp.push_byte(48u8)
+            tmp.push_byte(120u8)
+            dx_push_hex(mut tmp, r64(va + argi * 8))
+            dx_pad_out(mut b, mut tmp, left, false, width)
+            argi += 1
+        } else if spec == 37u8 {
+            b.push_byte(37u8)
+        } else {
+            b.push_byte(37u8)
+            b.push_byte(spec)
+        }
+        i += 1
+    }
+}
+
+pub fn dx_vfprintf(stream: u64, fmt: u64, va: u64) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    let b = std.bytes.Bytes.new()
+    dx_vformat(mut b, fmt, va)
+    let fd = dx_strm_fd(stream)
+    let out_fd: i32 = if fd == 1 { 1 } else { 2 }
+    let _ = lysis.ffi.Libc.write(out_fd, std.bytes.Bytes.view_of(b))
+    b.len()
+}
+
+pub fn dx_stdio_common_vfprintf(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    let _ = options; let _ = locale
+    dx_vfprintf(stream, fmt, va)
 }
 pub fn dx_stdio_common_vfwprintf(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 {
     let _ = options; let _ = stream; let _ = fmt; let _ = locale; let _ = va
     0
 }
-pub fn dx_stdio_common_vsprintf(options: u64, buf: u64, bufsz: u64, fmt: u64, locale: u64, va: u64) -> u64 {
-    let _ = options; let _ = buf; let _ = bufsz; let _ = fmt; let _ = locale; let _ = va
-    0
+pub fn dx_stdio_common_vsprintf(options: u64, buf: u64, bufsz: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = options; let _ = locale
+    let b = std.bytes.Bytes.new()
+    dx_vformat(mut b, fmt, va)
+    let n = b.len()
+    if buf != 0 && bufsz != 0 {
+        let m = if n < bufsz - 1 { n } else { bufsz - 1 }
+        let i: u64 = 0
+        while i < m {
+            w8(buf + i, b.byte(i))
+            i += 1
+        }
+        w8(buf + m, 0u8)
+    }
+    n
 }
 
-pub fn dx_fileno(stream: u64) -> u64 { let _ = stream; 1 }
-pub fn dx_fseeki64(stream: u64, off: i64, origin: i32) -> u64 { let _ = stream; let _ = off; let _ = origin; 0 }
-pub fn dx_ftelli64(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_fileno(stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 { 0xFFFFFFFFu64 } else { fd.to_u64() }
+}
+pub fn dx_fseeki64(stream: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 { return 0xFFFF_FFFFu64 }
+    let r = lysis.ffi.WinMem.lseek(fd, off, origin)
+    if r < 0 { 0xFFFF_FFFFu64 } else { 0 }
+}
+pub fn dx_ftelli64(stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 { return 0xFFFF_FFFFu64 }
+    let r = lysis.ffi.WinMem.lseek(fd, 0, 1)
+    if r < 0 { 0xFFFF_FFFFu64 } else { r.to_u64() }
+}
 pub fn dx_get_osfhandle(fd: u64) -> u64 { let _ = fd; 3 }
-pub fn dx_lseeki64(fd: u64, off: i64, origin: i32) -> u64 { let _ = fd; let _ = off; let _ = origin; 0 }
-pub fn dx_read(fd: u64, buf: u64, n: u32) -> u64 { let _ = fd; let _ = buf; let _ = n; 0 }
-pub fn dx_write(fd: u64, buf: u64, n: u32) -> u64 { let _ = fd; let _ = buf; n.to_u64() }
+pub fn dx_lseeki64(fd: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.WinMem } {
+    let r = lysis.ffi.WinMem.lseek(fd.to_i32(), off, origin)
+    if r < 0 { 0xFFFF_FFFFu64 } else { r.to_u64() }
+}
+pub fn dx_read(fd: u64, buf: u64, n: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let r = lysis.ffi.WinMem.read(fd.to_i32(), buf, n.to_u64())
+    if r < 0 { 0xFFFF_FFFFu64 } else { r.to_u64() }
+}
+pub fn dx_write(fd: u64, buf: u64, n: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let r = lysis.ffi.WinMem.write(fd.to_i32(), buf, n.to_u64())
+    if r < 0 { 0xFFFF_FFFFu64 } else { r.to_u64() }
+}
 
-pub fn dx_fopen(path: u64, mode: u64) -> u64 { let _ = path; let _ = mode; 0 }
+pub fn dx_fopen(mut st: WinState, path: u64, mode: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if path == 0 || mode == 0 { return 0 }
+    let m0 = r8(mode)
+    let m1 = r8(mode + 1)
+    let plus = m1 == 43u8
+    let flags: i32 = if m0 == 114u8 {
+        if plus { 3 } else { 1 }
+    } else if m0 == 119u8 {
+        if plus { 15 } else { 14 }
+    } else if m0 == 97u8 {
+        if plus { 7 } else { 6 }
+    } else {
+        return 0
+    }
+    let fd = lysis.ffi.WinMem.open(path, flags)
+    if fd < 0 { return 0 }
+    if m0 == 97u8 { let _ = lysis.ffi.WinMem.lseek(fd, 0, 2) }
+    let cell = crt_malloc(mut st, 32)
+    if cell == 0 { let _ = lysis.ffi.WinMem.close(fd); return 0 }
+    fill(cell, 0, 32)
+    w32(cell, fd.to_u32())
+    w32(cell + 8, DX_STRM_MAGIC)
+    cell
+}
 pub fn dx_wfopen(path: u64, mode: u64) -> u64 { let _ = path; let _ = mode; 0 }
 pub fn dx_fdopen(fd: u64, mode: u64) -> u64 { let _ = fd; let _ = mode; 0 }
-pub fn dx_fclose(stream: u64) -> u64 { let _ = stream; 0 }
-pub fn dx_fflush(stream: u64) -> u64 { let _ = stream; 0 }
-pub fn dx_fputc(c: u32, stream: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
-    let _ = stream
-    let b = std.bytes.Bytes.new()
-    b.push_byte(c.to_u8())
-    let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
-    c.to_u64()
-}
-pub fn dx_fputs(s: u64, stream: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
-    let _ = stream
-    dx_dump_out(s, cstr_len(s))
+pub fn dx_fclose(mut st: WinState, stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if stream == 0 { return 0xFFFF_FFFFu64 }
+    let fd = dx_strm_fd(stream)
+    if fd > 2 { let _ = lysis.ffi.WinMem.close(fd) }
+    if r32(stream + 8) == DX_STRM_MAGIC { crt_free(mut st, stream) }
     0
 }
-pub fn dx_fread(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 { let _ = buf; let _ = sz; let _ = cnt; let _ = stream; 0 }
+pub fn dx_fflush(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_fputc(c: u32, stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 { return 0xFFFF_FFFFu64 }
+    w8(stream + 24, c.to_u8())
+    let r = lysis.ffi.WinMem.write(fd, stream + 24, 1)
+    if r <= 0 { 0xFFFF_FFFFu64 } else { c.to_u64() }
+}
+pub fn dx_fputs(s: u64, stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 { return 0xFFFF_FFFFu64 }
+    let n = cstr_len(s)
+    let r = lysis.ffi.WinMem.write(fd, s, n)
+    if r < 0 { 0xFFFF_FFFFu64 } else { 0 }
+}
+pub fn dx_fread(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 || buf == 0 { return 0 }
+    if sz == 0 || cnt == 0 { return 0 }
+    let total = sz * cnt
+    let r = lysis.ffi.WinMem.read(fd, buf, total)
+    if r <= 0 { return 0 }
+    r.to_u64() / sz
+}
 pub fn dx_dump_out(buf: u64, n: u64) needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
     let b = std.bytes.Bytes.new()
     let i: u64 = 0
@@ -177,20 +434,33 @@ pub fn dx_dump_out(buf: u64, n: u64) needs { lysis.ffi.Libc, lysis.ffi.WinMem } 
     let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
 }
 
-pub fn dx_fwrite(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
-    let _ = stream
-    let n = sz * cnt
-    dx_dump_out(buf, n)
-    sz * cnt
+pub fn dx_fwrite(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 || buf == 0 { return 0 }
+    if sz == 0 || cnt == 0 { return 0 }
+    let total = sz * cnt
+    let r = lysis.ffi.WinMem.write(fd, buf, total)
+    if r <= 0 { return 0 }
+    r.to_u64() / sz
 }
-pub fn dx_ftell(stream: u64) -> u64 { let _ = stream; 0 }
-pub fn dx_getc(stream: u64) -> u64 { let _ = stream; 0xFFFFFFFFu64 }
+pub fn dx_ftell(stream: u64) -> u64 needs { lysis.ffi.WinMem } { dx_ftelli64(stream) }
+pub fn dx_getc(stream: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let fd = dx_strm_fd(stream)
+    if fd < 0 { return 0xFFFF_FFFFu64 }
+    let r = lysis.ffi.WinMem.read(fd, stream + 24, 1)
+    if r <= 0 { return 0xFFFF_FFFFu64 }
+    r8(stream + 24).to_u64()
+}
 pub fn dx_getwc(stream: u64) -> u64 { let _ = stream; 0xFFFFFFFFu64 }
-pub fn dx_putc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
+pub fn dx_putc(c: u32, stream: u64) -> u64 needs { lysis.ffi.WinMem } { dx_fputc(c, stream) }
 pub fn dx_putwc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
 pub fn dx_setvbuf(stream: u64, buf: u64, mode: u32, size: u64) -> u64 { let _ = stream; let _ = buf; let _ = mode; let _ = size; 0 }
 pub fn dx_ungetc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
 pub fn dx_ungetwc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
+
+pub fn dx_fseek(stream: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.WinMem } {
+    dx_fseeki64(stream, off, origin)
+}
 
 pub fn dx_fstat64(fd: u64, buf: u64) -> u64 needs { lysis.ffi.WinMem } {
     let _ = fd
@@ -371,5 +641,179 @@ pub fn dx_setlocale(st: WinState, cat: u32, loc: u64) -> u64 needs { lysis.ffi.W
 
 pub fn dx_rand_s(out: u64) -> u64 needs { lysis.ffi.WinMem } {
     if out != 0 { w32(out, 0x5A17C3E1) }
+    0
+}
+
+// ---- doomgeneric: GDI / user32 window glue and frame accounting ----
+
+pub const DX_FRAME_CELL: u64 = 3200
+
+pub fn dx_registerclassexa(cls: u64) -> u64 { let _ = cls; 1 }
+pub fn dx_adjustwindowrect(rect: u64, style: u32, menu: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = style; let _ = menu
+    if rect == 0 { return 0 }
+    let l = r32(rect).to_i32()
+    let t = r32(rect + 4).to_i32()
+    let rr = r32(rect + 8).to_i32()
+    let b = r32(rect + 12).to_i32()
+    w32(rect, (l - 8).to_u32())
+    w32(rect + 4, (t - 31).to_u32())
+    w32(rect + 8, (rr + 8).to_u32())
+    w32(rect + 12, (b + 8).to_u32())
+    1
+}
+pub fn dx_defwindowproca(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 { let _ = hwnd; let _ = msg; let _ = wp; let _ = lp; 0 }
+pub fn dx_translatemessage(msg: u64) -> u64 { let _ = msg; 1 }
+pub fn dx_dispatchmessagea(msg: u64) -> u64 { let _ = msg; 0 }
+pub fn dx_peekmessagea(msg: u64, hwnd: u64, mn: u32, mx: u32, rem: u32) -> u64 { let _ = msg; let _ = hwnd; let _ = mn; let _ = mx; let _ = rem; 0 }
+pub fn dx_postquitmessage(code: u32) { let _ = code }
+pub fn dx_setwindowtexta(hwnd: u64, s: u64) -> u64 { let _ = hwnd; let _ = s; 1 }
+pub fn dx_swapbuffers(hdc: u64) -> u64 { let _ = hdc; 1 }
+
+priv fn dx_out_str(s: str) needs { lysis.ffi.Libc } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
+}
+
+priv fn dx_dump_w16(p: u64) needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    if p == 0 { return }
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while lysis.ffi.WinMem.load16(p + i * 2) != 0 && i < 1024 {
+        let ch = lysis.ffi.WinMem.load16(p + i * 2)
+        b.push_byte(if ch < 128 { ch.to_u8() } else { 63u8 })
+        i += 1
+    }
+    let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
+}
+
+pub fn dx_messageboxw(hwnd: u64, text: u64, caption: u64, typ: u32) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    let _ = hwnd; let _ = typ
+    dx_out_str("MessageBox: ")
+    dx_dump_w16(caption)
+    dx_out_str(": ")
+    dx_dump_w16(text)
+    dx_out_str(" | ascii: ")
+    dx_dump_out(text, cstr_len(text))
+    dx_out_str("\n")
+    1
+}
+
+pub fn dx_stretchdibits(st: WinState, hdc: u64, xd: i32, yd: i32, wd: i32, hd: i32,
+    xs: i32, ys: i32, ws: i32, hs: i32, bits: u64, bmi: u64, usage: u32, rop: u32) -> u64
+    needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    let _ = hdc; let _ = xd; let _ = yd; let _ = ys; let _ = xs; let _ = hs; let _ = ws; let _ = bmi; let _ = usage; let _ = rop
+    let fcell = st.scratch + DX_FRAME_CELL
+    let frames = r64(fcell)
+    if frames == 0 {
+        w64(fcell + 8, lysis.ffi.WinMem.now_ns())
+    }
+    let nf = frames + 1
+    w64(fcell, nf)
+    let px: u32 = if bits != 0 && wd > 0 && hd > 0 {
+        r32(bits + ((hd / 2) * wd + wd / 2).to_u64() * 4)
+    } else { 0 }
+    w32(fcell + 24, px)
+    let fast = frames < 4 || nf == 200 || nf == 400 || nf == 800 || nf == 1600
+    if fast {
+        let dt = lysis.ffi.WinMem.now_ns() - r64(fcell + 8)
+        if dt == 0 { return 1 }
+        let fps100 = (nf * 100000000000u64) / dt
+        let b = std.bytes.Bytes.new()
+        b.push_str("DOOMFRAME n=${nf} px=${px} fps_x100=${fps100}\n")
+        let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
+    }
+    1
+}
+
+// ---- ucrt string / convert helpers doomgeneric imports ----
+
+pub fn dx_tolower(c: u32) -> u64 { if c >= 65 && c <= 90 { (c + 32).to_u64() } else { c.to_u64() } }
+pub fn dx_toupper(c: u32) -> u64 { if c >= 97 && c <= 122 { (c - 32).to_u64() } else { c.to_u64() } }
+pub fn dx_isspace(c: u32) -> u64 {
+    if c == 32 || (c >= 9 && c <= 13) { 1 } else { 0 }
+}
+pub fn dx_strrchr(s: u64, c: u32) -> u64 needs { lysis.ffi.WinMem } {
+    if s == 0 { return 0 }
+    let n = cstr_len(s)
+    let i = n + 1
+    while i > 0 {
+        i -= 1
+        if r8(s + i) == c.to_u8() { return s + i }
+    }
+    0
+}
+pub fn dx_strstr(hay: u64, needle: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if hay == 0 || needle == 0 { return 0 }
+    let nl = cstr_len(needle)
+    if nl == 0 { return hay }
+    let hl = cstr_len(hay)
+    if hl < nl { return 0 }
+    let i: u64 = 0
+    while i + nl <= hl {
+        let j: u64 = 0
+        let ok = true
+        while j < nl && ok {
+            if r8(hay + i + j) != r8(needle + j) { ok = false }
+            j += 1
+        }
+        if ok { return hay + i }
+        i += 1
+    }
+    0
+}
+pub fn dx_stricmp(a: u64, b: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if a == 0 || b == 0 { return 0 }
+    let i: u64 = 0
+    while true {
+        let x = dx_tolower(r8(a + i).to_u32()).to_u32().to_u8()
+        let y = dx_tolower(r8(b + i).to_u32()).to_u32().to_u8()
+        if x != y { return if x < y { 0xFFFF_FFFFu64 } else { 1 } }
+        if x == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+pub fn dx_strnicmp(a: u64, b: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if a == 0 || b == 0 { return 0 }
+    let i: u64 = 0
+    while i < n {
+        let x = dx_tolower(r8(a + i).to_u32()).to_u32().to_u8()
+        let y = dx_tolower(r8(b + i).to_u32()).to_u32().to_u8()
+        if x != y { return if x < y { 0xFFFF_FFFFu64 } else { 1 } }
+        if x == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+pub fn dx_atoi(s: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if s == 0 { return 0 }
+    let i: u64 = 0
+    while r8(s + i) == 32u8 || r8(s + i) == 9u8 { i += 1 }
+    let neg = r8(s + i) == 45u8
+    if neg || r8(s + i) == 43u8 { i += 1 }
+    let v: u64 = 0
+    while r8(s + i) >= 48u8 && r8(s + i) <= 57u8 {
+        v = v * 10 + (r8(s + i) - 48u8).to_u64()
+        i += 1
+    }
+    if neg { (0u64 - v).to_i32().to_u64() } else { v }
+}
+pub fn dx_atof(s: u64) -> u64 { let _ = s; 0 }
+pub fn dx_mkdir(path: u64) -> u64 { let _ = path; 0 }
+pub fn dx_rename(a: u64, b: u64) -> u64 { let _ = a; let _ = b; 0xFFFF_FFFFu64 }
+pub fn dx_fpreset() {}
+pub fn dx_set_invalid_parameter_handler(h: u64) -> u64 { let _ = h; 0 }
+pub fn dx_vsscanf(dst: u64, fmt: u64, va: u64) -> u64 { let _ = dst; let _ = fmt; let _ = va; 0 }
+pub fn dx_putchar(c: u32) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(c.to_u8())
+    let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
+    c.to_u64()
+}
+pub fn dx_puts(s: u64) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_dump_out(s, cstr_len(s))
+    dx_out_str("\n")
     0
 }
