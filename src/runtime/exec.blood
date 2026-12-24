@@ -104,6 +104,8 @@ pub struct Runtime {
     // W3-2: direct call targets (candidate function entries) and shadow return stack.
     pub fns: Region
     pub shadow: Region
+    pub tso: bool
+    pub dyn: bool
 }
 
 pub fn Runtime.open() -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
@@ -168,6 +170,8 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
             loops: loops
             fns: fns
             shadow: shadow
+            tso: false
+            dyn: false
         })
         .None => {
             free_region(shadow)
@@ -581,6 +585,9 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
 
 priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
+    if rt.tso {
+        return 0
+    }
     if trace {
         trace_line(true, "T2HOT rip=$rip slot=$slot fstart=${fn_pick(rt, rip)}\n")
     }
@@ -849,6 +856,13 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
     let chain_slot: u64 = 0
     let rot: u64 = 0
     while running {
+        if rt.dyn && !rt.tso {
+            if lysis.ffi.Libc.lysis_dyn_thread_count() > 0 {
+                rt.tso = true
+                let gen = rt.meta.generation + 1
+                let _ = rt.meta.clear_generation(gen)
+            }
+        }
         let rip = cpu.rip()
         if steps >= max_steps {
             fault = FAULT_MAX_STEPS

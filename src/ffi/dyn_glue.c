@@ -1113,6 +1113,13 @@ uint64_t lysis_dyn_pthread_create_c(uint64_t *w) {
   return 0;
 }
 
+uint64_t lysis_dyn_thread_count(void) {
+  uint64_t n = 0;
+  for (int i = 0; i < MAX_T; i++)
+    if (g_th[i].used) n++;
+  return n;
+}
+
 uint64_t lysis_dyn_pthread_join_c(uint64_t *w) {
   uint64_t h = w[7];
   uint64_t retp = w[6];

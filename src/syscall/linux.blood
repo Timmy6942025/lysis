@@ -127,6 +127,7 @@ extern service Host {
     fn lysis_dyn_thread_arg(idx: u64) -> u64 = "lysis_dyn_thread_arg"
     fn lysis_dyn_thread_stack_top(idx: u64) -> u64 = "lysis_dyn_thread_stack_top"
     fn lysis_dyn_thread_finish(idx: u64, retval: u64) = "lysis_dyn_thread_finish"
+    fn lysis_dyn_thread_count() -> u64 = "lysis_dyn_thread_count"
     fn lysis_dyn_call(fn_addr: u64, mut w: [u64]) -> u64 = "lysis_dyn_call"
 }
 

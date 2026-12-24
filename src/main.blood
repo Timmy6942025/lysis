@@ -116,6 +116,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
                     return 1
                 }
                 let rt = rt0
+                rt.dyn = img.has_interp
                 defer lysis.runtime.Runtime.close(rt)
                 let st = lysis.syscall.SyscallState.new()
                 let res = if trace { lysis.runtime.run_elf_trace(mut rt, mut cpu, mut st, cap, true) } else { lysis.runtime.run_elf(mut rt, mut cpu, mut st, cap) }
@@ -143,7 +144,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         let steps: u64 = 0
         let fault: u8 = 255
         provide { std.Unsafe } {
-            provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.syscall.Host } {
                 let r = lysis.runtime.run_snippet(code.view_of(), 0x1000, mut cpu, 1024)
                 steps = r.steps
                 fault = r.fault
