@@ -1,0 +1,95 @@
+/// Unit tests for Gate-1 benchmark measurement math + the emit-bench corpus reader.
+namespace lysis.tests.bench
+
+test "native speed basis points math" {
+    assert lysis.bench.metrics.native_speed_bp(1000, 2000) == 5000
+    assert lysis.bench.metrics.native_speed_bp(1000, 1000) == 10000
+    assert lysis.bench.metrics.native_speed_bp(3000, 1000) == 30000
+    assert lysis.bench.metrics.native_speed_bp(1000, 3000) == 3333
+    assert lysis.bench.metrics.native_speed_bp(1000, 0) == 0
+}
+
+test "throughput MB/s math" {
+    assert lysis.bench.metrics.throughput_mb_s(1_000_000_000, 1_000_000_000) == 1000
+    assert lysis.bench.metrics.throughput_mb_s(600_000_000, 1_000_000_000) == 600
+    assert lysis.bench.metrics.throughput_mb_s(900_000, 1_000_000) == 900
+    assert lysis.bench.metrics.throughput_mb_s(1000, 0) == 0
+}
+
+test "rss unit conversions" {
+    assert lysis.bench.metrics.bytes_to_mib(16 * 1024 * 1024) == 16
+    assert lysis.bench.metrics.bytes_to_mib(1_500_000) == 1
+    assert lysis.bench.metrics.kib_to_mib(16 * 1024) == 16
+    assert lysis.bench.metrics.kib_to_mib(16383) == 15
+    assert lysis.bench.metrics.delta_centimib(20 * 1024 * 1024, 4 * 1024 * 1024) == 1600
+    assert lysis.bench.metrics.delta_centimib(4 * 1024 * 1024, 20 * 1024 * 1024) == -1600
+    assert lysis.bench.metrics.delta_centimib(1048576, 1048576) == 0
+}
+
+test "median min percentile on sorted slices" {
+    let xs: [u64] = [10, 20, 30, 40, 50]
+    assert lysis.bench.metrics.median_sorted(xs) == 30
+    assert lysis.bench.metrics.median_sorted([10, 20, 30, 40]) == 25
+    assert lysis.bench.metrics.median_sorted([]) == 0
+    assert lysis.bench.metrics.min_of(xs) == 10
+    assert lysis.bench.metrics.min_of([]) == 0
+    assert lysis.bench.metrics.percentile_sorted(xs, 50) == 30
+    assert lysis.bench.metrics.percentile_sorted(xs, 95) == 50
+    assert lysis.bench.metrics.percentile_sorted(xs, 0) == 10
+    assert lysis.bench.metrics.percentile_sorted([], 50) == 0
+}
+
+test "fixed-point formatters" {
+    assert lysis.bench.metrics.fmt_bp(10125) == "101.25"
+    assert lysis.bench.metrics.fmt_bp(10000) == "100.00"
+    assert lysis.bench.metrics.fmt_bp(5) == "0.05"
+    assert lysis.bench.metrics.fmt_centimib(125) == "1.25"
+    assert lysis.bench.metrics.fmt_centimib(-125) == "-1.25"
+    assert lysis.bench.metrics.fmt_centimib(5) == "0.05"
+    assert lysis.bench.metrics.fmt_centimib(0) == "0.00"
+}
+
+test "corpus u32 little-endian reader" {
+    let b: [u8] = [0x78, 0x56, 0x34, 0x12, 0xFF]
+    assert lysis.bench.emit_bench.read_u32(b, 0) == 0x1234_5678
+}
+
+test "emit bench report line round-trips through parse_mbps" {
+    let r = lysis.bench.emit_bench.EmitResult {
+        arm64_bytes: 4_800_000_000
+        x86_bytes: 3_000_000_000
+        blocks: 4096
+        failed: 0
+        iters: 1
+        elapsed_ns: 8_000_000_000
+    }
+    let line = lysis.bench.emit_bench.format_line(r)
+    assert line.contains("emit_mbps=600")
+    assert line.contains("arm64_bytes=4800000000")
+    match lysis.bench.emit_bench.parse_mbps(line) {
+        .Some(v) => assert v == 600
+        .None => assert false
+    }
+    assert lysis.bench.emit_bench.parse_mbps("lysis: no mode\n").is_none()
+    assert lysis.bench.emit_bench.parse_mbps("emit_mbps=abc").is_none()
+}
+
+test "emit bench measures the checked-in block corpus" {
+    provide { std.sys.Host } {
+    let corpus = try {
+            std.sys.Fs.read("bench/corpus/blocks.bin")?
+        } catch {
+        std.sys.IoError { .. } => {
+            let _ = dbg("bench corpus missing; run tools/bench/gen_corpus.py")
+            Vec.new<u8>()
+        }
+    }
+    assert corpus.len() > 4
+    let r = lysis.bench.emit_bench.measure(corpus.view_of(), 2)
+    assert r.iters == 2
+    assert r.arm64_bytes > 0
+    assert r.elapsed_ns > 0
+    assert lysis.bench.emit_bench.parse_mbps(lysis.bench.emit_bench.format_line(r)).is_some()
+    let _ = dbg(lysis.bench.emit_bench.format_line(r))
+    }
+}

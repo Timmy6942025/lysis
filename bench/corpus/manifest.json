@@ -1,0 +1,9 @@
+{
+  "avg_block_bytes": 21.54,
+  "blocks": 4096,
+  "file": "blocks.bin",
+  "format": "u32 count; count * (u32 len, bytes); rip=0x1000",
+  "seed": 95717,
+  "sha256": "117fd3ebde88c43d799f29a0b17e60d9557a35679afadc24131fbed368d2552e",
+  "x86_bytes": 88219
+}
