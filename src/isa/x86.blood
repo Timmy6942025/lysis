@@ -108,6 +108,10 @@ pub struct MemOperand {
     seg: Segment
     size: u8
     rip_rel: bool
+    // W1-2 additions (appended at end for VSIB gather/scatter indexes)
+    vsib: bool = false
+    vindex: u8 = 0
+    vindex_ymm: bool = false
 }
 
 /// A flat operand value stored inside `lysis.ir.Insn.ops`.
@@ -121,6 +125,9 @@ pub enum Operand {
     Rel(i64)
     X87(u8)
     None
+    // W1-2 additions (appended at end for EVEX registers)
+    Zmm(u64)
+    K(u8)
 }
 
 /// x86 condition code (the low nibble of Jcc/CMOVcc/SETcc opcodes).
@@ -202,6 +209,9 @@ pub struct Prefix {
     l: u8
     vvvv: u8
     zero_upper: bool
+    // W1-2 additions (appended at end for EVEX state)
+    opmask: u8 = 0
+    evex_b: bool = false
 }
 
 pub fn Prefix.none() -> Prefix {
