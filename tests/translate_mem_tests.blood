@@ -854,3 +854,78 @@ test "menu: pop to memory and locked neg/not (synthetic)" {
         }
     }
 }
+
+test "mem: unaligned 16/32/64-bit loads and stores (TSO aligned fast path + fallback)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // movabs rax, 0x1122334455667788 ; mov [rdi+1], rax ; xor eax, eax ; mov rax, [rdi+1] ; ret
+            let qcode: [u8] = [
+                0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+                0x48, 0x89, 0x47, 0x01,
+                0x48, 0x31, 0xC0,
+                0x48, 0x8B, 0x47, 0x01,
+                0xC3,
+            ]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(qcode, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1122334455667788
+            // mov dword [rdi+3], 0xAABBCCDD ; xor eax, eax ; mov eax, [rdi+3] ; ret
+            let dcode: [u8] = [
+                0xB8, 0xDD, 0xCC, 0xBB, 0xAA,
+                0x89, 0x47, 0x03,
+                0x31, 0xC0,
+                0x8B, 0x47, 0x03,
+                0xC3,
+            ]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            let r2 = run(dcode, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0xAABBCCDD
+            // mov word [rdi+5], 0x1234 ; movzx eax, word [rdi+5] ; ret
+            let wcode: [u8] = [0x66, 0xC7, 0x47, 0x05, 0x34, 0x12, 0x0F, 0xB7, 0x47, 0x05, 0xC3]
+            let c3 = fresh()
+            c3.set_gpr(7, d.base)
+            let r3 = run(wcode, mut c3, 64)
+            assert r3.ok
+            assert c3.gpr(0) == 0x1234
+        }
+    }
+}
+
+test "mem: mov high-byte registers AH/CH/DH/BH to and from memory" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // movabs rax, 0x12345678 ; mov [rdi], ah ; movzx eax, byte [rdi] ; ret
+            let scode: [u8] = [
+                0x48, 0xB8, 0x78, 0x56, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00,
+                0x88, 0x27,
+                0x0F, 0xB6, 0x07,
+                0xC3,
+            ]
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            let r = run(scode, mut cpu, 64)
+            assert r.ok
+            assert cpu.gpr(0) == 0x56
+            // mov byte [rdi], 0xAB ; movabs rax, 0x55 ; mov ah, [rdi] ; ret
+            let lcode: [u8] = [
+                0xC6, 0x07, 0xAB,
+                0x48, 0xB8, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x8A, 0x27,
+                0xC3,
+            ]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            let r2 = run(lcode, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0xAB55
+        }
+    }
+}
