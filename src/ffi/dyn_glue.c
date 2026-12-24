@@ -250,7 +250,8 @@ void error(int status, int errnum, const char *fmt, ...) {
   va_end(ap);
   if (errnum) fprintf(stderr, ": %s", strerror(errnum));
   fputc('\n', stderr);
-  if (status) exit(status);
+  fflush(stderr);
+  if (status) _exit(status);
 }
 
 int __fpurge(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) fflush(g); return 0; }
@@ -281,7 +282,7 @@ ssize_t __getdelim(char **line, size_t *cap, int delim, FILE *f) {
 }
 
 size_t fread_unlocked(void *p, size_t sz, size_t n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
-size_t __fread_unlocked_chk(void *p, size_t sz, size_t n, FILE *f, size_t dl) { (void)dl; return fread_unlocked(p, sz, n, f); }
+size_t __fread_unlocked_chk(void *p, size_t plen, size_t sz, size_t n, FILE *f) { (void)plen; return fread_unlocked(p, sz, n, f); }
 void __explicit_bzero_chk(void *p, size_t n, size_t dl) { (void)dl; if (p) memset(p, 0, n); }
 void explicit_bzero(void *p, size_t n) { if (p) memset(p, 0, n); }
 
@@ -295,6 +296,52 @@ int lysis_uname(void *buf) {
   return 0;
 }
 
+
+#include <sys/stat.h>
+static void put_linux_stat(void *dst, const struct stat *st) {
+  unsigned char *d = (unsigned char *)dst;
+  memset(d, 0, 144);
+  *(uint64_t *)(d + 0) = (uint64_t)st->st_dev;
+  *(uint64_t *)(d + 8) = (uint64_t)st->st_ino;
+  *(uint64_t *)(d + 16) = (uint64_t)st->st_nlink;
+  *(uint32_t *)(d + 24) = (uint32_t)st->st_mode;
+  *(uint32_t *)(d + 28) = (uint32_t)st->st_uid;
+  *(uint32_t *)(d + 32) = (uint32_t)st->st_gid;
+  *(uint64_t *)(d + 40) = (uint64_t)st->st_rdev;
+  *(uint64_t *)(d + 48) = (uint64_t)st->st_size;
+  *(uint64_t *)(d + 56) = (uint64_t)st->st_blksize;
+  *(uint64_t *)(d + 64) = (uint64_t)st->st_blocks;
+  *(uint64_t *)(d + 72) = (uint64_t)st->st_atime;
+  *(uint64_t *)(d + 88) = (uint64_t)st->st_mtime;
+  *(uint64_t *)(d + 104) = (uint64_t)st->st_ctime;
+}
+int lysis_fstat(int fd, void *buf) { struct stat st; if (fstat(fd, &st)) return -1; put_linux_stat(buf, &st); return 0; }
+int lysis_stat(const char *p, void *buf) { struct stat st; if (stat(p, &st)) return -1; put_linux_stat(buf, &st); return 0; }
+int lysis_lstat(const char *p, void *buf) { struct stat st; if (lstat(p, &st)) return -1; put_linux_stat(buf, &st); return 0; }
+int lysis_fstatat(int dirfd, const char *p, void *buf, int flags) { struct stat st; if (fstatat(dirfd, p, &st, flags)) return -1; put_linux_stat(buf, &st); return 0; }
+
+void *mempcpy(void *d, const void *s, size_t n) { return (char *)memcpy(d, s, n) + n; }
+char *lysis_stpcpy(char *d, const char *s) { size_t n = strlen(s); memcpy(d, s, n + 1); return d + n; }
+size_t lysis_strnlen(const char *s, size_t n) { size_t i = 0; while (i < n && s[i]) i++; return i; }
+
+
+size_t __fread_chk(void *p, size_t plen, size_t sz, size_t n, FILE *f) { (void)plen; FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
+size_t lysis_fread(void *p, size_t sz, size_t n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
+char *lysis_fgets(char *s, int n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fgets(s, n, g) : NULL; }
+int lysis_fgetc(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fgetc(g) : EOF; }
+int lysis_getc(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? getc(g) : EOF; }
+int lysis_ungetc(int c, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? ungetc(c, g) : EOF; }
+int lysis_fclose(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fclose(g) : 0; }
+int lysis_feof(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? feof(g) : 0; }
+int lysis_ferror(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? ferror(g) : 0; }
+int lysis_fileno(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fileno(g) : -1; }
+int lysis_fseek(FILE *f, long off, int w) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fseek(g, off, w) : -1; }
+long lysis_ftell(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? ftell(g) : -1; }
+char *secure_getenv(const char *n) { return getenv(n); }
+static int g_h_errno;
+int *__h_errno_location(void) { return &g_h_errno; }
+static int g_resyntax;
+
 int freecon(char *con) { (void)con; return 0; }
 ssize_t __readlink_chk(const char *path, char *buf, size_t len, size_t dl) { (void)dl; return readlink(path, buf, len); }
 
@@ -305,6 +352,27 @@ uint64_t lysis_dyn_dlsym(const char *name) {
   if (!strcmp(name, "lysis_host_sum8")) return (uint64_t)(uintptr_t)lysis_host_sum8;
   if (!strcmp(name, "lysis_host_ldiv")) return (uint64_t)(uintptr_t)lysis_host_ldiv;
   if (!strcmp(name, "uname")) return (uint64_t)(uintptr_t)lysis_uname;
+  if (!strcmp(name, "__fread_chk")) return (uint64_t)(uintptr_t)__fread_chk;
+  if (!strcmp(name, "fgets")) return (uint64_t)(uintptr_t)lysis_fgets;
+  if (!strcmp(name, "fgetc")) return (uint64_t)(uintptr_t)lysis_fgetc;
+  if (!strcmp(name, "getc")) return (uint64_t)(uintptr_t)lysis_getc;
+  if (!strcmp(name, "ungetc")) return (uint64_t)(uintptr_t)lysis_ungetc;
+  if (!strcmp(name, "fclose")) return (uint64_t)(uintptr_t)lysis_fclose;
+  if (!strcmp(name, "feof")) return (uint64_t)(uintptr_t)lysis_feof;
+  if (!strcmp(name, "ferror")) return (uint64_t)(uintptr_t)lysis_ferror;
+  if (!strcmp(name, "fileno")) return (uint64_t)(uintptr_t)lysis_fileno;
+  if (!strcmp(name, "fseek")) return (uint64_t)(uintptr_t)lysis_fseek;
+  if (!strcmp(name, "ftell")) return (uint64_t)(uintptr_t)lysis_ftell;
+  if (!strcmp(name, "secure_getenv")) return (uint64_t)(uintptr_t)secure_getenv;
+  if (!strcmp(name, "__h_errno_location")) return (uint64_t)(uintptr_t)__h_errno_location;
+  if (!strcmp(name, "fread")) return (uint64_t)(uintptr_t)lysis_fread;
+  if (!strcmp(name, "mempcpy")) return (uint64_t)(uintptr_t)mempcpy;
+  if (!strcmp(name, "stpcpy")) return (uint64_t)(uintptr_t)lysis_stpcpy;
+  if (!strcmp(name, "strnlen")) return (uint64_t)(uintptr_t)lysis_strnlen;
+  if (!strcmp(name, "fstat")) return (uint64_t)(uintptr_t)lysis_fstat;
+  if (!strcmp(name, "stat")) return (uint64_t)(uintptr_t)lysis_stat;
+  if (!strcmp(name, "lstat")) return (uint64_t)(uintptr_t)lysis_lstat;
+  if (!strcmp(name, "fstatat")) return (uint64_t)(uintptr_t)lysis_fstatat;
   if (!strcmp(name, "fread_unlocked")) return (uint64_t)(uintptr_t)fread_unlocked;
   if (!strcmp(name, "__fread_unlocked_chk")) return (uint64_t)(uintptr_t)__fread_unlocked_chk;
   if (!strcmp(name, "__explicit_bzero_chk")) return (uint64_t)(uintptr_t)__explicit_bzero_chk;
@@ -1111,6 +1179,7 @@ uint64_t lysis_dyn_data_value(const char *name) {
   if (!strcmp(name, "__libc_single_threaded")) return 0;
   if (!strcmp(name, "program_invocation_name")) return (uint64_t)(uintptr_t)&g_progname_ptr;
   if (!strcmp(name, "program_invocation_short_name")) return (uint64_t)(uintptr_t)&g_progshort_ptr;
+  if (!strcmp(name, "re_syntax_options")) return (uint64_t)(uintptr_t)&g_resyntax;
   return 0;
 }
 
