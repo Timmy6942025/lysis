@@ -437,6 +437,29 @@ test "matmul kernel: tier-2 matches tier-1 memory result" {
     }
 }
 
+// 8-bit ALU hot loop: xor eax,eax ; mov ecx,100 ; loop: add al,3 ; add al,1 ; sub ecx,1 ; jnz loop ; ret
+priv const SMALL_ALU: [u8; 20] = [
+    0x31, 0xC0,
+    0xB9, 0xD0, 0x07, 0x00, 0x00,
+    0x04, 0x03,
+    0x04, 0x01,
+    0x81, 0xE9, 0x01, 0x00, 0x00, 0x00,
+    0x75, 0xF4,
+    0xC3,
+]
+
+test "small byte alu: tier-2 matches tier-1 result" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, std.sys.Host } {
+            let br = lysis.opt.run.compare(SMALL_ALU, 0x1000, lysis.runtime.Cpu.new(), 100000)
+            assert br.ok
+            assert br.same
+            assert br.value_t1 == 64
+            assert br.t2_recompiles >= 1
+        }
+    }
+}
+
 test "matmul kernel: tier-2 benchmark reports faster than tier-1" {
     provide { std.Unsafe } {
         provide { lysis.ffi.Libc, lysis.ffi.Jit, std.sys.Host } {

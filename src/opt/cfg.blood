@@ -42,6 +42,7 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     out.has_loop = false
     out.start_rip = start_rip
     out.header = 0
+    out.fail_at = 0
     let end_rip = start_rip + code.len()
     let starts: [u64; 32] = [0; 32]
     let ns: u64 = 1
@@ -316,6 +317,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     out.has_loop = false
     out.start_rip = start_rip
     out.header = 0
+    out.fail_at = 0
     let end_rip = start_rip + code.len()
     let starts: [u64; 16] = [0; 16]
     let ns: u64 = 1
@@ -330,6 +332,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         let done = false
         while !done {
             if n >= lysis.opt.ir.MAX_BLOCK_INSNS || o >= code.len() {
+                out.fail_at = start_rip + o
                 return false
             }
             let cur = start_rip + o
@@ -399,7 +402,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                         _ => {}
                     }
                 }
-                .Err(_) => { return false }
+                .Err(_) => { out.fail_at = cur; return false }
             }
         }
         if n == 0 {
