@@ -1,0 +1,239 @@
+/// W1-11 JIT runtime tests: ring-buffer cache, SoA metadata + SIMD probe, IBTC, exec loop.
+namespace lysis.tests.runtime
+
+priv fn loop_code() -> [u8; 16] {
+    [0x31, 0xC0, 0xB9, 0xDC, 0x05, 0x00, 0x00, 0x83, 0xC0, 0x01, 0x83, 0xE9, 0x01, 0x75, 0xF8, 0xC3]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc(mut rt: lysis.runtime.Runtime, code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    lysis.runtime.run_snippet_in(mut rt, code, 0x1000, mut cpu, max_steps)
+}
+
+test "cache bump allocation wraps generationally" {
+    provide { lysis.ffi.Libc } {
+        let .Some(c0) = lysis.runtime.Cache.open(lysis.runtime.CacheConfig { code_bytes: 4096 }) else { assert false; return }
+        defer lysis.runtime.Cache.close(c0)
+        let c = c0
+        assert c.allocations == 1
+        assert c.generation == 1
+        let i: u64 = 0
+        while i < 50 {
+            match lysis.runtime.Cache.alloc_block(mut c, 200, i) {
+                .Some(al) => {
+                    assert al.host_pc >= c.mem.base
+                    assert al.host_pc < c.mem.base + c.mem.len
+                    assert al.generation >= 1
+                }
+                .None => assert false
+            }
+            i += 1
+        }
+        assert c.wraps >= 2
+        assert c.generation == c.wraps + 1
+        assert c.write_off <= 4096
+        assert lysis.runtime.Cache.alloc_block(mut c, 8192, 0).is_none()
+    }
+}
+
+test "metadata open addressing finds colliding keys and updates" {
+    provide { std.Unsafe, lysis.ffi.Libc } {
+        let .Some(m0) = lysis.runtime.Meta.open(64) else { assert false; return }
+        defer lysis.runtime.Meta.close(m0)
+        let m = m0
+        let i: u64 = 0
+        while i < 40 {
+            let rip = 0x1000 + i * 17
+            match lysis.runtime.Meta.reserve(mut m, rip, 32) {
+                .Some(s) => lysis.runtime.Meta.set_host(mut m, s, 0x8000_0000 + i * 64)
+                .None => assert false
+            }
+            i += 1
+        }
+        assert lysis.runtime.Meta.count(m) == 40
+        let j: u64 = 0
+        while j < 40 {
+            let rip = 0x1000 + j * 17
+            match lysis.runtime.Meta.find_slot(m, rip) {
+                .Some(s) => assert lysis.runtime.Meta.host_pc(m, s) == 0x8000_0000 + j * 64
+                .None => assert false
+            }
+            j += 1
+        }
+        assert lysis.runtime.Meta.find_slot(m, 0xDEAD).is_none()
+        let s0 = lysis.runtime.Meta.find_slot(m, 0x1000) ?? 0
+        let again = lysis.runtime.Meta.reserve(mut m, 0x1000, 64) ?? 99
+        assert again == s0
+        assert lysis.runtime.Meta.count(m) == 40
+        let cleared = lysis.runtime.Meta.clear_generation(mut m, 2)
+        assert cleared >= 40
+        assert lysis.runtime.Meta.count(m) == 0
+        assert lysis.runtime.Meta.find_slot(m, 0x1000).is_none()
+    }
+}
+
+test "metadata hotness threshold marks hot" {
+    provide { std.Unsafe, lysis.ffi.Libc } {
+        let .Some(m0) = lysis.runtime.Meta.open(64) else { assert false; return }
+        defer lysis.runtime.Meta.close(m0)
+        let m = m0
+        let s = lysis.runtime.Meta.reserve(mut m, 0x2000, 16) ?? 0
+        lysis.runtime.Meta.set_host(mut m, s, 0x9000)
+        let i: u32 = 0
+        while i < 1000 {
+            let h = lysis.runtime.Meta.bump_hotness(mut m, s)
+            assert h <= 1000
+            i += 1
+        }
+        assert !lysis.runtime.Meta.is_hot(m, s)
+        let last = lysis.runtime.Meta.bump_hotness(mut m, s)
+        assert last == 1001
+        assert lysis.runtime.Meta.is_hot(m, s)
+    }
+}
+
+test "ibtc hit miss and collision overwrite" {
+    provide { std.Unsafe, lysis.ffi.Libc } {
+        let .Some(b0) = lysis.runtime.Ibtc.open(64) else { assert false; return }
+        defer lysis.runtime.Ibtc.close(b0)
+        let b = b0
+        assert lysis.runtime.Ibtc.lookup(mut b, 0x1000).is_none()
+        assert b.misses == 1
+        lysis.runtime.Ibtc.put(mut b, 0x1000, 0x9000)
+        match lysis.runtime.Ibtc.lookup(mut b, 0x1000) {
+            .Some(h) => assert h == 0x9000
+            .None => assert false
+        }
+        assert b.hits == 1
+        let idx = lysis.runtime.hash_rip(0x1000) & 63
+        let r: u64 = 1
+        let other: u64 = 0
+        while r < 4096 {
+            if r != 0x1000 && (lysis.runtime.hash_rip(r) & 63) == idx {
+                other = r
+                break
+            }
+            r += 1
+        }
+        assert other != 0
+        lysis.runtime.Ibtc.put(mut b, other, 0xA000)
+        assert lysis.runtime.Ibtc.lookup(mut b, 0x1000).is_none()
+        assert b.misses == 2
+        match lysis.runtime.Ibtc.lookup(mut b, other) {
+            .Some(h) => assert h == 0xA000
+            .None => assert false
+        }
+        assert b.hits == 2
+        lysis.runtime.Ibtc.clear(mut b)
+        assert lysis.runtime.Ibtc.lookup(mut b, other).is_none()
+    }
+}
+
+test "loop over 1000 iterations runs hot and chains" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+        let cpu = lysis.runtime.Cpu.new()
+        let r = lysis.runtime.run_snippet(loop_code(), 0x1000, mut cpu, 20000)
+        assert r.ok
+        assert r.fault == 0
+        assert cpu.gpr(0) == 1500
+        assert cpu.gpr(1) == 0
+        assert r.hot_blocks >= 1
+        assert r.chain_hits > 0
+        assert r.ibtc_hits + r.ibtc_misses > 0
+        assert r.meta_count >= 2
+    }
+    }
+}
+
+test "patch_b chains one block into another" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+        let .Some(c0) = lysis.runtime.Cache.open(lysis.runtime.CacheConfig { code_bytes: 4096 }) else { assert false; return }
+        defer lysis.runtime.Cache.close(c0)
+        let c = c0
+        let b1 = lysis.emit.CodeBuf.new()
+        lysis.emit.CodeBuf.emit32(mut b1, 0xD2800020)
+        lysis.emit.CodeBuf.emit32(mut b1, 0x14000000)
+        lysis.emit.CodeBuf.emit32(mut b1, 0xD65F03C0)
+        let b2 = lysis.emit.CodeBuf.new()
+        lysis.emit.CodeBuf.emit32(mut b2, 0xD2800040)
+        lysis.emit.CodeBuf.emit32(mut b2, 0xD65F03C0)
+        let al1 = lysis.runtime.Cache.alloc_block(mut c, lysis.emit.CodeBuf.len(b1), 0) ?? lysis.runtime.BlockAlloc { host_pc: 0, code_off: 0, code_len: 0, slot: 0, generation: 0 }
+        let al2 = lysis.runtime.Cache.alloc_block(mut c, lysis.emit.CodeBuf.len(b2), 1) ?? lysis.runtime.BlockAlloc { host_pc: 0, code_off: 0, code_len: 0, slot: 0, generation: 0 }
+        lysis.runtime.Cache.write_block(c, al1.code_off, b1)
+        lysis.runtime.Cache.write_block(c, al2.code_off, b2)
+        assert !lysis.runtime.Cache.patch_b(c, al1.code_off, al2.host_pc)
+        assert lysis.runtime.Cache.patch_b(c, al1.code_off + 4, al2.host_pc)
+        let cpu = lysis.runtime.Cpu.new()
+        assert lysis.runtime.call_block(c.mem, al1.code_off, mut cpu) == 2
+    }
+    }
+}
+
+test "runtime evicts and clears metadata when code ring wraps" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+        let .Some(rt0) = lysis.runtime.Runtime.open_with(4096, 256, 64) else { assert false; return }
+        defer lysis.runtime.Runtime.close(rt0)
+        let rt = rt0
+        // 200 tiny blocks: jmp +0 (2 bytes) * 200, then ret.
+        let code: [u8] = [0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xEB, 0x00, 0xC3]
+        let cpu = lysis.runtime.Cpu.new()
+        let r = lysis.runtime.run_snippet_in(mut rt, code, 0x1000, mut cpu, 512)
+        assert r.ok
+        assert r.evictions > 0
+        assert r.generation > 1
+        assert r.meta_count < 256
+    }
+    }
+}
+
+test "runtime has no heap allocation and bounded regions" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+        let .Some(rt0) = lysis.runtime.Runtime.open() else { assert false; return }
+        defer lysis.runtime.Runtime.close(rt0)
+        let rt = rt0
+        let base = rt.cache.mem.base
+        let code_len = rt.cache.mem.len
+        let meta_len = rt.meta.data.len
+        let ibtc_len = rt.ibtc.data.len
+        assert code_len == 16 * 1024 * 1024
+        assert meta_len == 65536 * 13 * 4
+        assert ibtc_len == 4096 * 16
+        let round: u64 = 0
+        while round < 4 {
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run_zero_alloc(mut rt, loop_code(), mut cpu, 20000)
+            assert r.ok
+            assert cpu.gpr(0) == 1500
+            round += 1
+        }
+        assert rt.cache.mem.base == base
+        assert rt.cache.mem.len == code_len
+        assert rt.meta.data.len == meta_len
+        assert rt.ibtc.data.len == ibtc_len
+        assert rt.cache.allocations == 1
+    }
+    }
+}
+
+test "run entry reads guest memory directly" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+        let .Some(d0) = lysis.runtime.alloc_data(4096) else { assert false; return }
+        defer lysis.runtime.free_region(d0)
+        let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+        for i in 0..code.len() {
+            lysis.runtime.write_byte(d0, i, code[i])
+        }
+        let cpu = lysis.runtime.Cpu.new()
+        cpu.set_rip(d0.base)
+        let r = lysis.runtime.run(mut cpu, 64)
+        assert r.ok
+        assert cpu.gpr(0) == 42
+    }
+    }
+}

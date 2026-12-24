@@ -85,3 +85,45 @@ pub fn write_byte(regv: Region, off: u64, v: u8) needs { std.Unsafe } {
     let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(regv.base)
     p.byte_add(off).write(v)
 }
+
+// W1-11 additions: byte/u32 accessors for guest memory, SoA metadata and code patching.
+/// Copy `out.len()` bytes from raw host/guest address `addr` into `out`; returns the count.
+pub fn read_bytes(addr: u64, mut out: [u8]) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    let n = out.len()
+    for i in 0..n {
+        out[i] = p.byte_add(i).read()
+    }
+    n
+}
+
+/// Copy up to `n` bytes from `addr` into `out` (bounded by `out.len()`).
+pub fn read_bytes_upto(addr: u64, mut out: [u8], n: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    let m = std.num.min(n, out.len())
+    for i in 0..m {
+        out[i] = p.byte_add(i).read()
+    }
+    m
+}
+
+/// Read a u32 from a data region at byte offset `off` (4-byte aligned).
+pub fn read_u32(regv: Region, off: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(regv.base)
+    p.byte_add(off).read()
+}
+
+/// Write a u32 into a data region at byte offset `off` (4-byte aligned).
+pub fn write_u32(regv: Region, off: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(regv.base)
+    p.byte_add(off).write(v)
+}
+
+/// Patch one 32-bit instruction word in a MAP_JIT code region (W^X toggle + icache flush).
+pub fn patch_code_u32(regv: Region, off: u64, w: u32) needs { lysis.ffi.Libc, std.Unsafe } {
+    lysis.ffi.Libc.pthread_jit_write_protect_np(0)
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(regv.base)
+    p.byte_add(off).write(w)
+    lysis.ffi.Libc.pthread_jit_write_protect_np(1)
+    lysis.ffi.Libc.sys_icache_invalidate(regv.base + off, 4)
+}
