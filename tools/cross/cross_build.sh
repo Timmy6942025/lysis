@@ -71,8 +71,8 @@ build_elf() {
   local out="$OUTDIR/$NAME.x86_64-linux.elf"
   local extra=()
   if [ "$EXT" = "c" ]; then extra+=(-ffreestanding -DRT_FREESTANDING -I"$HERE"); fi
-  if clang --target=x86_64-linux-gnu -O2 -mno-red-zone -nostdlib -fuse-ld=lld -static ${extra[@]+"${extra[@]}"} \
-        -Wl,-e,_start -o "$out" "$SRC" 2>"$OUTDIR/$NAME.elf.build.log"; then
+  if clang --target=x86_64-linux-gnu -O2 -mno-red-zone -nostdlib -fPIE -fuse-ld=lld \
+        -Wl,-pie -static ${extra[@]+"${extra[@]}"} -Wl,-e,_start -o "$out" "$SRC" 2>"$OUTDIR/$NAME.elf.build.log"; then
     say "  built ELF   : $out"
   else
     echo "  FAILED ELF  : $(tail -3 "$OUTDIR/$NAME.elf.build.log" | tr '\n' ' ')" >&2; fail=1; return 1

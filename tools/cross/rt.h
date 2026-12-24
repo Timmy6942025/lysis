@@ -204,12 +204,61 @@ __attribute__((weak)) int memcmp(const void *a, const void *b, usize n) {
 }
 #endif
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__PIE__)
+// Static PIE (-pie -nostdlib): there is no crt to self-relocate, so apply the
+// DT_RELA R_X86_64_RELATIVE entries before any data pointer is dereferenced.
+// Assigning base+addend is idempotent, so a loader that already applied them is fine.
+// The program headers are read directly from the ELF header (the GOT itself is
+// one of the relocations, so _DYNAMIC cannot be used before relocating).
+extern const char __ehdr_start[];
+static void rt_pie_relocate(void) {
+  unsigned long base_addr;
+  __asm__ volatile("leaq __ehdr_start(%%rip), %0" : "=r"(base_addr));
+  const unsigned char *base = (const unsigned char *)base_addr;
+  unsigned long phoff = *(const unsigned long *)(base + 32);
+  unsigned short phentsize = *(const unsigned short *)(base + 54);
+  unsigned short phnum = *(const unsigned short *)(base + 56);
+  unsigned long rela = 0, relasz = 0, relaent = 24;
+  for (unsigned short i = 0; i < phnum; i++) {
+    const unsigned char *ph = base + phoff + (unsigned long)i * phentsize;
+    if (*(const unsigned int *)ph != 2) continue; /* PT_DYNAMIC */
+    unsigned long dyn_vaddr = *(const unsigned long *)(ph + 16);
+    unsigned long dyn_sz = *(const unsigned long *)(ph + 32);
+    const unsigned long *dyn = (const unsigned long *)(base + dyn_vaddr);
+    for (unsigned long off = 0; off + 16 <= dyn_sz; off += 16) {
+      unsigned long tag = dyn[off / 8];
+      unsigned long val = dyn[off / 8 + 1];
+      if (tag == 0) break;
+      if (tag == 7) rela = val;
+      else if (tag == 8) relasz = val;
+      else if (tag == 9) relaent = val;
+    }
+    break;
+  }
+  if (!rela || relasz < 24) return;
+  if (relaent < 24) relaent = 24;
+  for (unsigned long off = 0; off + 24 <= relasz; off += relaent) {
+    const unsigned long *e = (const unsigned long *)(base + rela + off);
+    unsigned long r_offset = e[0];
+    unsigned long rtype = e[1] & 0xffffffffUL;
+    unsigned long r_addend = e[2];
+    if (rtype == 8 || rtype == 1)
+      *(volatile unsigned long *)(base + r_offset) = (unsigned long)base + r_addend;
+  }
+}
+#endif
+
 #if !defined(RT_NO_START)
 int rt_main(void);
 #if defined(__x86_64__)
 // The Linux kernel enters _start with the ABI stack alignment unknown (rsp%16==0);
 // and the SysV ABI wants rsp%16==8 at function entry. Realign before calling C.
-__attribute__((force_align_arg_pointer)) void _start(void) { rt_exit(rt_main()); }
+__attribute__((force_align_arg_pointer)) void _start(void) {
+#if defined(__linux__) && defined(__PIE__)
+  rt_pie_relocate();
+#endif
+  rt_exit(rt_main());
+}
 #else
 void _start(void) { rt_exit(rt_main()); }
 #endif
