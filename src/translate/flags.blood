@@ -1,45 +1,553 @@
-/// Lazy EFLAGS state machine seam (W1-7). Tier-1 carries NZCV directly; these helpers define
-/// the agreed seam API: `record` (lazy tag; no-op in Tier 1), `eval_cond` (materialize a
-/// condition into a 0/1 register), `store_rflags`/`load_rflags` (sync NZCV with Cpu word 18),
-/// `materialize_nzcv` (no-op in Tier 1), `is_nzcv_cond` (which x86 conditions NZCV covers).
+/// Lazy x86 EFLAGS state machine seam (W1-7).
+///
+/// The lazy state lives in Cpu words 88..91: word 88 packs `kind | (width << 8)`,
+/// word 89 = result, word 90 = lhs, word 91 = rhs (each masked to `width` bytes at
+/// `record` time). Word 17 is the materialized x86 RFLAGS (bit 0 holds the saved CF for
+/// INC/DEC), word 18 is ARM NZCV.
+///
+/// `record` stores the lazy operands; `eval_cond` computes the requested x86 condition
+/// from that state (or NZCV/RFLAGS when `kind == NONE`); `store_rflags` materializes the
+/// full RFLAGS (reserved bit 1 + IF=1); `load_rflags` installs RFLAGS as NZCV + `kind =
+/// NONE`; `materialize_nzcv` sets ARM NZCV from the lazy state.
+///
+/// Emitted code uses only X16/X17 as scratch, the caller's `out` register in `eval_cond`,
+/// and CPU scratch words 93..95 (byte offsets 744/752/760, reserved in the Cpu layout).
 namespace lysis.translate.flags
 
-pub fn record(mut b: lysis.emit.CodeBuf, kind: u8, result: lysis.isa.arm64.ArmReg, lhs: lysis.isa.arm64.ArmReg, rhs: lysis.isa.arm64.ArmReg, width: u8) -> () {
-    let _ = b
-    let _ = kind
-    let _ = result
-    let _ = lhs
-    let _ = rhs
-    let _ = width
+/// x86 RFLAGS bit masks.
+pub const FLAG_CF: u64 = 1
+pub const FLAG_PF: u64 = 4
+pub const FLAG_AF: u64 = 16
+pub const FLAG_ZF: u64 = 64
+pub const FLAG_SF: u64 = 128
+pub const FLAG_OF: u64 = 2048
+pub const RFLAGS_FIXED: u64 = 0x202
+
+/// Cpu words reserved for flags-emitter scratch (words 93..95).
+pub const OFF_FLAGS_TMP0: u64 = 744
+pub const OFF_FLAGS_TMP1: u64 = 752
+pub const OFF_FLAGS_TMP2: u64 = 760
+
+priv fn x16() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(16)
 }
 
-/// Emit `out = cond ? 1 : 0` from the live NZCV flags. Parity conditions (not representable
-/// in NZCV) produce 0 until W1-7 materializes PF from the lazy state.
-pub fn eval_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode, out: lysis.isa.arm64.ArmReg) -> () {
-    match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
-        .Some(c) => { lysis.emit.arm64.cset_w(mut b, out, c) }
-        .None => { lysis.emit.arm64.mov_imm_w(mut b, out, 0) }
+priv fn x17() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(17)
+}
+
+priv fn x28() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(28)
+}
+
+priv fn bcond_pending(mut b: lysis.emit.CodeBuf, c: lysis.isa.arm64.Cond) -> u64 {
+    let at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, c, 0)
+    at
+}
+
+priv fn b_pending(mut b: lysis.emit.CodeBuf) -> u64 {
+    let at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    at
+}
+
+/// Emit a `CBZ` to a not-yet-known target (no NZCV clobber); patch with `land_cbz`.
+priv fn cbz_pending(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg) -> u64 {
+    let at = b.len()
+    lysis.emit.arm64.cbz_x_here(mut b, rt, 0)
+    at
+}
+
+priv fn land_cbz(mut b: lysis.emit.CodeBuf, at: u64) {
+    let target = b.len()
+    let delta = target.to_i64() - at.to_i64()
+    let imm = ((delta >> 2) & 0x7FFFF).to_u32()
+    let w = b.word(at)
+    b.set_word(at, (w & 0xFF00_001F) | (imm << 5))
+}
+
+priv fn land_cond(mut b: lysis.emit.CodeBuf, at: u64, c: lysis.isa.arm64.Cond) {
+    let target = b.len()
+    lysis.emit.arm64.b_cond_patch(mut b, at, c, target)
+}
+
+priv fn land_uncond(mut b: lysis.emit.CodeBuf, at: u64) {
+    let target = b.len()
+    lysis.emit.arm64.b_patch(mut b, at, target)
+}
+
+/// OR the computed flag bit in X16 (already positioned) into the TMP0 accumulator.
+priv fn orr_acc(mut b: lysis.emit.CodeBuf) {
+    let t = x17()
+    lysis.emit.arm64.ldr_x(mut b, t, x28(), OFF_FLAGS_TMP0)
+    lysis.emit.arm64.orr_reg_x(mut b, t, t, x16())
+    lysis.emit.arm64.str_x(mut b, t, x28(), OFF_FLAGS_TMP0)
+}
+
+/// TMP2 = 64 - 8*width, the left shift that puts the width's sign bit at bit 63.
+priv fn setup_shift(mut b: lysis.emit.CodeBuf) {
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 8)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 3)
+    lysis.emit.arm64.mov_imm_x(mut b, u, 64)
+    lysis.emit.arm64.sub_reg_x(mut b, u, u, t)
+    lysis.emit.arm64.str_x(mut b, u, z, OFF_FLAGS_TMP2)
+}
+
+/// Store `reg` masked to `width` bytes into a Cpu word.
+priv fn store_masked(mut b: lysis.emit.CodeBuf, reg: lysis.isa.arm64.ArmReg, width: u8, off: u64) {
+    let t = x17()
+    if width == 8 {
+        lysis.emit.arm64.str_x(mut b, reg, x28(), off)
+    } else if width == 4 {
+        lysis.emit.arm64.mov_reg_w(mut b, t, reg)
+        lysis.emit.arm64.str_x(mut b, t, x28(), off)
+    } else if width == 2 {
+        lysis.emit.arm64.uxth_w(mut b, t, reg)
+        lysis.emit.arm64.str_x(mut b, t, x28(), off)
+    } else {
+        lysis.emit.arm64.uxtb_w(mut b, t, reg)
+        lysis.emit.arm64.str_x(mut b, t, x28(), off)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Individual flag computations: each leaves 0/1 in `dst`.
+// Scratch: X16, X17 (except the noted destinations). Callers avoid dst == X17.
+// ---------------------------------------------------------------------------
+
+/// ZF from the stored result. Uses only `dst`.
+priv fn zf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    lysis.emit.arm64.ldr_x(mut b, dst, x28(), lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.cmp_imm_x(mut b, dst, 0)
+    lysis.emit.arm64.cset_x(mut b, dst, .Eq)
+}
+
+/// SF from the stored result's sign bit. Requires `setup_shift`. Uses X17.
+priv fn sf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    let u = x17()
+    lysis.emit.arm64.ldr_x(mut b, u, x28(), OFF_FLAGS_TMP2)
+    lysis.emit.arm64.ldr_x(mut b, dst, x28(), lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.lsl_reg_x(mut b, dst, dst, u)
+    lysis.emit.arm64.lsr_imm_x(mut b, dst, dst, 63)
+}
+
+/// PF = parity of the result's low byte (1 when even). Uses X17.
+priv fn pf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    let u = x17()
+    lysis.emit.arm64.ldr_x(mut b, dst, x28(), lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.uxtb_w(mut b, dst, dst)
+    lysis.emit.arm64.lsr_imm_x(mut b, u, dst, 4)
+    lysis.emit.arm64.eor_reg_x(mut b, dst, dst, u)
+    lysis.emit.arm64.lsr_imm_x(mut b, u, dst, 2)
+    lysis.emit.arm64.eor_reg_x(mut b, dst, dst, u)
+    lysis.emit.arm64.lsr_imm_x(mut b, u, dst, 1)
+    lysis.emit.arm64.eor_reg_x(mut b, dst, dst, u)
+    lysis.emit.arm64.lsl_imm_x(mut b, dst, dst, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, dst, dst, 63)
+    lysis.emit.arm64.mov_imm_x(mut b, u, 1)
+    lysis.emit.arm64.eor_reg_x(mut b, dst, dst, u)
+}
+
+/// AF = bit 4 of (lhs ^ rhs ^ result). Uses X16; safe for dst == X16.
+priv fn af_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    let t = x16()
+    let u = x17()
+    lysis.emit.arm64.ldr_x(mut b, t, x28(), lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.ldr_x(mut b, u, x28(), lysis.runtime.OFF_FLAGS_RHS)
+    lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.ldr_x(mut b, u, x28(), lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 4)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+}
+
+/// CF for the current lazy state. Handles kind == NONE from NZCV. Uses X16, X17.
+priv fn cf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.uxtb_w(mut b, t, t)
+    let none_at = cbz_pending(mut b, t)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_ADD)
+    let add_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_INC)
+    let saved_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_SUB)
+    let sub_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_CMP)
+    let cmp_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_DEC)
+    let dec_at = bcond_pending(mut b, .Eq)
+    // LOGIC / TEST: CF = 0
+    lysis.emit.arm64.mov_imm_x(mut b, dst, 0)
+    let logic_at = b_pending(mut b)
+
+    land_cond(mut b, add_at, .Eq)
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.cmp_reg_x(mut b, t, u)
+    lysis.emit.arm64.cset_x(mut b, dst, .Cc)
+    let e_add = b_pending(mut b)
+
+    land_cond(mut b, sub_at, .Eq)
+    land_cond(mut b, cmp_at, .Eq)
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_FLAGS_RHS)
+    lysis.emit.arm64.cmp_reg_x(mut b, t, u)
+    lysis.emit.arm64.cset_x(mut b, dst, .Cc)
+    let e_sub = b_pending(mut b)
+
+    land_cond(mut b, saved_at, .Eq)
+    land_cond(mut b, dec_at, .Eq)
+    lysis.emit.arm64.ldr_x(mut b, dst, z, lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.lsl_imm_x(mut b, dst, dst, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, dst, dst, 63)
+    let e_saved = b_pending(mut b)
+
+    land_cbz(mut b, none_at)
+    lysis.emit.arm64.mrs_nzcv(mut b, t)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 29)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.mvn_x(mut b, t, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+
+    land_uncond(mut b, logic_at)
+    land_uncond(mut b, e_add)
+    land_uncond(mut b, e_sub)
+    land_uncond(mut b, e_saved)
+}
+
+/// OF for the current lazy state (ADD/INC use the add formula, SUB/CMP/DEC the sub one,
+/// LOGIC/TEST gives 0). Requires `setup_shift`; uses TMP1. Uses X16, X17.
+priv fn of_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.uxtb_w(mut b, t, t)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_ADD)
+    let add_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_INC)
+    let inc_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_SUB)
+    let sub_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_CMP)
+    let cmp_at = bcond_pending(mut b, .Eq)
+    lysis.emit.arm64.cmp_imm_x(mut b, t, lysis.runtime.FLAGS_DEC)
+    let dec_at = bcond_pending(mut b, .Eq)
+    // LOGIC / TEST: OF = 0
+    lysis.emit.arm64.mov_imm_x(mut b, dst, 0)
+    let logic_at = b_pending(mut b)
+
+    land_cond(mut b, add_at, .Eq)
+    land_cond(mut b, inc_at, .Eq)
+    // ~(lhs ^ rhs)
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_FLAGS_RHS)
+    lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.mvn_x(mut b, t, t)
+    lysis.emit.arm64.str_x(mut b, t, z, OFF_FLAGS_TMP1)
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP1)
+    lysis.emit.arm64.and_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP2)
+    lysis.emit.arm64.lsl_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    let e_add = b_pending(mut b)
+
+    land_cond(mut b, sub_at, .Eq)
+    land_cond(mut b, cmp_at, .Eq)
+    land_cond(mut b, dec_at, .Eq)
+    // (lhs ^ rhs)
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_FLAGS_RHS)
+    lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.str_x(mut b, t, z, OFF_FLAGS_TMP1)
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_LHS)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_FLAGS_RESULT)
+    lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP1)
+    lysis.emit.arm64.and_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP2)
+    lysis.emit.arm64.lsl_reg_x(mut b, t, t, u)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    let e_sub = b_pending(mut b)
+
+    land_uncond(mut b, logic_at)
+    land_uncond(mut b, e_add)
+    land_uncond(mut b, e_sub)
+}
+
+/// dst = 1 - dst (dst is 0/1). Uses X16.
+priv fn invert_using_x16(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
+    lysis.emit.arm64.mov_imm_x(mut b, x16(), 1)
+    lysis.emit.arm64.eor_reg_x(mut b, dst, dst, x16())
+}
+
+/// Save the current state's CF into RFLAGS bit 0 (preserving the other bits).
+priv fn save_cf(mut b: lysis.emit.CodeBuf) {
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    cf_into(mut b, t)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.lsr_imm_x(mut b, u, u, 1)
+    lysis.emit.arm64.lsl_imm_x(mut b, u, u, 1)
+    lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+    lysis.emit.arm64.str_x(mut b, u, z, lysis.runtime.OFF_RFLAGS)
+}
+
+/// Record the lazy flag inputs: kind, result, lhs, rhs (masked to `width`).
+/// INC/DEC first preserve the previous state's CF in RFLAGS bit 0.
+pub fn record(mut b: lysis.emit.CodeBuf, kind: u8, result: lysis.isa.arm64.ArmReg, lhs: lysis.isa.arm64.ArmReg, rhs: lysis.isa.arm64.ArmReg, width: u8) -> () {
+    let k = kind.to_u64()
+    if k == lysis.runtime.FLAGS_INC || k == lysis.runtime.FLAGS_DEC {
+        save_cf(mut b)
+    }
+    let kw = k | (width.to_u64() << 8)
+    lysis.emit.arm64.mov_imm_x(mut b, x16(), kw)
+    lysis.emit.arm64.str_x(mut b, x16(), x28(), lysis.runtime.OFF_FLAGS_KIND)
+    store_masked(mut b, result, width, lysis.runtime.OFF_FLAGS_RESULT)
+    store_masked(mut b, lhs, width, lysis.runtime.OFF_FLAGS_LHS)
+    store_masked(mut b, rhs, width, lysis.runtime.OFF_FLAGS_RHS)
+}
+
+/// Emit `out = (x86 condition cc holds) ? 1 : 0` from the lazy state (or NZCV/RFLAGS
+/// when `kind == NONE`).
+pub fn eval_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode, out: lysis.isa.arm64.ArmReg) -> () {
+    let t = x16()
+    let u = x17()
+    lysis.emit.arm64.ldr_x(mut b, t, x28(), lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.uxtb_w(mut b, t, t)
+    let none_at = cbz_pending(mut b, t)
+    setup_shift(mut b)
+    match cc {
+        .E => { zf_into(mut b, out) }
+        .Ne => {
+            zf_into(mut b, out)
+            invert_using_x16(mut b, out)
+        }
+        .S => { sf_into(mut b, out) }
+        .Ns => {
+            sf_into(mut b, out)
+            invert_using_x16(mut b, out)
+        }
+        .P => { pf_into(mut b, out) }
+        .Np => {
+            pf_into(mut b, out)
+            invert_using_x16(mut b, out)
+        }
+        .B => { cf_into(mut b, out) }
+        .Ae => {
+            cf_into(mut b, out)
+            invert_using_x16(mut b, out)
+        }
+        .O => { of_into(mut b, out) }
+        .No => {
+            of_into(mut b, out)
+            invert_using_x16(mut b, out)
+        }
+        .Be => {
+            cf_into(mut b, out)
+            zf_into(mut b, t)
+            lysis.emit.arm64.orr_reg_x(mut b, out, out, t)
+        }
+        .A => {
+            cf_into(mut b, out)
+            zf_into(mut b, t)
+            lysis.emit.arm64.orr_reg_x(mut b, out, out, t)
+            invert_using_x16(mut b, out)
+        }
+        .L => {
+            sf_into(mut b, out)
+            of_into(mut b, t)
+            lysis.emit.arm64.eor_reg_x(mut b, out, out, t)
+        }
+        .Ge => {
+            sf_into(mut b, out)
+            of_into(mut b, t)
+            lysis.emit.arm64.eor_reg_x(mut b, out, out, t)
+            invert_using_x16(mut b, out)
+        }
+        .Le => {
+            sf_into(mut b, out)
+            of_into(mut b, t)
+            lysis.emit.arm64.eor_reg_x(mut b, out, out, t)
+            zf_into(mut b, t)
+            lysis.emit.arm64.orr_reg_x(mut b, out, out, t)
+        }
+        .G => {
+            sf_into(mut b, out)
+            of_into(mut b, t)
+            lysis.emit.arm64.eor_reg_x(mut b, t, t, out)
+            lysis.emit.arm64.mov_imm_x(mut b, u, 1)
+            lysis.emit.arm64.eor_reg_x(mut b, t, t, u)
+            zf_into(mut b, out)
+            lysis.emit.arm64.mov_imm_x(mut b, u, 1)
+            lysis.emit.arm64.eor_reg_x(mut b, out, out, u)
+            lysis.emit.arm64.and_reg_x(mut b, out, out, t)
+        }
+    }
+    let end_at = b_pending(mut b)
+
+    land_cbz(mut b, none_at)
+    match cc {
+        .P => {
+            lysis.emit.arm64.ldr_x(mut b, out, x28(), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.lsr_imm_x(mut b, out, out, 2)
+            lysis.emit.arm64.lsl_imm_x(mut b, out, out, 63)
+            lysis.emit.arm64.lsr_imm_x(mut b, out, out, 63)
+        }
+        .Np => {
+            lysis.emit.arm64.ldr_x(mut b, out, x28(), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.lsr_imm_x(mut b, out, out, 2)
+            lysis.emit.arm64.lsl_imm_x(mut b, out, out, 63)
+            lysis.emit.arm64.lsr_imm_x(mut b, out, out, 63)
+            invert_using_x16(mut b, out)
+        }
+        _ => {
+            match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
+                .Some(c) => { lysis.emit.arm64.cset_x(mut b, out, c) }
+                .None => { lysis.emit.arm64.mov_imm_w(mut b, out, 0) }
+            }
+        }
+    }
+    land_uncond(mut b, end_at)
+}
+
+/// Materialize the full x86 RFLAGS (CF/PF/AF/ZF/SF/OF plus reserved bit 1 and IF=1) into
+/// Cpu word 17.
 pub fn store_rflags(mut b: lysis.emit.CodeBuf) -> () {
-    let x17 = lysis.isa.arm64.r(17)
-    let x28 = lysis.isa.arm64.r(28)
-    lysis.emit.arm64.mrs_nzcv(mut b, x17)
-    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.uxtb_w(mut b, t, t)
+    let none_at = cbz_pending(mut b, t)
+    setup_shift(mut b)
+    lysis.emit.arm64.mov_imm_x(mut b, t, 0)
+    lysis.emit.arm64.str_x(mut b, t, z, OFF_FLAGS_TMP0)
+    zf_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 6)
+    orr_acc(mut b)
+    sf_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 7)
+    orr_acc(mut b)
+    pf_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 2)
+    orr_acc(mut b)
+    af_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 4)
+    orr_acc(mut b)
+    cf_into(mut b, t)
+    orr_acc(mut b)
+    of_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 11)
+    orr_acc(mut b)
+    lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP0)
+    let have_at = b_pending(mut b)
+    land_cbz(mut b, none_at)
+    lysis.emit.arm64.ldr_x(mut b, u, z, lysis.runtime.OFF_RFLAGS)
+    land_uncond(mut b, have_at)
+    lysis.emit.arm64.mov_imm_x(mut b, t, RFLAGS_FIXED)
+    lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+    lysis.emit.arm64.str_x(mut b, u, z, lysis.runtime.OFF_RFLAGS)
 }
 
+/// Load RFLAGS from Cpu word 17 into NZCV and set the lazy kind to NONE (POPF/SAHF).
 pub fn load_rflags(mut b: lysis.emit.CodeBuf) -> () {
-    let x17 = lysis.isa.arm64.r(17)
-    let x28 = lysis.isa.arm64.r(28)
-    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
-    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.str_x(mut b, t, z, OFF_FLAGS_TMP0)
+    lysis.emit.arm64.mov_imm_x(mut b, u, 0)
+    // N = SF (bit 7) -> bit 31
+    lysis.emit.arm64.ldr_x(mut b, t, z, OFF_FLAGS_TMP0)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 7)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 31)
+    lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+    // Z = ZF (bit 6) -> bit 30
+    lysis.emit.arm64.ldr_x(mut b, t, z, OFF_FLAGS_TMP0)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 6)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 30)
+    lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+    // C = !CF (bit 0) -> bit 29
+    lysis.emit.arm64.ldr_x(mut b, t, z, OFF_FLAGS_TMP0)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.mvn_x(mut b, t, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 29)
+    lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+    // V = OF (bit 11) -> bit 28
+    lysis.emit.arm64.ldr_x(mut b, t, z, OFF_FLAGS_TMP0)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 11)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 28)
+    lysis.emit.arm64.orr_reg_x(mut b, u, u, t)
+    lysis.emit.arm64.msr_nzcv(mut b, u)
+    lysis.emit.arm64.mov_imm_x(mut b, t, 0)
+    lysis.emit.arm64.str_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
 }
 
+/// Set ARM NZCV from the lazy state so a following `B.cond` works. No-op when kind == NONE.
 pub fn materialize_nzcv(mut b: lysis.emit.CodeBuf) -> () {
-    let _ = b
+    let t = x16()
+    let u = x17()
+    let z = x28()
+    lysis.emit.arm64.ldr_x(mut b, t, z, lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.uxtb_w(mut b, t, t)
+    let none_at = cbz_pending(mut b, t)
+    setup_shift(mut b)
+    lysis.emit.arm64.mov_imm_x(mut b, t, 0)
+    lysis.emit.arm64.str_x(mut b, t, z, OFF_FLAGS_TMP0)
+    // N = SF -> bit 31
+    sf_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 31)
+    orr_acc(mut b)
+    // Z = ZF -> bit 30
+    zf_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 30)
+    orr_acc(mut b)
+    // C = !CF -> bit 29
+    cf_into(mut b, t)
+    lysis.emit.arm64.mvn_x(mut b, t, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 29)
+    orr_acc(mut b)
+    // V = OF -> bit 28
+    of_into(mut b, t)
+    lysis.emit.arm64.lsl_imm_x(mut b, t, t, 28)
+    orr_acc(mut b)
+    lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP0)
+    lysis.emit.arm64.msr_nzcv(mut b, u)
+    land_cbz(mut b, none_at)
 }
 
+/// True when `cc` can be tested directly from ARM NZCV (all but parity).
 pub fn is_nzcv_cond(cc: lysis.isa.x86.CondCode) -> bool {
     match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
         .Some(_) => true

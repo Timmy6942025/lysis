@@ -1,0 +1,544 @@
+/// Lazy EFLAGS seam tests: a reference x86 flag model compared against the emitted ARM64
+/// code for every kind × operand edge × width × condition, plus store/load/materialize.
+namespace lysis.tests.flags
+
+// ---------------------------------------------------------------------------
+// Reference model
+// ---------------------------------------------------------------------------
+
+priv fn mask_for(width: u8) -> u64 {
+    if width == 8 {
+        0xFFFF_FFFF_FFFF_FFFF
+    } else if width == 4 {
+        0xFFFF_FFFF
+    } else if width == 2 {
+        0xFFFF
+    } else {
+        0xFF
+    }
+}
+
+priv fn edges_for(width: u8) -> [u64; 7] {
+    let m = mask_for(width)
+    let half = m >> 1
+    [0, 1, 15, 16, half, half + 1, m]
+}
+
+@overflow(wrap)
+priv fn ref_result(kind: u8, lhs: u64, rhs: u64, width: u8) -> u64 {
+    let m = mask_for(width)
+    let l = lhs & m
+    let r = rhs & m
+    if kind == 1 || kind == 4 {
+        (l + r) & m
+    } else if kind == 2 || kind == 5 || kind == 6 {
+        (l - r) & m
+    } else {
+        (l & r) & m
+    }
+}
+
+priv fn parity_even(x: u64) -> bool {
+    let v = x & 0xFF
+    let p = v ^ (v >> 4)
+    p = p ^ (p >> 2)
+    p = p ^ (p >> 1)
+    (p & 1) == 0
+}
+
+@overflow(wrap)
+priv fn ref_flags(kind: u8, res: u64, lhs: u64, rhs: u64, width: u8, saved_cf: bool) -> u64 {
+    let m = mask_for(width)
+    let rr = res & m
+    let ll = lhs & m
+    let bb = rhs & m
+    let signbit = (m >> 1) + 1
+    let f: u64 = 0
+    if kind == 1 {
+        if rr < ll { f |= 1 }
+    } else if kind == 2 || kind == 6 {
+        if ll < bb { f |= 1 }
+    } else if kind == 4 || kind == 5 {
+        if saved_cf { f |= 1 }
+    }
+    if parity_even(rr & 0xFF) { f |= 4 }
+    if ((ll ^ bb ^ rr) & 16) != 0 { f |= 16 }
+    if rr == 0 { f |= 64 }
+    if (rr & signbit) != 0 { f |= 128 }
+    if kind == 1 || kind == 4 {
+        if ((((ll ^ bb ^ m) & (ll ^ rr)) & signbit) != 0) { f |= 2048 }
+    } else if kind == 2 || kind == 5 || kind == 6 {
+        if ((((ll ^ bb) & (ll ^ rr)) & signbit) != 0) { f |= 2048 }
+    }
+    f
+}
+
+priv fn ref_cond(cc: u8, f: u64) -> u64 {
+    let cf = (f & 1) != 0
+    let pf = (f & 4) != 0
+    let zf = (f & 64) != 0
+    let sf = (f & 128) != 0
+    let of = (f & 2048) != 0
+    let r = false
+    match cc {
+        0 => { r = of }
+        1 => { r = !of }
+        2 => { r = cf }
+        3 => { r = !cf }
+        4 => { r = zf }
+        5 => { r = !zf }
+        6 => { r = cf || zf }
+        7 => { r = !cf && !zf }
+        8 => { r = sf }
+        9 => { r = !sf }
+        10 => { r = pf }
+        11 => { r = !pf }
+        12 => { r = sf != of }
+        13 => { r = sf == of }
+        14 => { r = zf || (sf != of) }
+        15 => { r = !zf && (sf == of) }
+        _ => { r = false }
+    }
+    if r { 1 } else { 0 }
+}
+
+priv fn nzcv_from_flags(f: u64) -> u64 {
+    let v: u64 = 0
+    if (f & 128) != 0 { v |= 1 << 31 }
+    if (f & 64) != 0 { v |= 1 << 30 }
+    if (f & 1) == 0 { v |= 1 << 29 }
+    if (f & 2048) != 0 { v |= 1 << 28 }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Emitted test blocks (X0 = Cpu pointer on entry)
+// ---------------------------------------------------------------------------
+
+priv fn xr(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(n)
+}
+
+/// Loads lhs/rhs/result from Cpu GPR words 0/1/2, records flags, evaluates one condition
+/// into GPR 3 and stores it to XMM word 0 (offset 192).
+priv fn build_case_block(mut buf: lysis.emit.CodeBuf, kind: u8, width: u8, cc: u8) {
+    buf.clear()
+    lysis.emit.arm64.str_x(mut buf, xr(28), xr(0), 176)
+    lysis.emit.arm64.mov_reg_x(mut buf, xr(28), xr(0))
+    lysis.emit.arm64.ldr_x(mut buf, xr(0), xr(28), 0)
+    lysis.emit.arm64.ldr_x(mut buf, xr(1), xr(28), 8)
+    lysis.emit.arm64.ldr_x(mut buf, xr(2), xr(28), 16)
+    lysis.translate.flags.record(mut buf, kind, xr(2), xr(0), xr(1), width)
+    lysis.translate.flags.eval_cond(mut buf, lysis.isa.x86.CondCode.from_code(cc), xr(3))
+    lysis.emit.arm64.str_x(mut buf, xr(3), xr(28), 192)
+    lysis.emit.arm64.ldr_x(mut buf, xr(28), xr(28), 176)
+    lysis.emit.arm64.mov_imm_x(mut buf, xr(0), 0)
+    lysis.emit.arm64.ret_default(mut buf)
+}
+
+priv fn build_store_block(mut buf: lysis.emit.CodeBuf, kind: u8, width: u8) {
+    buf.clear()
+    lysis.emit.arm64.str_x(mut buf, xr(28), xr(0), 176)
+    lysis.emit.arm64.mov_reg_x(mut buf, xr(28), xr(0))
+    lysis.emit.arm64.ldr_x(mut buf, xr(0), xr(28), 0)
+    lysis.emit.arm64.ldr_x(mut buf, xr(1), xr(28), 8)
+    lysis.emit.arm64.ldr_x(mut buf, xr(2), xr(28), 16)
+    lysis.translate.flags.record(mut buf, kind, xr(2), xr(0), xr(1), width)
+    lysis.translate.flags.store_rflags(mut buf)
+    lysis.emit.arm64.ldr_x(mut buf, xr(28), xr(28), 176)
+    lysis.emit.arm64.mov_imm_x(mut buf, xr(0), 0)
+    lysis.emit.arm64.ret_default(mut buf)
+}
+
+priv fn build_load_block(mut buf: lysis.emit.CodeBuf, cc: u8) {
+    buf.clear()
+    lysis.emit.arm64.str_x(mut buf, xr(28), xr(0), 176)
+    lysis.emit.arm64.mov_reg_x(mut buf, xr(28), xr(0))
+    lysis.translate.flags.load_rflags(mut buf)
+    lysis.emit.arm64.mrs_nzcv(mut buf, xr(16))
+    lysis.emit.arm64.str_x(mut buf, xr(16), xr(28), lysis.runtime.OFF_NZCV)
+    lysis.translate.flags.eval_cond(mut buf, lysis.isa.x86.CondCode.from_code(cc), xr(3))
+    lysis.emit.arm64.str_x(mut buf, xr(3), xr(28), 192)
+    lysis.emit.arm64.ldr_x(mut buf, xr(28), xr(28), 176)
+    lysis.emit.arm64.mov_imm_x(mut buf, xr(0), 0)
+    lysis.emit.arm64.ret_default(mut buf)
+}
+
+priv fn build_none_block(mut buf: lysis.emit.CodeBuf, cc: u8) {
+    buf.clear()
+    lysis.emit.arm64.str_x(mut buf, xr(28), xr(0), 176)
+    lysis.emit.arm64.mov_reg_x(mut buf, xr(28), xr(0))
+    lysis.emit.arm64.ldr_x(mut buf, xr(16), xr(28), lysis.runtime.OFF_NZCV)
+    lysis.emit.arm64.msr_nzcv(mut buf, xr(16))
+    lysis.translate.flags.eval_cond(mut buf, lysis.isa.x86.CondCode.from_code(cc), xr(3))
+    lysis.emit.arm64.str_x(mut buf, xr(3), xr(28), 192)
+    lysis.emit.arm64.ldr_x(mut buf, xr(28), xr(28), 176)
+    lysis.emit.arm64.mov_imm_x(mut buf, xr(0), 0)
+    lysis.emit.arm64.ret_default(mut buf)
+}
+
+priv fn build_mat_block(mut buf: lysis.emit.CodeBuf, kind: u8, width: u8) {
+    buf.clear()
+    lysis.emit.arm64.str_x(mut buf, xr(28), xr(0), 176)
+    lysis.emit.arm64.mov_reg_x(mut buf, xr(28), xr(0))
+    lysis.emit.arm64.ldr_x(mut buf, xr(0), xr(28), 0)
+    lysis.emit.arm64.ldr_x(mut buf, xr(1), xr(28), 8)
+    lysis.emit.arm64.ldr_x(mut buf, xr(2), xr(28), 16)
+    lysis.translate.flags.record(mut buf, kind, xr(2), xr(0), xr(1), width)
+    lysis.translate.flags.materialize_nzcv(mut buf)
+    lysis.emit.arm64.mrs_nzcv(mut buf, xr(16))
+    lysis.emit.arm64.str_x(mut buf, xr(16), xr(28), lysis.runtime.OFF_NZCV)
+    for c in 0..16 {
+        let cc = lysis.isa.x86.CondCode.from_code(c.to_u8())
+        match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
+            .Some(armc) => { lysis.emit.arm64.cset_x(mut buf, xr(3), armc) }
+            .None => { lysis.emit.arm64.mov_imm_w(mut buf, xr(3), 0) }
+        }
+        lysis.emit.arm64.str_x(mut buf, xr(3), xr(28), 192 + c * 16)
+    }
+    lysis.emit.arm64.ldr_x(mut buf, xr(28), xr(28), 176)
+    lysis.emit.arm64.mov_imm_x(mut buf, xr(0), 0)
+    lysis.emit.arm64.ret_default(mut buf)
+}
+
+// ---------------------------------------------------------------------------
+// Matrix runners
+// ---------------------------------------------------------------------------
+
+priv fn seed_prior_flags(mut cpu: lysis.runtime.Cpu, width: u8, kind: u8, saved_cf: bool) {
+    if kind == 4 || kind == 5 {
+        let m = mask_for(width)
+        if saved_cf {
+            cpu.set_flags(lysis.runtime.FLAGS_ADD, 0, m, 1)
+        } else {
+            cpu.set_flags(lysis.runtime.FLAGS_ADD, 2, 1, 1)
+        }
+    }
+}
+
+priv fn run_lazy_matrix(regv: lysis.runtime.Region) -> bool
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let ok = true
+    let widths: [u8; 4] = [1, 2, 4, 8]
+    let kinds: [u8; 7] = [1, 2, 3, 4, 5, 6, 7]
+    for width in widths {
+        let edges = edges_for(width)
+        for kind in kinds {
+            let variants: u64 = if kind == 4 || kind == 5 { 2 } else { 1 }
+            for v in 0..variants {
+                let saved_cf = v == 1
+                for cc_i in 0..16 {
+                    let cc = cc_i.to_u8()
+                    let buf = lysis.emit.CodeBuf.new()
+                    build_case_block(mut buf, kind, width, cc)
+                    lysis.runtime.write_code_buf(regv, 0, buf)
+                    for i in 0..7 {
+                        for j in 0..7 {
+                            let lhs = edges[i]
+                            let rhs = if kind == 4 || kind == 5 { 1 } else { edges[j] }
+                            let cpu = lysis.runtime.Cpu.new()
+                            seed_prior_flags(mut cpu, width, kind, saved_cf)
+                            cpu.set_gpr(0, lhs)
+                            cpu.set_gpr(1, rhs)
+                            cpu.set_gpr(2, ref_result(kind, lhs, rhs, width))
+                            let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+                            let el = cpu.gpr(0)
+                            let er = cpu.gpr(1)
+                            let f = ref_flags(kind, ref_result(kind, el, er, width), el, er, width, saved_cf)
+                            if cpu.xmm_lo(0) != ref_cond(cc, f) {
+                                ok = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ok
+}
+
+priv fn run_store_matrix(regv: lysis.runtime.Region) -> bool
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let ok = true
+    let widths: [u8; 4] = [1, 2, 4, 8]
+    let kinds: [u8; 7] = [1, 2, 3, 4, 5, 6, 7]
+    for width in widths {
+        let edges = edges_for(width)
+        for kind in kinds {
+            let variants: u64 = if kind == 4 || kind == 5 { 2 } else { 1 }
+            for v in 0..variants {
+                let saved_cf = v == 1
+                let buf = lysis.emit.CodeBuf.new()
+                build_store_block(mut buf, kind, width)
+                lysis.runtime.write_code_buf(regv, 0, buf)
+                for i in 0..7 {
+                    for j in 0..7 {
+                        let lhs = edges[i]
+                        let rhs = if kind == 4 || kind == 5 { 1 } else { edges[j] }
+                        let cpu = lysis.runtime.Cpu.new()
+                        seed_prior_flags(mut cpu, width, kind, saved_cf)
+                        cpu.set_gpr(0, lhs)
+                        cpu.set_gpr(1, rhs)
+                        cpu.set_gpr(2, ref_result(kind, lhs, rhs, width))
+                        let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+                        let el = cpu.gpr(0)
+                        let er = cpu.gpr(1)
+                        let f = ref_flags(kind, ref_result(kind, el, er, width), el, er, width, saved_cf)
+                        if cpu.rflags() != (f | 0x202) {
+                            ok = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ok
+}
+
+priv fn run_mat_matrix(regv: lysis.runtime.Region) -> bool
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let ok = true
+    let widths: [u8; 4] = [1, 2, 4, 8]
+    let kinds: [u8; 7] = [1, 2, 3, 4, 5, 6, 7]
+    for width in widths {
+        let edges = edges_for(width)
+        for kind in kinds {
+            let variants: u64 = if kind == 4 || kind == 5 { 2 } else { 1 }
+            for v in 0..variants {
+                let saved_cf = v == 1
+                let buf = lysis.emit.CodeBuf.new()
+                build_mat_block(mut buf, kind, width)
+                lysis.runtime.write_code_buf(regv, 0, buf)
+                for i in 0..7 {
+                    for j in 0..7 {
+                        let lhs = edges[i]
+                        let rhs = if kind == 4 || kind == 5 { 1 } else { edges[j] }
+                        let cpu = lysis.runtime.Cpu.new()
+                        seed_prior_flags(mut cpu, width, kind, saved_cf)
+                        cpu.set_gpr(0, lhs)
+                        cpu.set_gpr(1, rhs)
+                        cpu.set_gpr(2, ref_result(kind, lhs, rhs, width))
+                        let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+                        let el = cpu.gpr(0)
+                        let er = cpu.gpr(1)
+                        let f = ref_flags(kind, ref_result(kind, el, er, width), el, er, width, saved_cf)
+                        if cpu.nzcv() != nzcv_from_flags(f) {
+                            ok = false
+                        }
+                        for cc_i in 0..16 {
+                            let cc: u8 = cc_i.to_u8()
+                            if !(cc == 10 || cc == 11) {
+                                if cpu.xmm_lo(cc_i) != ref_cond(cc, f) {
+                                    ok = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ok
+}
+
+priv fn run_load_matrix(regv: lysis.runtime.Region) -> bool
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let ok = true
+    for cc_i in 0..16 {
+        let cc = cc_i.to_u8()
+        let buf = lysis.emit.CodeBuf.new()
+        build_load_block(mut buf, cc)
+        lysis.runtime.write_code_buf(regv, 0, buf)
+        for combo in 0..32 {
+            let f: u64 = 0
+            if (combo & 1) != 0 { f |= 1 }
+            if (combo & 2) != 0 { f |= 64 }
+            if (combo & 4) != 0 { f |= 128 }
+            if (combo & 8) != 0 { f |= 2048 }
+            if (combo & 16) != 0 { f |= 4 }
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_rflags(f)
+            let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+            let rf = cpu.rflags()
+            if cpu.xmm_lo(0) != ref_cond(cc, rf) {
+                ok = false
+            }
+            if cpu.nzcv() != nzcv_from_flags(rf) {
+                ok = false
+            }
+        }
+    }
+    ok
+}
+
+priv fn run_none_matrix(regv: lysis.runtime.Region) -> bool
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let ok = true
+    for cc_i in 0..16 {
+        let cc = cc_i.to_u8()
+        let buf = lysis.emit.CodeBuf.new()
+        build_none_block(mut buf, cc)
+        lysis.runtime.write_code_buf(regv, 0, buf)
+        for combo in 0..32 {
+            let f: u64 = 0
+            if (combo & 1) != 0 { f |= 1 }
+            if (combo & 2) != 0 { f |= 64 }
+            if (combo & 4) != 0 { f |= 128 }
+            if (combo & 8) != 0 { f |= 2048 }
+            if (combo & 16) != 0 { f |= 4 }
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_flags(0, 0, 0, 0)
+            cpu.set_rflags(f)
+            cpu.set_nzcv(nzcv_from_flags(f))
+            let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+            let rf = cpu.rflags()
+            if cpu.xmm_lo(0) != ref_cond(cc, rf) {
+                ok = false
+            }
+        }
+    }
+    ok
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "flags reference model sanity" {
+    // 0x7fffffff + 1 = 0x80000000: OF, SF, AF, PF
+    let f1 = ref_flags(1, 0x8000_0000, 0x7FFF_FFFF, 1, 4, false)
+    assert (f1 & 2048) != 0
+    assert (f1 & 128) != 0
+    assert (f1 & 16) != 0
+    assert (f1 & 4) != 0
+    assert (f1 & 1) == 0
+    assert (f1 & 64) == 0
+    // 0 - 1 = 0xffffffff: CF, SF, AF, PF
+    let f2 = ref_flags(2, 0xFFFF_FFFF, 0, 1, 4, false)
+    assert (f2 & 1) != 0
+    assert (f2 & 128) != 0
+    assert (f2 & 16) != 0
+    assert (f2 & 4) != 0
+    assert (f2 & 2048) == 0
+    // INC 0x7fffffff preserves saved CF=1 and sets OF/SF
+    let f3 = ref_flags(4, 0x8000_0000, 0x7FFF_FFFF, 1, 4, true)
+    assert (f3 & 2048) != 0
+    assert (f3 & 1) != 0
+    assert (f3 & 128) != 0
+    // LOGIC clears CF and OF
+    let f4 = ref_flags(3, 0, 0, 0, 8, false)
+    assert (f4 & 1) == 0
+    assert (f4 & 2048) == 0
+    assert (f4 & 64) != 0
+    assert (f4 & 4) != 0
+}
+
+test "is_nzcv_cond covers all but parity" {
+    let ok = true
+    for c in 0..16 {
+        let cc = lysis.isa.x86.CondCode.from_code(c.to_u8())
+        let expect = !(c == 10 || c == 11)
+        if lysis.translate.flags.is_nzcv_cond(cc) != expect {
+            ok = false
+        }
+    }
+    assert ok
+}
+
+test "record stores kind and width and masks operands" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+                assert false
+                return
+            }
+            defer lysis.runtime.free_region(regv)
+            let buf = lysis.emit.CodeBuf.new()
+            buf.clear()
+            lysis.emit.arm64.str_x(mut buf, xr(28), xr(0), 176)
+    lysis.emit.arm64.mov_reg_x(mut buf, xr(28), xr(0))
+            lysis.emit.arm64.ldr_x(mut buf, xr(0), xr(28), 0)
+            lysis.emit.arm64.ldr_x(mut buf, xr(1), xr(28), 8)
+            lysis.emit.arm64.ldr_x(mut buf, xr(2), xr(28), 16)
+            lysis.translate.flags.record(mut buf, 1, xr(2), xr(0), xr(1), 4)
+            lysis.translate.flags.eval_cond(mut buf, .E, xr(3))
+            lysis.emit.arm64.str_x(mut buf, xr(3), xr(28), 192)
+            lysis.emit.arm64.ldr_x(mut buf, xr(28), xr(28), 176)
+            lysis.emit.arm64.mov_imm_x(mut buf, xr(0), 0)
+            lysis.emit.arm64.ret_default(mut buf)
+            lysis.runtime.write_code_buf(regv, 0, buf)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0xDEAD_BEEF_FFFF_FFFF)
+            cpu.set_gpr(1, 0x1234_5678_0000_0001)
+            cpu.set_gpr(2, 0xABCD_1234_0000_0000)
+            let _ = lysis.runtime.call_block(regv, 0, mut cpu)
+            assert cpu.flags_kind() == 0x401
+            assert cpu.xmm_lo(0) == 1
+        }
+    }
+}
+
+test "lazy eval_cond matches reference for all kinds edges widths conditions" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+                assert false
+                return
+            }
+            defer lysis.runtime.free_region(regv)
+            assert run_lazy_matrix(regv)
+        }
+    }
+}
+
+test "store_rflags matches reference for all kinds edges widths" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+                assert false
+                return
+            }
+            defer lysis.runtime.free_region(regv)
+            assert run_store_matrix(regv)
+        }
+    }
+}
+
+test "materialize_nzcv matches reference for all kinds edges widths" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+                assert false
+                return
+            }
+            defer lysis.runtime.free_region(regv)
+            assert run_mat_matrix(regv)
+        }
+    }
+}
+
+test "load_rflags matches reference for all flag combinations and conditions" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+                assert false
+                return
+            }
+            defer lysis.runtime.free_region(regv)
+            assert run_load_matrix(regv)
+        }
+    }
+}
+
+test "eval_cond with kind NONE reads NZCV and RFLAGS" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(regv) = lysis.runtime.alloc_code(4096) else {
+                assert false
+                return
+            }
+            defer lysis.runtime.free_region(regv)
+            assert run_none_matrix(regv)
+        }
+    }
+}

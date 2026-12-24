@@ -202,5 +202,5 @@ test "seam stubs wired (decode/sse/x87/vex/translate/flags)" {
     assert !lysis.translate.flags.is_nzcv_cond(.P)
     let buf2 = lysis.emit.CodeBuf.new()
     lysis.translate.flags.eval_cond(mut buf2, .E, lysis.isa.arm64.r(0))
-    assert buf2.len() == 4
+    assert buf2.len() > 4
 }
