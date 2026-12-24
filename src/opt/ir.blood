@@ -117,6 +117,7 @@ pub struct Cfg {
     has_loop: bool
     header: u64
     fail_at: u64
+    fail_reason: u64
 }
 
 pub fn Cfg.new() -> Cfg {
@@ -129,6 +130,7 @@ pub fn Cfg.new() -> Cfg {
         has_loop: false
         header: 0
         fail_at: 0
+        fail_reason: 0
     }
 }
 

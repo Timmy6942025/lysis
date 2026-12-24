@@ -49,6 +49,10 @@ pub fn op_writes_flags(op: lysis.ir.OpKind) -> bool {
         .Ror => true
         .Shld => true
         .Shrd => true
+        .Comiss => true
+        .Comisd => true
+        .Ucomiss => true
+        .Ucomisd => true
         _ => false
     }
 }
