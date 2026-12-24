@@ -2,7 +2,18 @@
 
 Universal x86-64 → ARM64 dynamic binary translator and compatibility runtime, written in [Blood](https://blood-lang.org) 0.0.21.
 
-`lysis` runs x86-64 Linux ELF64 and Windows PE32+ binaries natively on ARM64 (Apple Silicon macOS first, Linux ARM64 second) by decoding x86-64 machine code and emitting ARM64 machine code at run time into a MAP_JIT code cache.
+`lysis` runs x86-64 Linux ELF64 and Windows PE32+ binaries on ARM64 hosts by decoding x86-64 machine code and emitting ARM64 machine code at run time into a JIT code cache.
+
+## Host platform matrix
+
+| Host | JIT memory / W^X | Status |
+|---|---|---|
+| macOS arm64 (Apple Silicon) | `mmap(MAP_JIT)` + `pthread_jit_write_protect_np`, `sys_icache_invalidate` | **Verified on-device** (M4 Pro, macOS 27.2.1) |
+| Linux arm64 | `mmap(PROT_READ|WRITE|EXEC)` anonymous mapping + `__builtin___clear_cache` | Code path implemented and built; runtime not yet verified on Linux hardware |
+| Windows arm64 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` + `FlushInstructionCache` | Backend code path present; Blood 0.0.21 has no Windows target yet, so not buildable/verified |
+| ARMv8.0 low-end devices (no LSE, no AES/SHA2 extensions) | Runtime HWCAP helpers (`lysis_host_has_lse/aes/sha2`) exposed; LSE/crypto translation gating is in progress | Not yet fully gated |
+
+Guest binary support: Linux ELF64 (static/dynamic) and Windows PE32+ (user-mode) are the supported guest formats; the host ABI is always ARM64.
 
 ## Status
 
@@ -19,7 +30,7 @@ blood build           # builds ./lysis, runs the demo snippet
 ./lysis
 ```
 
-No `sudo`. Blood 0.0.21, macOS 15+ arm64 (Apple Silicon).
+No `sudo`. Blood 0.0.21. Host backends: macOS arm64 is verified; Linux arm64 and Windows arm64 paths exist in `src/ffi/host_platform.c`. See `docs/TOOLCHAIN.md` for the platform matrix.
 
 ## Layout
 

@@ -601,10 +601,10 @@ pub fn load_elf_bytes(bytes: [u8], path: str, args: Vec<str>) -> LoadedImage nee
         .None => {}
     }
 
-    let stack_base = lysis.ffi.Libc.mmap(0, STACK_BYTES, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let stack_base = lysis.ffi.Libc.lysis_host_anon_map(0, STACK_BYTES, lysis.runtime.PROT_RW)
     if stack_base == lysis.runtime.MAP_FAILED { fail .StackFailed }
     // 16 random bytes for AT_RANDOM (host entropy; falls back to time-derived bytes).
-    let rand_page = lysis.ffi.Libc.mmap(0, HOST_PAGE, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let rand_page = lysis.ffi.Libc.lysis_host_anon_map(0, HOST_PAGE, lysis.runtime.PROT_RW)
     let rand_ptr: u64 = 0
     if rand_page != lysis.runtime.MAP_FAILED {
         rand_ptr = rand_page
@@ -653,7 +653,7 @@ priv fn setup_main_tls(img: LoadedImage) -> u64 needs { lysis.ffi.Libc, std.Unsa
     let span_align = if img.tls_align > 8 { img.tls_align } else { 8 }
     let mem_aligned = ((img.tls_memsz + span_align - 1) / span_align) * span_align
     let len = mem_aligned + 256 + align
-    let base = lysis.ffi.Libc.mmap(0, len, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let base = lysis.ffi.Libc.lysis_host_anon_map(0, len, lysis.runtime.PROT_RW)
     if base == lysis.runtime.MAP_FAILED { return 0 }
     lysis.ffi.raw_zero(base, len)
     let tp = (((base + 128 + mem_aligned) + align - 1) / align) * align
@@ -906,9 +906,9 @@ priv fn dyn_apply_rela(ctx: u64, code: lysis.runtime.Region, bias: u64, symtab: 
 /// imports against the host libc/libm/pthread. Returns true when the image is dynamic.
 pub fn dyn_setup(bias: u64, phdrs: [Phdr]) -> bool needs { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
     let .Some(code) = lysis.runtime.alloc_code(DYN_ARM_BYTES) else { return false }
-    let ctx = lysis.ffi.Libc.mmap(0, DYN_CTX_BYTES, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let ctx = lysis.ffi.Libc.lysis_host_anon_map(0, DYN_CTX_BYTES, lysis.runtime.PROT_RW)
     if ctx == lysis.runtime.MAP_FAILED { return false }
-    let stubs = lysis.ffi.Libc.mmap(0, DYN_STUB_BYTES_TOTAL, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let stubs = lysis.ffi.Libc.lysis_host_anon_map(0, DYN_STUB_BYTES_TOTAL, lysis.runtime.PROT_RW)
     if stubs == lysis.runtime.MAP_FAILED { return false }
     lysis.ffi.raw_zero(ctx, DYN_CTX_BYTES)
     lysis.ffi.raw_zero(stubs, DYN_STUB_BYTES_TOTAL)

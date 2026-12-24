@@ -854,7 +854,7 @@ priv fn do_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
 priv fn do_brk(mut st: SyscallState, addr: u64) -> u64 needs { lysis.ffi.Libc } {
     if st.brk_start == 0 {
         let len: u64 = 64 * 1024 * 1024
-        let base = lysis.ffi.Libc.mmap(0, len, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+        let base = lysis.ffi.Libc.lysis_host_anon_map(0, len, lysis.runtime.PROT_RW)
         if base == lysis.runtime.MAP_FAILED { return 0 }
         st.brk_start = base
         st.brk_cur = base
@@ -1070,7 +1070,7 @@ priv fn do_memfd(mut st: SyscallState, name: u64, flags: u64) -> u64 needs { Hos
     let seq = st.memfd_seq
     st.memfd_seq = seq + 1
     let path = "/tmp/lysis-memfd-$pid-$seq"
-    let page = lysis.ffi.Libc.mmap(0, 4096, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let page = lysis.ffi.Libc.lysis_host_anon_map(0, 4096, lysis.runtime.PROT_RW)
     if page == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
     defer lysis.ffi.Libc.munmap(page, 4096)
     let n = path.len()
@@ -1098,7 +1098,7 @@ priv fn do_mremap(old: u64, oldsz: u64, newsz: u64, flags: u64, newaddr: u64) ->
     let fixed = (flags & 2) != 0
     let target = newaddr
     if !fixed {
-        let base = lysis.ffi.Libc.mmap(0, newsz, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+        let base = lysis.ffi.Libc.lysis_host_anon_map(0, newsz, lysis.runtime.PROT_RW)
         if base == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
         target = base
     } else {

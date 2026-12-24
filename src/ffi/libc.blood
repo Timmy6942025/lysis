@@ -12,6 +12,14 @@ extern service Libc {
     fn dlsym(handle: u64, sym: std.ffi.CStr) -> u64 = "dlsym"
     fn write(fd: i32, buf: [u8]) -> i64 = "write"
     fn lysis_dyn_thread_count() -> u64 = "lysis_dyn_thread_count"
+    fn lysis_host_jit_alloc(len: u64) -> u64 = "lysis_host_jit_alloc"
+    fn lysis_host_anon_map(hint: u64, len: u64, prot: i32) -> u64 = "lysis_host_anon_map"
+    fn lysis_host_jit_writable(addr: u64, len: u64) = "lysis_host_jit_writable"
+    fn lysis_host_jit_executable(addr: u64, len: u64) = "lysis_host_jit_executable"
+    fn lysis_host_icache_flush(addr: u64, len: u64) = "lysis_host_icache_flush"
+    fn lysis_host_has_lse() -> i32 = "lysis_host_has_lse"
+    fn lysis_host_has_aes() -> i32 = "lysis_host_has_aes"
+    fn lysis_host_has_sha2() -> i32 = "lysis_host_has_sha2"
 }
 
 /// Raw native call: the first parameter is the target address, which is not passed to the
