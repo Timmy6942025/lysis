@@ -830,6 +830,13 @@ pub enum OpKind {
     Pclmulqdq
     Ldmxcsr
     Stmxcsr
+    // W2-6 additions (AVX VHADD/VHSUB/VADDSUB lowering)
+    Vhaddps
+    Vhaddpd
+    Vhsubps
+    Vhsubpd
+    Vaddsubps
+    Vaddsubpd
 }
 
 /// Decoded instruction. `ops[0..nops]` are filled in; the rest are `.None`.

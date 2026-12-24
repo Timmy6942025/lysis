@@ -293,7 +293,7 @@ priv fn mk(
 priv fn table_lookup(map: u8, pp: u8, w: u8, opcode: u8) -> Option<Sel> {
     let i: u64 = 0
     loop {
-        if i >= 304 {
+        if i >= 310 {
             break
         }
         let meta = VEX_META[i]
@@ -870,8 +870,8 @@ pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult> {
     if form == F_VPEXTR {
         let .Some(v) = u8_at(code, p) else { return bad(.Truncated, p) }
         p += 1
-        let o0: lysis.isa.x86.Operand = .Reg(xreg(m.reg))
-        let o1 = rm_vec(m, 0)
+        let o0 = rm_gpr(m)
+        let o1 = vreg(m.reg, 0)
         return mk(op, [o0, o1, .Imm(v.to_i64()), .None], 3, pfx, v.to_i64(), p, rip)
     }
     if form == F_K3 {
@@ -888,7 +888,7 @@ pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult> {
     bad(.Unsupported, pos)
 }
 
-const VEX_META: [u32; 304] = [
+const VEX_META: [u32; 310] = [
     0x00004421,
     0x00008461,
     0x000004A1,
@@ -1192,10 +1192,16 @@ const VEX_META: [u32; 304] = [
     0x0008649D,
     0x000812A1,
     0x00011C29,
-    0x00011C2D
+    0x00011C2D,
+    0x00001F2D,
+    0x00001F25,
+    0x00001F6D,
+    0x00001F65,
+    0x0000342D,
+    0x00003425
 ]
 
-const VEX_OPS: [lysis.ir.OpKind; 304] = [
+const VEX_OPS: [lysis.ir.OpKind; 310] = [
     .Vmovups, .Vmovups, .Vmovhlps, .Vunpcklps, .Vunpckhps, .Vmovlhps, .Vmovaps, .Vmovaps,
     .Vucomiss, .Vcomiss, .Vmovmskps, .Vsqrtps, .Vrsqrtps, .Vrcpps, .Vandps, .Vandnps,
     .Vorps, .Vxorps, .Vaddps, .Vmulps, .Vsubps, .Vminps, .Vdivps, .Vmaxps,
@@ -1233,7 +1239,8 @@ const VEX_OPS: [lysis.ir.OpKind; 304] = [
     .Vblendpd, .Vpblendw, .Vpalignr, .Vpextrd, .Vpextrq, .Vinsertf128, .Vextractf128, .Vpinsrb,
     .Vinsertps, .Vpinsrd, .Vpinsrq, .Vpternlogd, .Vpternlogq, .Vpcmpd, .Vpcmpq, .Vpcmpud,
     .Vpcmpuq, .Vinserti128, .Vextracti128, .Vdpps, .Vdppd, .Vpclmulqdq, .Vperm2i128, .Vblendvps,
-    .Vblendvpd, .Vpblendvb, .Vaeskeygenassist, .Rorx, .Kmovq, .Kaddw, .Vpshufhw, .Vpshuflw
+    .Vblendvpd, .Vpblendvb, .Vaeskeygenassist, .Rorx, .Kmovq, .Kaddw, .Vpshufhw, .Vpshuflw,
+    .Vhaddps, .Vhaddpd, .Vhsubps, .Vhsubpd, .Vaddsubps, .Vaddsubpd
 ]
 
 const FMA_OPS: [lysis.ir.OpKind; 60] = [

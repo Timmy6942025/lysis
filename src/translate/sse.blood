@@ -753,6 +753,13 @@ pub fn translate_sse(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
         .Roundpd => handle_round(mut b, insn, is256, is_vex, true, false),
         .Roundss => handle_round(mut b, insn, is256, is_vex, false, true),
         .Roundsd => handle_round(mut b, insn, is256, is_vex, true, true),
+        .Psadbw => handle_psadbw(mut b, insn, is256, is_vex),
+        .Vhaddps => handle_hadd_hsub(mut b, insn, is256, is_vex, false, false),
+        .Vhaddpd => handle_hadd_hsub(mut b, insn, is256, is_vex, true, false),
+        .Vhsubps => handle_hadd_hsub(mut b, insn, is256, is_vex, false, true),
+        .Vhsubpd => handle_hadd_hsub(mut b, insn, is256, is_vex, true, true),
+        .Vaddsubps => handle_addsub(mut b, insn, is256, is_vex, false),
+        .Vaddsubpd => handle_addsub(mut b, insn, is256, is_vex, true),
         .Dpps => handle_dpp(mut b, insn, is256, is_vex, false),
         .Dppd => handle_dpp(mut b, insn, is256, is_vex, true),
         .Haddps => handle_hadd_hsub(mut b, insn, is256, is_vex, false, false),
@@ -768,6 +775,8 @@ pub fn translate_sse(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
         .Vbroadcastf128 => handle_broadcastf128(mut b, insn),
         .Vinsertf128 => handle_insertf128(mut b, insn),
         .Vextractf128 => handle_extractf128(mut b, insn),
+        .Vinserti128 => handle_insertf128(mut b, insn),
+        .Vextracti128 => handle_extractf128(mut b, insn),
         .Movddup => handle_movddup(mut b, insn, is256, is_vex),
         .Movsldup => handle_movsdup(mut b, insn, is256, is_vex, false),
         .Movshdup => handle_movsdup(mut b, insn, is256, is_vex, true),
@@ -1270,6 +1279,25 @@ priv fn handle_comi(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool) -> b
     lysis.emit.arm64.csel_x(mut b, rx(17), rx(16), rx(17), .Ne)
     lysis.emit.arm64.lsl_imm_x(mut b, rx(17), rx(17), 28)
     lysis.emit.arm64.msr_nzcv(mut b, rx(17))
+    // PF = unordered (Z && !C in the normalized nibble); AF = 0 for COMISS/UCOMISS.
+    lysis.emit.arm64.mrs_nzcv(mut b, rx(17))
+    lysis.emit.arm64.lsr_imm_x(mut b, rx(17), rx(17), 29)
+    lysis.emit.arm64.lsr_imm_w(mut b, rx(16), rx(17), 1)
+    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
+    lysis.emit.arm64.lsl_imm_w(mut b, rx(17), rx(17), 31)
+    lysis.emit.arm64.lsr_imm_w(mut b, rx(17), rx(17), 31)
+    lysis.emit.arm64.mov_imm_w(mut b, rx(16), 1)
+    lysis.emit.arm64.eor_reg_w(mut b, rx(17), rx(17), rx(16))
+    lysis.emit.arm64.ldr_x(mut b, rx(16), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
+    lysis.emit.arm64.and_reg_w(mut b, rx(17), rx(16), rx(17))
+    lysis.emit.arm64.lsl_imm_w(mut b, rx(17), rx(17), 2)
+    lysis.emit.arm64.str_x(mut b, rx(17), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
+    lysis.emit.arm64.ldr_x(mut b, rx(16), rx(28), lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.mov_imm_x(mut b, rx(17), 0xFFFF_FFFF_FFFF_FFEB)
+    lysis.emit.arm64.and_reg_x(mut b, rx(16), rx(16), rx(17))
+    lysis.emit.arm64.ldr_x(mut b, rx(17), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
+    lysis.emit.arm64.orr_reg_w(mut b, rx(16), rx(16), rx(17))
+    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.runtime.OFF_RFLAGS)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0)
     lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.runtime.OFF_FLAGS_KIND)
     if m2 { restore_v(mut b, s0, OFF_VSCRATCH0) }
@@ -1844,33 +1872,61 @@ priv fn handle_byte_shift(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bo
 
 /// PALIGNR: dst = concat(dst, src) >> imm bytes (SSSE3). AVX/256 unsupported here.
 priv fn handle_palignr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool) -> bool {
-    let ex = operand_ex(n, false)
-    let s0 = pick_scratch(ex, 31)
     let amt = imm_val(n.ops[n.nops.to_u64() - 1]).to_u64() & 0xFF
+    let is256 = insn_is256(n)
+    let src1 = if is_vex && n.nops >= 4 { n.ops[1] } else { n.ops[0] }
+    let src2 = if is_vex && n.nops >= 4 { n.ops[2] } else { n.ops[1] }
+    let ex2 = operand_ex(n, is256)
+    let s0 = pick_scratch(ex2, 31)
+    let s1 = scratch_slot(ex2, 1)
+    spill_v(mut b, s0, OFF_VSCRATCH0)
+    spill_v(mut b, s1, OFF_VSCRATCH1)
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
-            let src1 = if is_vex && n.nops >= 4 { n.ops[1] } else { n.ops[0] }
-            let src2 = if is_vex && n.nops >= 4 { n.ops[2] } else { n.ops[1] }
-            if is_mem(src1) || is_mem(src2) { return false }
-            spill_v(mut b, s0, OFF_VSCRATCH0)
-            e_vmovi_zero(mut b, s0)
-            let a = src_reg(mut b, n, src1, false, 0, s0, 0, 0)
-            let bb = src_reg(mut b, n, src2, false, 0, s0, 0, 0)
-            if amt == 0 {
-                e_vmov(mut b, d, bb)
-            } else if amt < 16 {
-                e_vext(mut b, true, d, bb, a, amt.to_u32())
-            } else if amt < 32 {
-                e_vext(mut b, true, d, a, s0, (amt - 16).to_u32())
-            } else {
-                e_vmovi_zero(mut b, d)
+            let halves: u64 = if is256 { 2 } else { 1 }
+            for h in 0..halves {
+                let a = src_reg(mut b, n, src1, is256, h, s1, 0, 0)
+                let bb = src_reg(mut b, n, src2, is256, h, s1, 0, 0)
+                let dreg = half_reg(d, h)
+                if amt == 0 {
+                    e_vmov(mut b, dreg, bb)
+                } else if amt < 16 {
+                    e_vext(mut b, true, dreg, bb, a, amt.to_u32())
+                } else if amt < 32 {
+                    e_vmovi_zero(mut b, s0)
+                    e_vext(mut b, true, dreg, a, s0, (amt - 16).to_u32())
+                } else {
+                    e_vmovi_zero(mut b, dreg)
+                }
             }
-            vex_zero_upper(mut b, d, is_vex, false)
+            vex_zero_upper(mut b, d, is_vex, is256)
+            restore_v(mut b, s1, OFF_VSCRATCH1)
             restore_v(mut b, s0, OFF_VSCRATCH0)
             true
         }
-        _ => false
+        .Ymm(r) => {
+            let d: u64 = r
+            for h in 0..2 {
+                let a = src_reg(mut b, n, src1, true, h, s1, 0, 0)
+                let bb = src_reg(mut b, n, src2, true, h, s1, 0, 0)
+                let dreg = half_reg(d, h)
+                if amt == 0 {
+                    e_vmov(mut b, dreg, bb)
+                } else if amt < 16 {
+                    e_vext(mut b, true, dreg, bb, a, amt.to_u32())
+                } else if amt < 32 {
+                    e_vmovi_zero(mut b, s0)
+                    e_vext(mut b, true, dreg, a, s0, (amt - 16).to_u32())
+                } else {
+                    e_vmovi_zero(mut b, dreg)
+                }
+            }
+            restore_v(mut b, s1, OFF_VSCRATCH1)
+            restore_v(mut b, s0, OFF_VSCRATCH0)
+            true
+        }
+        _ => { restore_v(mut b, s1, OFF_VSCRATCH1); restore_v(mut b, s0, OFF_VSCRATCH0); false }
     }
 }
 
@@ -2177,7 +2233,7 @@ priv fn load_elem_gpr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.isa
     match op {
         .Reg(r) => {
             let src = lysis.isa.x86.XReg.code(r)
-            if esize == 8 {
+            if esize == 64 {
                 lysis.emit.arm64.mov_reg_x(mut b, rx(dst_gpr), rx(src))
             } else {
                 lysis.emit.arm64.mov_reg_w(mut b, rx(dst_gpr), rx(src))
@@ -2187,7 +2243,7 @@ priv fn load_elem_gpr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.isa
             true
         }
         .Mem(m) => {
-            let sz: u8 = if esize == 8 { 8 } else if esize == 4 { 4 } else if esize == 2 { 2 } else { 1 }
+            let sz: u8 = if esize == 64 { 8 } else if esize == 32 { 4 } else if esize == 16 { 2 } else { 1 }
             lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, rx(dst_gpr), sz, false)
             true
         }
@@ -2229,13 +2285,13 @@ priv fn handle_pextr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, esize: u32) ->
             match n.ops[0] {
                 .Reg(rd) => {
                     let rdd = lysis.isa.x86.XReg.code(rd)
-                    if esize == 8 { lysis.emit.arm64.mov_reg_x(mut b, rx(rdd), rx(16)) } else { lysis.emit.arm64.mov_reg_w(mut b, rx(rdd), rx(16)) }
+                    if esize == 64 { lysis.emit.arm64.mov_reg_x(mut b, rx(rdd), rx(16)) } else { lysis.emit.arm64.mov_reg_w(mut b, rx(rdd), rx(16)) }
                     true
                 }
                 .Mem(m) => {
                     lysis.emit.arm64.mov_reg_x(mut b, rx(17), rx(16))
                     ea16(mut b, n, m)
-                    let sz: u8 = if esize == 8 { 8 } else if esize == 4 { 4 } else if esize == 2 { 2 } else { 1 }
+                    let sz: u8 = if esize == 64 { 8 } else if esize == 32 { 4 } else if esize == 16 { 2 } else { 1 }
                     if sz == 8 { lysis.emit.arm64.str_x(mut b, rx(17), rx(16), 0) }
                     else if sz == 4 { lysis.emit.arm64.str_w(mut b, rx(17), rx(16), 0) }
                     else if sz == 2 { lysis.emit.arm64.strh_w(mut b, rx(17), rx(16), 0) }
@@ -2397,6 +2453,12 @@ priv fn handle_ptest(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
     lysis.emit.arm64.orr_reg_w(mut b, rx(16), rx(16), rx(17))
     lysis.emit.arm64.lsl_imm_w(mut b, rx(16), rx(16), 28)
     lysis.emit.arm64.msr_nzcv(mut b, rx(16))
+    lysis.emit.arm64.ldr_x(mut b, rx(16), rx(28), lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.mov_imm_x(mut b, rx(17), 0xFFFF_FFFF_FFFF_FFEB)
+    lysis.emit.arm64.and_reg_x(mut b, rx(16), rx(16), rx(17))
+    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0)
+    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.runtime.OFF_FLAGS_KIND)
     restore_v(mut b, s1, OFF_VSCRATCH1)
     restore_v(mut b, s0, OFF_VSCRATCH0)
     true
@@ -2497,7 +2559,7 @@ priv fn handle_round(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
     let ex = operand_ex(n, is256)
     let s0 = pick_scratch(ex, 31)
     let immv = if scalar { imm_val(n.ops[n.nops.to_u64() - 1]).to_u64() } else { imm_val(n.ops[n.nops.to_u64() - 1]).to_u64() }
-    let mode: u64 = if (immv & 4) != 0 { immv & 3 } else { 0 }
+    let mode: u64 = if (immv & 4) != 0 { 0 } else { immv & 3 }
     let base4s: u32 = match mode { 0 => 0x4E21_8800, 1 => 0x4E21_9800, 2 => 0x4EA1_8800, _ => 0x4EA1_9800 }
     let base2d: u32 = match mode { 0 => 0x4E61_8800, 1 => 0x4E61_9800, 2 => 0x4EE1_8800, _ => 0x4EE1_9800 }
     let base: u32 = if dbl { base2d } else { base4s }
@@ -2705,6 +2767,50 @@ priv fn swap_lanes_4s(mut b: lysis.emit.CodeBuf, v: u64) {
     e_ins_gen(mut b, 32, 2, v, 16)
 }
 
+priv fn handle_psadbw(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool) -> bool {
+    if n.nops < 2 { return false }
+    let ex = operand_ex(n, is256)
+    let s0 = pick_scratch(ex, 31)
+    let s1 = scratch_slot(ex, 1)
+    spill_v(mut b, s0, OFF_VSCRATCH0)
+    spill_v(mut b, s1, OFF_VSCRATCH1)
+    let op1 = if is_vex && n.nops >= 3 { n.ops[1] } else { n.ops[0] }
+    let op2 = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
+    match n.ops[0] {
+        .Xmm(r) => {
+            let d: u64 = r
+            let halves: u64 = if is256 { 2 } else { 1 }
+            for h in 0..halves {
+                let a = src_reg(mut b, n, op1, is256, h, s0, 0, 0)
+                let bb = src_reg(mut b, n, op2, is256, h, s1, 0, 0)
+                e_v3(mut b, true, true, 0, 14, s0, a, bb)
+                e_v2misc(mut b, true, true, 0, 10, s0, s0)
+                e_v2misc(mut b, true, true, 1, 10, s0, s0)
+                e_v2misc(mut b, true, true, 2, 10, half_reg(d, h), s0)
+            }
+            vex_zero_upper(mut b, d, is_vex, is256)
+            restore_v(mut b, s1, OFF_VSCRATCH1)
+            restore_v(mut b, s0, OFF_VSCRATCH0)
+            true
+        }
+        .Ymm(r) => {
+            let d: u64 = r
+            for h in 0..2 {
+                let a = src_reg(mut b, n, op1, true, h, s0, 0, 0)
+                let bb = src_reg(mut b, n, op2, true, h, s1, 0, 0)
+                e_v3(mut b, true, true, 0, 14, s0, a, bb)
+                e_v2misc(mut b, true, true, 0, 10, s0, s0)
+                e_v2misc(mut b, true, true, 1, 10, s0, s0)
+                e_v2misc(mut b, true, true, 2, 10, half_reg(d, h), s0)
+            }
+            restore_v(mut b, s1, OFF_VSCRATCH1)
+            restore_v(mut b, s0, OFF_VSCRATCH0)
+            true
+        }
+        _ => { restore_v(mut b, s1, OFF_VSCRATCH1); restore_v(mut b, s0, OFF_VSCRATCH0); false }
+    }
+}
+
 priv fn handle_hadd_hsub(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool, dbl: bool, is_sub: bool) -> bool {
     let ex = operand_ex(n, is256)
     let s0 = pick_scratch(ex, 31)
@@ -2754,14 +2860,12 @@ priv fn handle_hadd_hsub(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: boo
                         emit_w(mut b, 0x6E60_D400 | (((s1 & 31).to_u32()) << 16) | (((s0 & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
                     } else {
                         emit_w(mut b, 0x6E20_D400 | (((s1 & 31).to_u32()) << 16) | (((s0 & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
-                        swap_lanes_4s(mut b, dreg)
                     }
                 } else {
                     if dbl {
                         emit_w(mut b, 0x6E60_D400 | (((bb & 31).to_u32()) << 16) | (((a & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
                     } else {
                         emit_w(mut b, 0x6E20_D400 | (((bb & 31).to_u32()) << 16) | (((a & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
-                        swap_lanes_4s(mut b, dreg)
                     }
                 }
             }
@@ -2805,14 +2909,12 @@ priv fn handle_hadd_hsub(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: boo
                         emit_w(mut b, 0x6E60_D400 | (((s1 & 31).to_u32()) << 16) | (((s0 & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
                     } else {
                         emit_w(mut b, 0x6E20_D400 | (((s1 & 31).to_u32()) << 16) | (((s0 & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
-                        swap_lanes_4s(mut b, dreg)
                     }
                 } else {
                     if dbl {
                         emit_w(mut b, 0x6E60_D400 | (((bb & 31).to_u32()) << 16) | (((a & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
                     } else {
                         emit_w(mut b, 0x6E20_D400 | (((bb & 31).to_u32()) << 16) | (((a & 31).to_u32()) << 5) | ((dreg & 31).to_u32()))
-                        swap_lanes_4s(mut b, dreg)
                     }
                 }
             }
@@ -2831,8 +2933,9 @@ priv fn handle_addsub(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
     let s0 = pick_scratch(ex, 31)
     let op1 = if is_vex && n.nops >= 3 { n.ops[1] } else { n.ops[0] }
     let op2 = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
-    let mem = is_mem(op1) || is_mem(op2)
-    if mem { spill_v(mut b, s0, OFF_VSCRATCH0) }
+    let s1 = scratch_slot(ex, 1)
+    spill_v(mut b, s0, OFF_VSCRATCH0)
+    spill_v(mut b, s1, OFF_VSCRATCH1)
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
@@ -2842,20 +2945,21 @@ priv fn handle_addsub(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
                 let bb = src_reg(mut b, n, op2, is256, h, s0, 0, 0)
                 // sign mask on even lanes (ADDSUBPS: lane0/2 subtract; ADDSUBPD: lane0 subtract)
                 if dbl {
-                    e_vmovi_zero(mut b, s0)
+                    e_vmovi_zero(mut b, s1)
                     lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0x8000_0000_0000_0000)
-                    e_ins_gen(mut b, 64, 0, s0, 16)
+                    e_ins_gen(mut b, 64, 0, s1, 16)
                 } else {
                     lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0x0000_0000_8000_0000)
-                    e_vmovi_zero(mut b, s0)
-                    e_ins_gen(mut b, 64, 0, s0, 16)
-                    e_ins_gen(mut b, 64, 1, s0, 16)
+                    e_vmovi_zero(mut b, s1)
+                    e_ins_gen(mut b, 64, 0, s1, 16)
+                    e_ins_gen(mut b, 64, 1, s1, 16)
                 }
-                e_vlogic(mut b, true, 4, s0, bb, s0)
-                e_vfop(mut b, true, false, false, dbl, 26, half_reg(d, h), a, s0)
+                e_vlogic(mut b, true, 4, s1, bb, s1)
+                e_vfop(mut b, true, false, false, dbl, 26, half_reg(d, h), a, s1)
             }
             vex_zero_upper(mut b, d, is_vex, is256)
-            if mem { restore_v(mut b, s0, OFF_VSCRATCH0) }
+            restore_v(mut b, s1, OFF_VSCRATCH1)
+            restore_v(mut b, s0, OFF_VSCRATCH0)
             true
         }
         .Ymm(r) => {
@@ -2864,22 +2968,23 @@ priv fn handle_addsub(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
                 let a = src_reg(mut b, n, op1, true, h, s0, 0, 0)
                 let bb = src_reg(mut b, n, op2, true, h, s0, 0, 0)
                 if dbl {
-                    e_vmovi_zero(mut b, s0)
+                    e_vmovi_zero(mut b, s1)
                     lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0x8000_0000_0000_0000)
-                    e_ins_gen(mut b, 64, 0, s0, 16)
+                    e_ins_gen(mut b, 64, 0, s1, 16)
                 } else {
                     lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0x0000_0000_8000_0000)
-                    e_vmovi_zero(mut b, s0)
-                    e_ins_gen(mut b, 64, 0, s0, 16)
-                    e_ins_gen(mut b, 64, 1, s0, 16)
+                    e_vmovi_zero(mut b, s1)
+                    e_ins_gen(mut b, 64, 0, s1, 16)
+                    e_ins_gen(mut b, 64, 1, s1, 16)
                 }
-                e_vlogic(mut b, true, 4, s0, bb, s0)
-                e_vfop(mut b, true, false, false, dbl, 26, half_reg(d, h), a, s0)
+                e_vlogic(mut b, true, 4, s1, bb, s1)
+                e_vfop(mut b, true, false, false, dbl, 26, half_reg(d, h), a, s1)
             }
-            if mem { restore_v(mut b, s0, OFF_VSCRATCH0) }
+            restore_v(mut b, s1, OFF_VSCRATCH1)
+            restore_v(mut b, s0, OFF_VSCRATCH0)
             true
         }
-        _ => false
+        _ => { restore_v(mut b, s1, OFF_VSCRATCH1); restore_v(mut b, s0, OFF_VSCRATCH0); false }
     }
 }
 
@@ -3561,6 +3666,7 @@ priv fn canon(op: lysis.ir.OpKind) -> lysis.ir.OpKind {
         .Vpslldq => .Pslldq,
         .Vpsrldq => .Psrldq,
         .Vpalignr => .Palignr,
+        .Vpsadbw => .Psadbw,
         .Vpshufd => .Pshufd,
         .Vpshufb => .Pshufb,
         .Vpshuflw => .Pshuflw,
@@ -3599,6 +3705,12 @@ priv fn canon(op: lysis.ir.OpKind) -> lysis.ir.OpKind {
         .Vroundsd => .Roundsd,
         .Vdpps => .Dpps,
         .Vdppd => .Dppd,
+        .Vhaddps => .Haddps,
+        .Vhaddpd => .Haddpd,
+        .Vhsubps => .Hsubps,
+        .Vhsubpd => .Hsubpd,
+        .Vaddsubps => .Addsubps,
+        .Vaddsubpd => .Addsubpd,
         _ => op
     }
 }
