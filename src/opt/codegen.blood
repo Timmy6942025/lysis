@@ -2245,6 +2245,7 @@ priv struct PtrFold {
     step: u64
     base_reg: [u64; 4]
     dmax: [i64; 4]
+    scale: [u64; 4]
     ptr_reg: [u64; 4]
     last_ii: [u64; 4]
 }
@@ -2276,7 +2277,7 @@ priv fn ptr_reject_op(op: lysis.ir.OpKind) -> bool {
 }
 
 priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
-    let out = PtrFold { active: 0, idx: 0, nb: 0, step: 0, base_reg: [0; 4], dmax: [0; 4], ptr_reg: [0; 4], last_ii: [0; 4] }
+    let out = PtrFold { active: 0, idx: 0, nb: 0, step: 0, base_reg: [0; 4], dmax: [0; 4], scale: [0; 4], ptr_reg: [0; 4], last_ii: [0; 4] }
     let bi: u64 = 0
     while bi < cfg.nblocks {
         let cnt = cfg.blocks[bi].count
@@ -2288,6 +2289,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                 let idxc: u64 = 64
                 let bases: [u64; 4] = [0; 4]
                 let dmaxs: [i64; 4] = [0; 4]
+                let scales: [u64; 4] = [0; 4]
                 let lastis: [u64; 4] = [0; 4]
                 let used: u64 = 0
                 let nonzero: u64 = 0
@@ -2323,9 +2325,13 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                         match ins.ops[k] {
                             .Reg(r) => { used |= 1u64 << lysis.isa.x86.XReg.code(r) }
                             .Mem(m) => {
-                                if !m.has_base || !m.has_index || m.rip_rel || m.vsib || m.scale != 0 || lysis.isa.x86.Segment.code(m.seg) != 0 {
+                                if m.rip_rel || m.vsib || lysis.isa.x86.Segment.code(m.seg) != 0 {
                                     ok = false
-                                } else {
+                                } else if m.has_base && !m.has_index {
+                                    let b = lysis.isa.x86.XReg.code(m.base)
+                                    used |= 1u64 << b
+                                    if b == idxc { ok = false }
+                                } else if m.has_base && m.has_index {
                                     let b = lysis.isa.x86.XReg.code(m.base)
                                     let ix = lysis.isa.x86.XReg.code(m.index)
                                     used |= (1u64 << b) | (1u64 << ix)
@@ -2335,6 +2341,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                     }
                                     if m.disp != 0 { nonzero += 1 }
                                     if ok {
+                                        let sc = m.scale.to_u64()
                                         let slot = ptr_slot_of(bases, nb, key)
                                         if slot == 64 {
                                             if nb >= 4 {
@@ -2343,12 +2350,17 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                                 slot = nb
                                                 bases[nb] = key
                                                 dmaxs[nb] = m.disp
+                                                scales[nb] = sc
                                                 nb += 1
                                             }
+                                        } else if scales[slot] != sc {
+                                            ok = false
                                         }
                                         if ok && m.disp > dmaxs[slot] { dmaxs[slot] = m.disp }
                                         if ok { lastis[slot] = j }
                                     }
+                                } else {
+                                    ok = false
                                 }
                             }
                             _ => {}
@@ -2359,6 +2371,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                 }
                 // The loop step must be an aligned immediate add on the induction register.
                 let step: u64 = 0
+                let step_ii: u64 = 0
                 if ok {
                     let j4: u64 = 0
                     while j4 < cnt - 1 {
@@ -2369,7 +2382,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                     if lysis.isa.x86.XReg.code(rd) == idxc {
                                         match ins.ops[1] {
                                             .Imm(v) => {
-                                                if v > 0 && v <= 4095 { step = v.to_u64() }
+                                                if v > 0 && v <= 4095 { step = v.to_u64(); step_ii = j4 }
                                             }
                                             _ => {}
                                         }
@@ -2381,6 +2394,13 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                         j4 += 1
                     }
                     if step == 0 { ok = false }
+                    if ok {
+                        let pkk: u64 = 0
+                        while pkk < nb {
+                            if lastis[pkk] >= step_ii { ok = false }
+                            pkk += 1
+                        }
+                    }
                     if ok {
                         let old_shape = step <= 1008 && (step % 16) == 0
                         let jn: u64 = 0
@@ -2439,26 +2459,28 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                         while k3 < ins.nops.to_u64() {
                             match ins.ops[k3] {
                                 .Mem(m) => {
-                                    let b = lysis.isa.x86.XReg.code(m.base)
-                                    let ix = lysis.isa.x86.XReg.code(m.index)
-                                    let key = if b == idxc { ix } else { b }
-                                    let slot = ptr_slot_of(bases, nb, key)
-                                    let .Some(pr) = lysis.isa.x86.XReg.from_code(ptrs[slot]) else { return out }
-                                    let nm = lysis.isa.x86.MemOperand {
-                                        base: pr,
-                                        index: m.index,
-                                        has_index: false,
-                                        scale: 0,
-                                        disp: m.disp - dmaxs[slot],
-                                        seg: m.seg,
-                                        size: m.size,
-                                        rip_rel: m.rip_rel,
-                                        vsib: m.vsib,
-                                        vindex: m.vindex,
-                                        vindex_ymm: m.vindex_ymm,
-                                        has_base: true
+                                    if m.has_base && m.has_index {
+                                        let b = lysis.isa.x86.XReg.code(m.base)
+                                        let ix = lysis.isa.x86.XReg.code(m.index)
+                                        let key = if b == idxc { ix } else { b }
+                                        let slot = ptr_slot_of(bases, nb, key)
+                                        let .Some(pr) = lysis.isa.x86.XReg.from_code(ptrs[slot]) else { return out }
+                                        let nm = lysis.isa.x86.MemOperand {
+                                            base: pr,
+                                            index: m.index,
+                                            has_index: false,
+                                            scale: 0,
+                                            disp: m.disp - dmaxs[slot],
+                                            seg: m.seg,
+                                            size: m.size,
+                                            rip_rel: m.rip_rel,
+                                            vsib: m.vsib,
+                                            vindex: m.vindex,
+                                            vindex_ymm: m.vindex_ymm,
+                                            has_base: true
+                                        }
+                                        cfg.blocks[bi].insns[j3].insn.ops[k3] = .Mem(nm)
                                     }
-                                    cfg.blocks[bi].insns[j3].insn.ops[k3] = .Mem(nm)
                                 }
                                 _ => {}
                             }
@@ -2472,6 +2494,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                     out.step = step
                     out.base_reg = bases
                     out.dmax = dmaxs
+                    out.scale = scales
                     out.ptr_reg = ptrs
                     out.last_ii = lastis
                     return out
@@ -2723,7 +2746,7 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
     let vhint = region_hint(cfg)
     let vfree_ok = (vhint & 255) != 64 && ((vhint >> 8) & 255) != 64
     let bfold = base_fold_plan(mut cfg)
-    let pfold = if vfree_ok { ptr_fold_plan(mut cfg) } else { PtrFold { active: 0, idx: 0, nb: 0, step: 0, base_reg: [0; 4], dmax: [0; 4], ptr_reg: [0; 4], last_ii: [0; 4] } }
+    let pfold = if vfree_ok { ptr_fold_plan(mut cfg) } else { PtrFold { active: 0, idx: 0, nb: 0, step: 0, base_reg: [0; 4], dmax: [0; 4], scale: [0; 4], ptr_reg: [0; 4], last_ii: [0; 4] } }
     let pbody: u64 = 0
     let lp_at: [u64; 16] = [0; 16]
     let lp_tgt: [u64; 16] = [0; 16]
@@ -2803,7 +2826,7 @@ let cpool = build_pool(cfg, 6)
             while pk < pfold.nb {
                 let pr = rx(pfold.ptr_reg[pk])
                 lysis.emit.arm64.str_x(mut buf, pr, x28, pfold.ptr_reg[pk] * 8)
-                lysis.emit.arm64.add_reg_lsl_x(mut buf, pr, rx(pfold.base_reg[pk]), rx(pfold.idx), 0)
+                lysis.emit.arm64.add_reg_lsl_x(mut buf, pr, rx(pfold.base_reg[pk]), rx(pfold.idx), pfold.scale[pk])
                 if pfold.dmax[pk] > 0 {
                     lysis.emit.arm64.add_imm_x(mut buf, pr, pr, pfold.dmax[pk].to_u64())
                 } else if pfold.dmax[pk] < 0 {
@@ -2811,13 +2834,15 @@ let cpool = build_pool(cfg, 6)
                 }
                 pk += 1
             }
-            pbody = buf.len()
         }
         if bfold.active[bi] {
             lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
             if bfold.need_init[bi] {
                 emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
             }
+        }
+        if pfold.active == bi + 1 {
+            pbody = buf.len()
         }
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
@@ -2852,7 +2877,7 @@ let cpool = build_pool(cfg, 6)
                     let pk = 0
                     while pk < pfold.nb {
                         if pfold.last_ii[pk] == ii {
-                            lysis.emit.arm64.add_imm_x(mut buf, rx(pfold.ptr_reg[pk]), rx(pfold.ptr_reg[pk]), pfold.step)
+                            lysis.emit.arm64.add_imm_x(mut buf, rx(pfold.ptr_reg[pk]), rx(pfold.ptr_reg[pk]), pfold.step << pfold.scale[pk])
                         }
                         pk += 1
                     }
@@ -3301,6 +3326,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let stats = lysis.opt.pass.run_all(mut cfg)
     let vhint = region_hint(cfg)
     let bfold = base_fold_plan(mut cfg)
+    let pfold = ptr_fold_plan(mut cfg)
     let self_calls: u64 = 0
     let self_ret: u64 = 0
     let any_call = false
@@ -3355,6 +3381,10 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     if self_blk == 999 { fast_self = false }
     let cpool = build_pool(cfg, if any_call { if fast_depth { 5 } else { 6 } } else { 9 })
     let boff: [u64; 96] = [0; 96]
+    let pbody: u64 = 0
+    let lpn: u64 = 0
+    let lpat_at: [u64; 16] = [0; 16]
+    let lpat_cond: [u64; 16] = [255; 16]
     let pon: u64 = 0
     let pat_at: [u64; 128] = [0; 128]
     let pat_blk: [u64; 128] = [0; 128]
@@ -3463,6 +3493,21 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let bi = ord[oi]
         let next_ord: u64 = if oi + 1 < on { ord[oi + 1] } else { 999 }
         boff[bi] = buf.len()
+        if pfold.active == bi + 1 {
+            let pk: u64 = 0
+            while pk < pfold.nb {
+                let pr = rx(pfold.ptr_reg[pk])
+                lysis.emit.arm64.str_x(mut buf, pr, x28, pfold.ptr_reg[pk] * 8)
+                lysis.emit.arm64.add_reg_lsl_x(mut buf, pr, rx(pfold.base_reg[pk]), rx(pfold.idx), pfold.scale[pk])
+                if pfold.dmax[pk] > 0 {
+                    lysis.emit.arm64.add_imm_x(mut buf, pr, pr, pfold.dmax[pk].to_u64())
+                } else if pfold.dmax[pk] < 0 {
+                    lysis.emit.arm64.sub_imm_x(mut buf, pr, pr, (0 - pfold.dmax[pk]).to_u64())
+                }
+                pk += 1
+            }
+            pbody = buf.len()
+        }
         if bfold.active[bi] {
             lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
             if bfold.need_init[bi] {
@@ -3550,6 +3595,13 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 }
             }
         }
+        if pfold.active == bi + 1 {
+            let pk: u64 = 0
+            while pk < pfold.nb {
+                lysis.emit.arm64.add_imm_x(mut buf, rx(pfold.ptr_reg[pk]), rx(pfold.ptr_reg[pk]), pfold.step << pfold.scale[pk])
+                pk += 1
+            }
+        }
         if bfold.active[bi] {
             lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29))
         }
@@ -3586,11 +3638,18 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 let t = term_target(term)
                 match find_block(cfg, t) {
                     .Some(k) => {
-                        pat_at[pon] = buf.len()
-                        pat_blk[pon] = k
-                        pat_cond[pon] = lysis.isa.arm64.Cond.code(cond)
-                        lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
-                        pon += 1
+                        if pfold.active == bi + 1 && k == bi {
+                            lpat_at[lpn] = buf.len()
+                            lpat_cond[lpn] = lysis.isa.arm64.Cond.code(cond)
+                            lpn += 1
+                            lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
+                        } else {
+                            pat_at[pon] = buf.len()
+                            pat_blk[pon] = k
+                            pat_cond[pon] = lysis.isa.arm64.Cond.code(cond)
+                            lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
+                            pon += 1
+                        }
                     }
                     .None => {
                         let inv = cond.invert()
@@ -3602,6 +3661,13 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                         epon += 1
                         let skip_to = buf.len()
                         lysis.emit.arm64.b_cond_patch(mut buf, skip_at, inv, skip_to)
+                    }
+                }
+                if pfold.active == bi + 1 {
+                    let pk: u64 = 0
+                    while pk < pfold.nb {
+                        lysis.emit.arm64.ldr_x(mut buf, rx(pfold.ptr_reg[pk]), x28, pfold.ptr_reg[pk] * 8)
+                        pk += 1
                     }
                 }
                 match find_block(cfg, fall) {
@@ -3837,6 +3903,12 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
             lysis.emit.arm64.b_cond_patch(mut buf, at, c, tgt)
         }
         pi += 1
+    }
+    let lpi: u64 = 0
+    while lpi < lpn {
+        let c = cond_from_code(lpat_cond[lpi])
+        lysis.emit.arm64.b_cond_patch(mut buf, lpat_at[lpi], c, pbody)
+        lpi += 1
     }
     let ei: u64 = 0
     while ei < epon {
