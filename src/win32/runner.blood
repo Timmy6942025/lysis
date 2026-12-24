@@ -63,24 +63,18 @@ pub fn add_vulkan_bindings(mut r: lysis.loader.pe.Resolver, tramp_base: u64) {
 }
 
 /// Invoke one Vulkan entry point (test/debug entry for the trampoline path).
-pub fn vk_route_invoke(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
-    dispatch_vulkan(vk, id, args)
+pub fn vk_route_invoke(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
+    let a16: [u64; 16] = [args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], 0, 0, 0, 0, 0, 0, 0, 0]
+    dispatch_vulkan(vk, id, a16, 0)
 }
 
-/// Route one Vulkan entry point to its MoltenVK host address through the emitted thunk.
-priv fn dispatch_vulkan(vk: VkRoute, id: u64, args: [u64; 8]) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+/// Route one Vulkan entry point through the thunk layer (`lysis.gfx.vulkan.dispatch`), which
+/// intercepts proc-address queries, instance/surface rewrites and event pumping before
+/// forwarding to MoltenVK through the emitted host-call thunk.
+priv fn dispatch_vulkan(vk: VkRoute, id: u64, args: [u64; 16], vk_base: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.gfx.metal.MetalGfx } {
     if !vk.ready || id >= VK_SLOTS { return 0 }
     let lib = lysis.gfx.vulkan.Library { handle: vk.handle }
-    let target = lysis.gfx.vulkan.Library.resolve(lib, id.to_u16())
-    if target == 0 { return 0 }
-    let c = lysis.runtime.Cpu.new()
-    c.words[0] = target
-    let i: u64 = 0
-    while i < 8 {
-        c.words[i + 1] = args[i]
-        i += 1
-    }
-    lysis.runtime.call_block(vk.thunk, 0, mut c)
+    lysis.gfx.vulkan.dispatch(lib, vk.thunk, id.to_u16(), args, vk_base)
 }
 
 @derive(Copy)
@@ -134,6 +128,24 @@ priv fn read_ms_args(cpu: lysis.runtime.Cpu) -> [u64; 8] needs { std.Unsafe } {
     a
 }
 
+/// Marshal up to 16 MS x64 arguments (4 register + 12 stack slots) for Vulkan entry points
+/// that take more than 8 parameters (`vkCmdPipelineBarrier` has 10).
+priv fn read_ms_args16(cpu: lysis.runtime.Cpu) -> [u64; 16] needs { std.Unsafe } {
+    let a: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        a[i] = cpu.words[lysis.thunk.abi.guest_int_word(.MS, i)]
+        i += 1
+    }
+    let rsp = cpu.gpr(4)
+    let sbase = lysis.thunk.abi.guest_stack_base(.MS)
+    while i < 16 {
+        a[i] = lysis.runtime.read_mem_u64(rsp + sbase + (i - 4) * 8)
+        i += 1
+    }
+    a
+}
+
 /// Call one Win32 export. `GetProcAddress` is resolved against the same registry so a
 /// dynamically fetched kernel32/ntdll symbol returns its trampoline rather than a stub.
 priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, std.Unsafe } {
@@ -142,6 +154,10 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
             let name = lysis.ffi.raw_read_cstr(a[1], 256)
             match resolve_api_trampoline(tramp_base, name) {
                 .Some(t) => return t
+                .None => {}
+            }
+            match lysis.gfx.vulkan.find(name) {
+                .Some(vid) => return tramp_base + (VK_TRAMP_OFFSET + vid.to_u64()) * API_STRIDE,
                 .None => {}
             }
         }
@@ -163,10 +179,12 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
 /// Translate `rip` (direct fetch, guest VA = host VA) and install the block in the code
 /// cache; returns its host entry address. Edges are left unpatched so every block returns
 /// to the loop (the runtime's chaining patch table is not used here).
-priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, mut buf: lysis.emit.CodeBuf) -> Option<u64>
+priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut buf: lysis.emit.CodeBuf) -> Option<u64>
     needs { lysis.ffi.Libc, std.Unsafe } {
-    let page_left = 4096 - (rip & 4095)
-    let n = std.num.min(page_left, PE_FETCH_MAX)
+    if rip >= code_hi { return .None }
+    // Fetch straight across 4 KiB page boundaries: a single instruction may straddle one,
+    // and the PE image mapping is contiguous. Clamp only at the image end.
+    let n = std.num.min(PE_FETCH_MAX, code_hi - rip)
     if n == 0 { return .None }
     let raw: [u8; 256] = [0; 256]
     let got = lysis.runtime.read_bytes_upto(rip, mut raw, n)
@@ -203,7 +221,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, mut buf: lysis.em
 /// Run a loaded PE guest from `cpu.rip()` until it exits (ExitProcess/exit/ret to the
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
 pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, code_lo: u64, code_hi: u64, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
-    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.gfx.metal.MetalGfx } {
     let buf = lysis.emit.CodeBuf.new()
     let steps: u64 = 0
     let blocks: u64 = 0
@@ -229,8 +247,8 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             running = false
         } else if rip >= vk_base && rip < tramp_end {
             let id = (rip - vk_base) / API_STRIDE
-            let args = read_ms_args(cpu)
-            let ret = dispatch_vulkan(vk, id, args)
+            let args = read_ms_args16(cpu)
+            let ret = dispatch_vulkan(vk, id, args, vk_base)
             api_calls += 1
             if trace {
                 let tb = std.bytes.of_str("PE vk ${lysis.gfx.vulkan.name_of(id.to_u16())} -> ${ret}\n")
@@ -269,7 +287,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 .None => {}
             }
             if host == 0 {
-                match install_block(mut rt, rip, mut buf) {
+                match install_block(mut rt, rip, code_hi, mut buf) {
                     .Some(h) => {
                         host = h
                         blocks += 1
@@ -345,7 +363,7 @@ priv fn empty_outcome() -> PeRunOutcome {
 /// Load a PE32+ executable, bind its imports to the Win32 export trampolines, wire GS to
 /// the TEB and run it. Returns the exit code and import/step statistics.
 pub fn run_pe_file(path: str, max_steps: u64, trace: bool) -> PeRunOutcome
-    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
     let .Some(tramp) = open_trampolines() else { return empty_outcome() }
     defer close_trampolines(tramp)
     let resolver = build_resolver(tramp.rng.base)
@@ -393,7 +411,7 @@ pub fn is_pe_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// Convenience for tests: run an in-memory PE image from a temporary file.
 pub fn run_pe_bytes(bytes: [u8], max_steps: u64) -> PeRunOutcome
-    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
     let h: u64 = 0
     for b in bytes {
         h = (h * 131 + b.to_u64()) & 0xFFFF_FFFF

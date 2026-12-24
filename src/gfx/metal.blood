@@ -1,0 +1,51 @@
+/// Host Metal/AppKit glue for the Vulkan thunk layer (implemented in src/ffi/gfx_metal.m).
+/// The shim owns the NSWindow whose content view is backed by a CAMetalLayer.
+namespace lysis.gfx.metal
+
+extern service MetalGfx {
+    fn lysis_gfx_metal_layer_create(w: i32, h: i32) -> u64 = "lysis_gfx_metal_layer_create"
+    fn lysis_gfx_metal_pump() = "lysis_gfx_metal_pump"
+    fn lysis_gfx_metal_destroy() = "lysis_gfx_metal_destroy"
+    fn lysis_gfx_metal_layer_alive() -> i32 = "lysis_gfx_metal_layer_alive"
+    fn lysis_gfx_metal_window_number() -> i32 = "lysis_gfx_metal_window_number"
+    fn lysis_gfx_vk_rewrite_instance(p_ci: u64) -> u64 = "lysis_gfx_vk_rewrite_instance"
+    fn lysis_gfx_vk_metal_surface_ci(hwnd: u64, w: u32, h: u32) -> u64 = "lysis_gfx_vk_metal_surface_ci"
+    fn lysis_gfx_scratch() -> u64 = "lysis_gfx_scratch"
+}
+
+/// Create the NSWindow + CAMetalLayer (once) and return the layer pointer, 0 on failure.
+pub fn layer_create(w: i32, h: i32) -> u64 needs { MetalGfx } {
+    MetalGfx.lysis_gfx_metal_layer_create(w, h)
+}
+
+/// Pump pending AppKit events (called once per presented frame).
+pub fn pump() needs { MetalGfx } {
+    MetalGfx.lysis_gfx_metal_pump()
+}
+
+pub fn destroy() needs { MetalGfx } {
+    MetalGfx.lysis_gfx_metal_destroy()
+}
+
+pub fn layer_alive() -> bool needs { MetalGfx } {
+    MetalGfx.lysis_gfx_metal_layer_alive() != 0
+}
+
+pub fn window_number() -> i32 needs { MetalGfx } {
+    MetalGfx.lysis_gfx_metal_window_number()
+}
+
+/// Rewrite a guest VkInstanceCreateInfo for MoltenVK; returns a host pointer.
+pub fn rewrite_instance(p_ci: u64) -> u64 needs { MetalGfx } {
+    MetalGfx.lysis_gfx_vk_rewrite_instance(p_ci)
+}
+
+/// Build VkMetalSurfaceCreateInfoEXT for a guest HWND; returns a host pointer.
+pub fn metal_surface_ci(hwnd: u64, w: u32, h: u32) -> u64 needs { MetalGfx } {
+    MetalGfx.lysis_gfx_vk_metal_surface_ci(hwnd, w, h)
+}
+
+/// Host scratch pointer (64 bytes) for count in/out values.
+pub fn scratch() -> u64 needs { MetalGfx } {
+    MetalGfx.lysis_gfx_scratch()
+}

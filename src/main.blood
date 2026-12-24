@@ -71,7 +71,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             let pe_fault: u8 = 0
             let pe_fault_rip: u64 = 0
             provide { std.Unsafe } {
-                provide { std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+                provide { std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
                     let o = lysis.win32.run_pe_file(path, cap, trace)
                     pe_loaded = o.loaded
                     pe_exit = o.run.exit_code.to_i32()

@@ -216,3 +216,133 @@ The two live tests (`moltenvk links and resolves every export`,
 `libMoltenVK.dylib`, `dlsym` all 227 pass-through/surface entries, and call
 `vkEnumerateInstanceExtensionProperties(NULL, &count, NULL)` through the emitted ARM64 thunk,
 observing `VK_SUCCESS` and a non-zero extension count.
+
+## 9. Gate 3 real graphics — Vulkan PE under lysis (W4-3)
+
+### 9.1 Host Metal shim (`src/ffi/gfx_metal.m`, `src/gfx/metal.blood`)
+
+The Vulkan thunk layer's host side is a small Objective-C file linked into the `lysis`
+binary via `package.blood` (`common: Link { c_sources: [..., "src/ffi/gfx_metal.m"],
+frameworks: ["AppKit", "QuartzCore", "Metal"] }`), declared as the `lysis.gfx.metal.MetalGfx`
+extern service:
+
+- `lysis_gfx_metal_layer_create(w, h)` — creates (once) an `NSApplication` + `NSWindow` whose
+  content view is backed by a `CAMetalLayer` (960×540, `contentsScale = 1`, `framebufferOnly =
+  NO`), orders it front and returns the layer pointer.
+- `lysis_gfx_metal_pump()` — drains pending AppKit events (called around acquire/present).
+- `lysis_gfx_vk_rewrite_instance(pCreateInfo)` — copies a guest `VkInstanceCreateInfo`,
+  rewrites `VK_KHR_win32_surface` → `VK_EXT_metal_surface`, drops X11/Wayland surface names and
+  appends `VK_EXT_metal_surface` if needed. (MoltenVK 1.4.2 on this host does not advertise
+  `VK_KHR_portability_enumeration`, so the rewrite leaves flags/extensions otherwise intact.)
+- `lysis_gfx_vk_metal_surface_ci(hwnd, w, h)` — lazily creates the window/layer and fills a
+  static `VkMetalSurfaceCreateInfoEXT` (`sType = 1000217000`).
+- `lysis_gfx_scratch()` — 64 host bytes for count in/out values.
+
+### 9.2 Guest Vulkan dispatch (`lysis.gfx.vulkan.dispatch`)
+
+The PE runner's Vulkan trampoline range (`VK_TRAMP_OFFSET .. +256`) now routes through
+`lysis.gfx.vulkan.dispatch(lib, thunk, id, args, vk_base)` instead of resolving the symbol
+blindly:
+
+| guest call | behaviour |
+|---|---|
+| `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr` | returns the synthetic guest trampoline slot `vk_base + id*16` (or 0 when scope forbids), so a guest that loads entry points dynamically calls back through the runner |
+| `vkCreateInstance` | argument 0 replaced with the rewritten `VkInstanceCreateInfo` |
+| `vkCreateWin32SurfaceKHR` | HWND (offset 32 of the create info) → host Metal surface create info → MoltenVK `vkCreateMetalSurfaceEXT` |
+| `vkGetPhysicalDeviceWin32PresentationSupportKHR` | returns `VK_TRUE` |
+| `vkEnumerateInstanceExtensionProperties` | appends a synthetic `VK_KHR_win32_surface` (spec 6) entry |
+| `vkAcquireNextImageKHR` / `vkQueuePresentKHR` | pumps AppKit events before/after the call |
+| everything else | forwarded unchanged through the emitted AAPCS64 host thunk |
+
+`lysis.win32` also gained `CreateWindowExA`, `ShowWindow`, `DestroyWindow`, `PeekMessageA`
+(fake HWND `0x10001`; the real window is the shim's), and `GetProcAddress` now falls back to
+the Vulkan export table so `GetProcAddress(vulkan-1.dll, "vk…")` returns the right slot.
+
+### 9.2.1 More than 8 arguments
+
+Vulkan calls with >8 parameters (`vkCmdPipelineBarrier` takes 10) are marshalled in full: the PE
+runner's `read_ms_args16` collects the 4 register args plus 12 stack slots from the guest MS x64
+frame, `dispatch`/`call_host` carry `[u64; 16]` state words, and the emitted AAPCS64 host thunk
+places args 8..15 at `[sp+0..sp+56]` (80-byte frame, 16-byte aligned, LR saved at `[sp+64]`),
+calls the target with `blr`, restores LR/SP and returns. Previously only x0-x7 were passed, so
+`vkCmdPipelineBarrier` reached MoltenVK with garbage stack args and crashed with SIGBUS.
+
+### 9.3 Sample ladder
+
+`tools/gfx/vk_clear.c` + `tools/gfx/build_samples.sh` (no Windows SDK; clang
+`--target=x86_64-pc-windows-msvc` + `lld-link`, import libs generated from .def files):
+
+1. **PE32+ Vulkan clear+present** (`tools/gfx/out/vk_clear.exe`, 47 `vulkan-1.dll` imports +
+   `kernel32`/`user32`/`ucrtbase`): `CreateWindowExA` → `vkCreateInstance` (requests
+   `VK_KHR_surface` + `VK_KHR_win32_surface`) → `vkCreateWin32SurfaceKHR` →
+   `vkCreateDevice` (Apple M4 Pro) → swapchain 960×540 B8G8R8A8 FIFO → 240 frames of
+   `vkCmdClearColorImage` (animated colour) + `vkQueuePresentKHR`. Frame 0 is copied to a
+   staging buffer, and `PIXEL ff26408c` / `FRAME_DUMP 960 540` match the native run.
+2. **Native arm64 baseline** (`out/vk_clear_native`, linked to libMoltenVK, same loop).
+
+Measured (2026-12-24, Apple M4 Pro, 960×540, 240 frames):
+
+| build | present mode | frames | time | fps |
+|---|---|---|---|---|
+| PE under `lysis run` (DBT) | FIFO (vsync) | 240 | 2.032 s | **118.1** |
+| native arm64 | FIFO (vsync) | 240 | 1.993 s | **120.4** (98.1% of native) |
+| PE under `lysis run` (DBT) | IMMEDIATE (`-DNOVSYNC=1`) | 600 | 5.039 s | **119.1** |
+| native arm64 | IMMEDIATE | 600 | 4.993 s | **120.2** |
+
+The rendered frame dumped from the swapchain image is in
+`~/.capy/artifacts/captain-lysis/renders/vk_clear_frame.png` (solid `#26408c`, the exact
+clear colour). `screencapture` is unavailable in this headless session ("could not create
+image from display"), so the swapchain readback is the visual proof.
+
+Runner fix required on the way: `install_block` used to clip a translation unit to the end of
+the current 4 KiB page, so any instruction straddling a page boundary failed with
+`fault=2`; it now fetches up to `PE_FETCH_MAX` bytes straight across pages (clamped at
+`code_hi`).
+
+### 9.4 DXVK / D3D11 progress
+
+- DXVK 2.5.3 x64 fetched to `~/.capy/work/lysis-gfx/dxvk-2.5.3/x64/` (26 MB; not committed).
+  `sh tools/gfx/dxvk_report.sh` downloads it and runs `tools/win/inspect_imports.py`.
+- Missing Win32 imports before/after this seam: `d3d11.dll` 118 → **91** of 199,
+  `dxgi.dll` 120 → **93** of 201, `d3d9.dll` 150 → ~123 of 233.
+- Added in `src/win32/gfx_extra.blood` (+ exports, registry regenerated to 248 APIs):
+  `CreateSemaphoreA/W`, `ReleaseSemaphore`, `GetEnvironmentVariableA/W`,
+  `GetModuleHandleExA/W`, `GetTempFileNameA`, `GetThreadContext`, `SetThreadContext`,
+  `GetProcessAffinityMask`, `SetProcessAffinityMask`, `DeviceIoControl`,
+  `GetHandleInformation`, `GetThreadPriority`, `SetThreadPriority`, `OpenProcess`,
+  `GetCurrentProcessorNumber`, `FlushProcessWriteBuffers`, `GetClientRect`, `GetWindowRect`,
+  `GetMonitorInfoW`, `MonitorFromWindow`, `MonitorFromPoint`, `AdjustWindowRectEx`,
+  `GetWindowLongPtrA/W`, `SetWindowLongPtrA/W`, `ClientToScreen`, `ScreenToClient`, `GetDC`,
+  `ReleaseDC`, `IsWindowVisible`, `GetWindowThreadProcessId`, `SetForegroundWindow`,
+  `ShowCursor`, `GetCursorPos`, `GetSystemMetricsForDpi`, `strncmp`, `strncpy`, `strchr`,
+  `memchr`, `strtoul`, `wcslen`, `wcscmp`, `_wcsicmp`.
+- `tools/gfx/d3d11_clear.c` (`out/d3d11_clear.exe`) builds a real D3D11 clear+present
+  callsite (`D3D11CreateDeviceAndSwapChain`). Under `lysis run --trace` it currently lands on
+  the unresolved-import fallback (`PE api unimplemented -> 0`): **the PE runner maps only the
+  main EXE**, it does not yet load a routed guest DLL (`d3d11.dll` →
+  `dxvk_d3d11.dll`) or run its `DllMain`, and `run_pe` rejects code outside the EXE's
+  `[code_lo, code_hi)`. That guest-DLL loader (loader/pe.blood has `load_dll`/`load_library`
+  ready, runner needs a lazy resolver hook + multi-range code map + DllMain call) is the next
+  step for DXVK.
+- Remaining missing buckets for `d3d11.dll` (91): CRT stdio 26 (`__stdio_common_v*`,
+  `fopen`/`fclose`/`fflush`/`_wfopen`/`_get_osfhandle`), user32 14 (`ChangeDisplaySettingsExW`,
+  DisplayConfig, `EnumDisplayMonitors`, `GetWindowLongW`, `IsWindow`, `MoveWindow`,
+  `OffsetRect`, `SetRect`, `QueryDisplayConfig`), CRT runtime 9 (`_beginthreadex`,
+  `_errno`, `signal`, `strerror`), CRT string 8, CRT time 6, advapi32 5 (registry stubs),
+  CRT locale 4, kernel32 3 (`SleepConditionVariableSRW`, `SuspendThread`, `SwitchToThread`),
+  CRT heap/math/convert/private, and `dxgi.dll: CreateDXGIFactory1` (satisfied once
+  `dxvk_dxgi.dll` loads).
+
+### 9.5 Verification commands
+
+```
+export PATH="$HOME/.blood/bin:$PATH"
+sh tools/gfx/build_samples.sh
+blood build
+./lysis run tools/gfx/out/vk_clear.exe          # PIXEL ff26408c ; FRAME_DUMP 960 540 ; RESULT fps_x100=11809
+./tools/gfx/out/vk_clear_native                 # PIXEL ff26408c ; RESULT fps_x100=12044
+./lysis run tools/gfx/out/d3d11_clear.exe       # fallback: rc=0 swap=0x0 dev=0x0 (DLL loader pending)
+blood test                                      # 825 passed, 0 failed, 0 refused
+blood check                                     # ok: check
+bash tools/oracle/run_diff.sh --kernels --build --lysis ./lysis   # 43/43
+```

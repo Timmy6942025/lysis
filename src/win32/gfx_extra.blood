@@ -1,0 +1,236 @@
+/// Extra Win32/CRT exports DXVK's d3d11.dll/dxgi.dll import that the core registry lacks
+/// (semaphores, environment queries, window metrics, string helpers). Headless-safe: window
+/// metrics report the real host window size (960x540) so DXVK picks a sane swapchain size.
+namespace lysis.win32
+
+pub fn create_semaphore_a(mut st: WinState, initial: u32, max_count: u32, name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    let _ = max_count
+    let _ = name
+    create_event_a(mut st, 1, initial)
+}
+
+pub fn create_semaphore_w(mut st: WinState, initial: u32, max_count: u32, name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    create_semaphore_a(mut st, initial, max_count, name)
+}
+
+pub fn release_semaphore(mut st: WinState, h: u64, count: u32, prev: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let _ = h
+    let _ = count
+    if prev != 0 { w32(prev, 0) }
+    1
+}
+
+pub fn get_environment_variable_w(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 {
+    let _ = st; let _ = name; let _ = buf; let _ = size; 0
+}
+
+pub fn get_environment_variable_a(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 {
+    let _ = st; let _ = name; let _ = buf; let _ = size; 0
+}
+
+pub fn get_module_handle_ex_w(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = flags; let _ = name
+    if out != 0 { w64(out, st.main_base) }
+    1
+}
+
+pub fn get_temp_file_name_a(mut st: WinState, path: u64, prefix: u64, unique: u32, dir: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = prefix; let _ = unique; let _ = dir
+    if path == 0 { return 0 }
+    let s = "/tmp/lysis_tmp"
+    let i: u64 = 0
+    while i < s.len() {
+        w8(path + i, s.byte(i))
+        i += 1
+    }
+    w8(path + s.len(), 0)
+    1
+}
+
+pub fn get_thread_context(mut st: WinState, h: u64, ctx: u64) -> u32 { let _ = st; let _ = h; let _ = ctx; 0 }
+pub fn set_thread_context(mut st: WinState, h: u64, ctx: u64) -> u32 { let _ = st; let _ = h; let _ = ctx; 1 }
+pub fn get_process_affinity_mask(mut st: WinState, proc: u64, p: u64, sys: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = proc
+    if p != 0 { w64(p, 0xFFF) }
+    if sys != 0 { w64(sys, 0xFFF) }
+    1
+}
+pub fn set_process_affinity_mask(mut st: WinState, proc: u64, mask: u64) -> u32 { let _ = st; let _ = proc; let _ = mask; 1 }
+pub fn device_io_control(mut st: WinState, h: u64, code: u32, inb: u64, insz: u32, outb: u64, outsz: u32, ret: u64, ov: u64) -> u32 {
+    let _ = st; let _ = h; let _ = code; let _ = inb; let _ = insz; let _ = outb; let _ = outsz; let _ = ret; let _ = ov
+    0
+}
+pub fn get_handle_information(mut st: WinState, h: u64, flags: u64, inherits: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = h
+    if flags != 0 { w32(flags, 1) }
+    if inherits != 0 { w32(inherits, 0) }
+    1
+}
+pub fn get_thread_priority(mut st: WinState, h: u64) -> i32 { let _ = st; let _ = h; 0 }
+pub fn set_thread_priority(mut st: WinState, h: u64, p: i32) -> u32 { let _ = st; let _ = h; let _ = p; 1 }
+pub fn open_process(mut st: WinState, access: u32, inherit: u32, pid: u32) -> u64 {
+    let _ = st; let _ = access; let _ = inherit; let _ = pid
+    CURRENT_PROCESS
+}
+pub fn get_current_processor_number(mut st: WinState) -> u32 { let _ = st; 0 }
+pub fn flush_process_write_buffers(mut st: WinState) { let _ = st }
+
+// ---- user32 window metrics (headless host window is 960x540) ----
+
+pub fn get_client_rect(mut st: WinState, hwnd: u64, rect: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if rect != 0 { w32(rect, 0); w32(rect + 4, 0); w32(rect + 8, 960); w32(rect + 12, 540) }
+    1
+}
+
+pub fn get_window_rect(mut st: WinState, hwnd: u64, rect: u64) -> u32 needs { lysis.ffi.WinMem } {
+    get_client_rect(mut st, hwnd, rect)
+}
+
+pub fn get_monitor_info_w(mut st: WinState, mon: u64, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = mon
+    if info != 0 {
+        fill(info, 0, 40)
+        w32(info + 0, 40)
+        w32(info + 4, 0)
+        w32(info + 8, 0)
+        w32(info + 12, 1920)
+        w32(info + 16, 1080)
+        w32(info + 20, 0)
+        w32(info + 24, 0)
+        w32(info + 28, 1920)
+        w32(info + 32, 1080)
+    }
+    1
+}
+
+pub fn monitor_from_window(mut st: WinState, hwnd: u64, flags: u32) -> u64 { let _ = st; let _ = hwnd; let _ = flags; 0x20001 }
+pub fn monitor_from_point(mut st: WinState, x: i32, y: i32, flags: u32) -> u64 { let _ = st; let _ = x; let _ = y; let _ = flags; 0x20001 }
+pub fn adjust_window_rect_ex(mut st: WinState, rect: u64, style: u32, ex_style: u32, menu: u32) -> u32 { let _ = st; let _ = rect; let _ = style; let _ = ex_style; let _ = menu; 1 }
+pub fn get_window_long_ptr_a(mut st: WinState, hwnd: u64, index: i32) -> u64 { let _ = st; let _ = hwnd; let _ = index; 0 }
+pub fn get_window_long_ptr_w(mut st: WinState, hwnd: u64, index: i32) -> u64 { get_window_long_ptr_a(mut st, hwnd, index) }
+pub fn set_window_long_ptr_a(mut st: WinState, hwnd: u64, index: i32, val: u64) -> u64 { let _ = st; let _ = hwnd; let _ = index; let _ = val; 0 }
+pub fn set_window_long_ptr_w(mut st: WinState, hwnd: u64, index: i32, val: u64) -> u64 { set_window_long_ptr_a(mut st, hwnd, index, val) }
+pub fn client_to_screen(mut st: WinState, hwnd: u64, pt: u64) -> u32 { let _ = st; let _ = hwnd; let _ = pt; 1 }
+pub fn screen_to_client(mut st: WinState, hwnd: u64, pt: u64) -> u32 { let _ = st; let _ = hwnd; let _ = pt; 1 }
+pub fn get_dc(mut st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0x30001 }
+pub fn release_dc(mut st: WinState, hwnd: u64, hdc: u64) -> i32 { let _ = st; let _ = hwnd; let _ = hdc; 1 }
+pub fn is_window_visible(mut st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn get_window_thread_process_id(mut st: WinState, hwnd: u64, pid: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = hwnd
+    if pid != 0 { w32(pid, st.pid.to_u32()) }
+    1
+}
+pub fn set_foreground_window(mut st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn show_cursor(mut st: WinState, show: i32) -> i32 { let _ = st; let _ = show; 0 }
+pub fn get_cursor_pos(mut st: WinState, pt: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if pt != 0 { w32(pt, 0); w32(pt + 4, 0) }
+    1
+}
+pub fn get_system_metrics_ex(mut st: WinState, index: i32) -> i32 { get_system_metrics(st, index) }
+
+// ---- ucrt string helpers DXVK imports ----
+
+pub fn strncmp_api(mut st: WinState, a: u64, b: u64, n: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    while i < n {
+        let ca = r8(a + i)
+        let cb = r8(b + i)
+        if ca != cb { return if ca < cb { -1 } else { 1 } }
+        if ca == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+
+pub fn strncpy_api(mut st: WinState, dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    let done = false
+    while i < n {
+        let c = if done { 0 } else { r8(src + i) }
+        if c == 0 { done = true }
+        w8(dst + i, c)
+        i += 1
+    }
+    dst
+}
+
+pub fn strchr_api(mut st: WinState, s: u64, c: i32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    let ch = c.to_u8()
+    while true {
+        let b = r8(s + i)
+        if b == ch { return s + i }
+        if b == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+
+pub fn memchr_api(mut st: WinState, s: u64, c: i32, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    let ch = c.to_u8()
+    while i < n {
+        if r8(s + i) == ch { return s + i }
+        i += 1
+    }
+    0
+}
+
+pub fn strtoul_api(mut st: WinState, s: u64, endp: u64, base_in: i32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let base = if base_in == 0 || base_in == 10 { 10u64 } else if base_in == 16 { 16u64 } else { base_in.to_u64() }
+    let i: u64 = 0
+    if r8(s) == 32 { i += 1 }
+    let val: u64 = 0
+    while true {
+        let c = r8(s + i)
+        let d: u64 = if c >= 48 && c <= 57 { (c - 48).to_u64() } else if c >= 97 && c <= 102 { (c - 87).to_u64() } else if c >= 65 && c <= 70 { (c - 55).to_u64() } else { 999 }
+        if d >= base { break }
+        val = val * base + d
+        i += 1
+    }
+    if endp != 0 { w64(endp, s + i) }
+    val
+}
+
+pub fn wcslen_api(mut st: WinState, s: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    while r16(s + i * 2) != 0 { i += 1 }
+    i
+}
+
+pub fn wcscmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    while true {
+        let ca = r16(a + i * 2)
+        let cb = r16(b + i * 2)
+        if ca != cb { return if ca < cb { -1 } else { 1 } }
+        if ca == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+
+pub fn wcsicmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let i: u64 = 0
+    while true {
+        let ca = r16(a + i * 2)
+        let cb = r16(b + i * 2)
+        let la = if ca >= 65 && ca <= 90 { ca + 32 } else { ca }
+        let lb = if cb >= 65 && cb <= 90 { cb + 32 } else { cb }
+        if la != lb { return if la < lb { -1 } else { 1 } }
+        if la == 0 { return 0 }
+        i += 1
+    }
+    0
+}

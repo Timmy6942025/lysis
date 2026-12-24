@@ -238,3 +238,99 @@ test "d3d9 exports, vtables and present parameters" {
     assert !lysis.gfx.d3d9.PresentParameters.windowed_default(0, 640, 480).valid()
     assert lysis.gfx.d3d9.implemented_by() == "dxvk_d3d9.dll"
 }
+
+test "proc-address slots and instance rewrite for the guest thunk" {
+    provide { std.Unsafe, lysis.gfx.metal.MetalGfx, lysis.ffi.Libc } {
+        let .Some(reg1) = lysis.runtime.alloc_data(128) else { assert false; return }
+        defer lysis.runtime.free_region(reg1)
+        let s = "vkCreateDevice"
+        let i: u64 = 0
+        while i < s.len() {
+            lysis.runtime.write_mem_u8(reg1.base + i, s.byte(i))
+            i += 1
+        }
+        lysis.runtime.write_mem_u8(reg1.base + s.len(), 0)
+        let .Some(id) = lysis.gfx.vulkan.find("vkCreateDevice") else { assert false; return }
+        let base: u64 = 0x7000_0000
+        let any = lysis.gfx.vulkan.proc_addr_slot(.Any, reg1.base, base)
+        assert any == base + id.to_u64() * lysis.gfx.vulkan.TRAMP_STRIDE
+        assert lysis.gfx.vulkan.proc_addr_slot(.GlobalOnly, reg1.base, base) == 0
+        let s2 = "vkQueueSubmit"
+        let j: u64 = 0
+        while j < s2.len() {
+            lysis.runtime.write_mem_u8(reg1.base + 16 + j, s2.byte(j))
+            j += 1
+        }
+        lysis.runtime.write_mem_u8(reg1.base + 16 + s2.len(), 0)
+        let .Some(qid) = lysis.gfx.vulkan.find("vkQueueSubmit") else { assert false; return }
+        assert lysis.gfx.vulkan.proc_addr_slot(.DeviceOnly, reg1.base + 16, base) == base + qid.to_u64() * lysis.gfx.vulkan.TRAMP_STRIDE
+        assert lysis.gfx.vulkan.proc_addr_slot(.Any, reg1.base + 16, base) == base + qid.to_u64() * lysis.gfx.vulkan.TRAMP_STRIDE
+    }
+}
+
+test "metal layer shim rewrites win32 surface to metal surface" {
+    provide { std.Unsafe, lysis.gfx.metal.MetalGfx, lysis.ffi.Libc } {
+        let .Some(r) = lysis.runtime.alloc_data(256) else { assert false; return }
+        defer lysis.runtime.free_region(r)
+        let base = r.base
+        let ci = base
+        let names = base + 64
+        let s = "VK_KHR_win32_surface"
+        lysis.runtime.write_mem_u32(ci, 1)
+        lysis.runtime.write_mem_u64(ci + 8, 0)
+        lysis.runtime.write_mem_u32(ci + 16, 0)
+        lysis.runtime.write_mem_u64(ci + 24, 0)
+        lysis.runtime.write_mem_u32(ci + 32, 0)
+        lysis.runtime.write_mem_u64(ci + 40, 0)
+        lysis.runtime.write_mem_u32(ci + 48, 1)
+        lysis.runtime.write_mem_u64(ci + 56, names)
+        let i: u64 = 0
+        while i < s.len() {
+            lysis.runtime.write_mem_u8(base + 128 + i, s.byte(i))
+            i += 1
+        }
+        lysis.runtime.write_mem_u8(base + 128 + s.len(), 0)
+        lysis.runtime.write_mem_u64(names, base + 128)
+        let out = lysis.gfx.metal.rewrite_instance(ci)
+        assert out != 0
+        assert lysis.runtime.read_mem_u32(out + 48) == 1
+        let arr = lysis.runtime.read_mem_u64(out + 56)
+        let first = lysis.runtime.read_mem_u64(arr)
+        assert lysis.ffi.raw_read_cstr(first, 64) == "VK_EXT_metal_surface"
+    }
+}
+
+test "instance extension enumeration synthesizes win32_surface" {
+    provide { std.sys.Host, std.mem.Arena, std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.gfx.metal.MetalGfx } {
+            let vk = lysis.win32.open_vk_route()
+            defer lysis.win32.close_vk_route(vk)
+            assert vk.ready
+            let .Some(cnt) = lysis.runtime.alloc_data(64) else { assert false; return }
+            defer lysis.runtime.free_region(cnt)
+            let .Some(props) = lysis.runtime.alloc_data(8 * 264 + 64) else { assert false; return }
+            defer lysis.runtime.free_region(props)
+            lysis.runtime.write_mem_u32(cnt.base, 0)
+            let .Some(id) = lysis.gfx.vulkan.find("vkEnumerateInstanceExtensionProperties") else { assert false; return }
+            let a1: [u64; 8] = [0, cnt.base, 0, 0, 0, 0, 0, 0]
+            assert lysis.win32.vk_route_invoke(vk, id.to_u64(), a1) == 0
+            let total = lysis.runtime.read_mem_u32(cnt.base)
+            assert total > 0
+            let cap = if total > 8 { 8u32 } else { total }
+            lysis.runtime.write_mem_u32(cnt.base, cap)
+            let a2: [u64; 8] = [0, cnt.base, props.base, 0, 0, 0, 0, 0]
+            let rc = lysis.win32.vk_route_invoke(vk, id.to_u64(), a2)
+            let got = lysis.runtime.read_mem_u32(cnt.base)
+            assert rc == 0 || rc == 5
+            let found = false
+            let k: u64 = 0
+            while k < got.to_u64() {
+                if lysis.ffi.raw_read_cstr(props.base + k * 264, 256) == "VK_KHR_win32_surface" {
+                    found = true
+                }
+                k += 1
+            }
+            assert found
+        }
+    }
+}
