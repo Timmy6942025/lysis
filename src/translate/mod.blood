@@ -52,6 +52,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
         cond_target: 0
     }
     emit_prologue(mut buf)
+    lysis.translate.sse.emit_v_prologue(mut buf)
     let off: u64 = 0
     let count: u64 = 0
     while !st.terminated {
@@ -61,7 +62,10 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
         let sub = code[off..code.len()]
         match lysis.decode.decode_one(sub, rip + off) {
             .Ok(insn) => {
-                let handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
+                let handled = lysis.translate.syscall.translate_syscall(insn, mut buf, mut st)
+                if !handled {
+                    handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
+                }
                 if !handled {
                     handled = lysis.translate.int.translate_int(insn, mut buf)
                 }
@@ -84,6 +88,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
         }
     }
     let epi = buf.len()
+    lysis.translate.sse.emit_v_epilogue(mut buf)
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), rx(28), i * 8)
     }

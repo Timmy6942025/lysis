@@ -377,3 +377,203 @@ pub fn run_snippet(code: [u8], base_rip: u64, mut cpu: Cpu, max_steps: u64) -> R
         meta_count: r.meta_count
     }
 }
+
+/// Run an ELF guest from `cpu.rip()` with syscall dispatch between blocks.
+/// After each block call a non-zero `Cpu` word 22 (`OFF_SYSCALL_PENDING`, set by the
+/// translated `syscall` instruction) is cleared and the syscall is dispatched through
+/// `lysis.syscall.dispatch_from_cpu`. Stops when the guest exits, on `HALT_RIP`,
+/// or at `max_steps`.
+pub fn run_elf(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState, max_steps: u64) -> RunResult
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.syscall.Host } {
+    let stack: Region = Region { base: 0, len: 0 }
+    let have_stack = false
+    if cpu.gpr(4) == 0 {
+        let .Some(sr) = alloc_data(4096) else { return fail_result(FAULT_ALLOC) }
+        stack = sr
+        have_stack = true
+        cpu.set_gpr(4, sr.base + 2048)
+        write_u64(sr, 2048, HALT_RIP)
+    }
+    let buf = lysis.emit.CodeBuf.new()
+    let steps: u64 = 0
+    let code_bytes: u64 = 0
+    let blocks: u64 = 0
+    let hot_blocks: u64 = 0
+    let evictions: u64 = 0
+    let chain_hits: u64 = 0
+    let fault: u8 = FAULT_NONE
+    let running = true
+    let chain_ok = false
+    let chain_rip: u64 = 0
+    let chain_host: u64 = 0
+    let chain_slot: u64 = 0
+    while running {
+        let rip = cpu.rip()
+        if steps >= max_steps {
+            fault = FAULT_MAX_STEPS
+            running = false
+        } else if rip == HALT_RIP {
+            running = false
+        } else if lysis.syscall.SyscallState.is_exited(st) {
+            running = false
+        } else {
+            let slot: u64 = 0
+            let host: u64 = 0
+            let have = false
+            if chain_ok && rip == chain_rip {
+                host = chain_host
+                slot = chain_slot
+                have = true
+                chain_hits += 1
+            }
+            if !have {
+                match rt.meta.find_slot(rip) {
+                    .Some(s) => {
+                        let hp = rt.meta.host_pc(s)
+                        if hp != 0 {
+                            slot = s
+                            host = hp
+                            have = true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            if !have {
+                match fetch_and_translate(rip, code_empty(), 0, false, mut buf) {
+                    .Ok(blk) => {
+                        let clen = blk.code_len.to_u64()
+                        if clen == 0 || clen > rt.cache.mem.len {
+                            fault = FAULT_CODE_FULL
+                            running = false
+                        } else {
+                            if Cache.would_wrap(rt.cache, clen) {
+                                let gen = rt.cache.wrap()
+                                let _ = rt.meta.clear_generation(gen.to_u32())
+                                rt.ibtc.clear()
+                                evictions += 1
+                            }
+                            match rt.meta.reserve(rip, clen.to_u32()) {
+                                .Some(s) => {
+                                    match rt.cache.alloc_block(clen, s) {
+                                        .Some(al) => {
+                                            Cache.write_block(rt.cache, al.code_off, buf)
+                                            rt.meta.set_host(s, al.host_pc)
+                                            rt.ibtc.put(rip, al.host_pc)
+                                            slot = s
+                                            host = al.host_pc
+                                            have = true
+                                            blocks += 1
+                                            code_bytes += clen
+                                        }
+                                        .None => {
+                                            fault = FAULT_CODE_FULL
+                                            running = false
+                                        }
+                                    }
+                                }
+                                .None => {
+                                    fault = FAULT_SLOTS_FULL
+                                    running = false
+                                }
+                            }
+                        }
+                    }
+                    .Translate => {
+                        fault = FAULT_TRANSLATE
+                        running = false
+                    }
+                    .BadTarget => {
+                        fault = FAULT_BAD_TARGET
+                        running = false
+                    }
+                }
+            }
+            if running && have {
+                let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
+                steps += 1
+                cpu.set_rip(next)
+                if cpu.syscall_pending() != 0 {
+                    cpu.set_syscall_pending(0)
+                    let _ = lysis.syscall.dispatch_from_cpu(mut st, mut cpu)
+                    if lysis.syscall.SyscallState.is_exited(st) {
+                        running = false
+                    }
+                }
+                let h = rt.meta.bump_hotness(slot)
+                if h == HOT_THRESHOLD + 1 {
+                    hot_blocks += 1
+                }
+                chain_ok = false
+                if next != HALT_RIP && running {
+                    let succ = rt.meta.successor_get(slot, next)
+                    if succ.host_pc != 0 {
+                        chain_ok = true
+                        chain_rip = next
+                        chain_host = succ.host_pc
+                        chain_slot = succ.slot
+                    } else {
+                        match rt.ibtc.lookup(next) {
+                            .Some(ih) => {
+                                match rt.meta.find_slot(next) {
+                                    .Some(s2) => {
+                                        if rt.meta.host_pc(s2) != 0 {
+                                            rt.meta.successor_set(slot, next, ih, s2)
+                                            chain_ok = true
+                                            chain_rip = next
+                                            chain_host = ih
+                                            chain_slot = s2
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {
+                                match rt.meta.find_slot(next) {
+                                    .Some(s2) => {
+                                        let h2 = rt.meta.host_pc(s2)
+                                        if h2 != 0 {
+                                            rt.ibtc.put(next, h2)
+                                            rt.meta.successor_set(slot, next, h2, s2)
+                                            chain_ok = true
+                                            chain_rip = next
+                                            chain_host = h2
+                                            chain_slot = s2
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if have_stack {
+        free_region(stack)
+    }
+    rt.blocks += blocks
+    rt.hot_blocks += hot_blocks
+    rt.evictions += evictions
+    rt.chain_hits += chain_hits
+    RunResult {
+        ok: fault == FAULT_NONE
+        steps: steps
+        code_bytes: code_bytes
+        fault: fault
+        blocks: blocks
+        hot_blocks: hot_blocks
+        evictions: evictions
+        chain_hits: chain_hits
+        ibtc_hits: rt.ibtc.hits
+        ibtc_misses: rt.ibtc.misses
+        generation: rt.cache.generation
+        meta_count: rt.meta.count
+    }
+}
+
+priv fn code_empty() -> [u8] {
+    let e: [u8] = []
+    e
+}

@@ -1,26 +1,102 @@
-/// `lysis` binary entry: runs a hand-written x86-64 snippet through the full
-/// decode → translate → ARM64 emit → MAP_JIT → `@indirect` call path and prints the result.
+/// `lysis` binary entry.
+///   lysis run <x86-64-elf> [args...]    run a static x86-64 Linux ELF
+///   lysis --bench-emit <corpus> [--iters N]
+///   lysis                               run the built-in snippet demo
 namespace lysis
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    // mov eax, 42 ; ret
-    let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
-    let cpu = lysis.runtime.Cpu.new()
-    let steps: u64 = 0
-    let fault: u8 = 255
-    provide { std.Unsafe } {
-        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
-            let r = lysis.runtime.run_snippet(code, 0x1000, mut cpu, 64)
-            steps = r.steps
-            fault = r.fault
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let argv = std.os.args()
+    if argv.len() == 0 {
+        // Built-in demo: run `mov eax, 42; ret` through decode → translate → ARM64 emit → MAP_JIT.
+        let code: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
+        let cpu = lysis.runtime.Cpu.new()
+        let steps: u64 = 0
+        let fault: u8 = 255
+        provide { std.Unsafe } {
+            provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+                let r = lysis.runtime.run_snippet(code, 0x1000, mut cpu, 64)
+                steps = r.steps
+                fault = r.fault
+            }
         }
+        let eax = cpu.gpr(0)
+        say("lysis: x86-64 mov eax, 42; ret -> eax=${eax} (steps=${steps}, fault=${fault})\n")
+        if fault == 0 && eax == 42 { return 0 }
+        return 1
     }
-    let eax = cpu.gpr(0)
-    let msg = "lysis: x86-64 mov eax, 42; ret -> eax=${eax} (steps=${steps}, fault=${fault})\n"
+    let cmd = argv[0]
+    if cmd == "run" {
+        if argv.len() < 2 {
+            say("usage: lysis run <x86-64-elf> [args...]\n")
+            return 2
+        }
+        let path = argv[1]
+        let prog_args: Vec<str> = []
+        let i: u64 = 2
+        while i < argv.len() {
+            prog_args.push(argv[i].clone())
+            i += 1
+        }
+        let exit_code: i32 = 1
+        let exited = false
+        let ran_ok = false
+        provide { std.Unsafe } {
+            provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.syscall.Host } {
+                let img = try { lysis.loader.elf.load_elf(path, prog_args)? } catch {
+                    _ => { say("lysis: cannot load ELF: $path\n"); return 1 }
+                }
+                let cpu = lysis.loader.elf.init_cpu(img)
+                let .Some(rt0) = lysis.runtime.Runtime.open() else {
+                    say("lysis: runtime allocation failed\n")
+                    return 1
+                }
+                let rt = rt0
+                defer lysis.runtime.Runtime.close(rt)
+                let st = lysis.syscall.SyscallState.new()
+                let res = lysis.runtime.run_elf(mut rt, mut cpu, mut st, 200000000)
+                exit_code = st.exit_code
+                exited = lysis.syscall.SyscallState.is_exited(st)
+                ran_ok = res.ok
+            }
+        }
+        if exited {
+            return exit_code.to_u8()
+        }
+        if ran_ok { return 0 }
+        return 1
+    }
+    if cmd == "--bench-emit" {
+        if argv.len() < 2 {
+            say("usage: lysis --bench-emit <corpus> [--iters N]\n")
+            return 2
+        }
+        let iters: u64 = 8
+        let i: u64 = 2
+        while i < argv.len() {
+            if argv[i] == "--iters" && i + 1 < argv.len() {
+                iters = std.num.parse_u64(argv[i + 1]) ?? 8
+            }
+            i += 1
+        }
+        return bench_emit_cmd(argv[1], iters)
+    }
+    say("usage: lysis [run <elf> [args...] | --bench-emit <corpus> [--iters N]]\n")
+    2
+}
+
+priv fn say(msg: str) needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out(msg)?
     } catch {
-        std.sys.IoError { .. } => { return 1 }
+        std.sys.IoError { .. } => {}
     }
-    if fault == 0 && eax == 42 { 0 } else { 1 }
+}
+
+priv fn bench_emit_cmd(corpus_path: str, iters: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let corpus = try { std.sys.Fs.read(corpus_path)? } catch {
+        std.sys.IoError { .. } => { say("lysis: cannot read corpus: $corpus_path\n"); return 1 }
+    }
+    let r = lysis.bench.emit_bench.measure(corpus, iters)
+    say(lysis.bench.emit_bench.format_line(r))
+    0
 }

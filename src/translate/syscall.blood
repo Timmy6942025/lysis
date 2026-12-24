@@ -1,0 +1,23 @@
+/// x86-64 `syscall` (0F 05) translation. The run loop dispatches the syscall between
+/// blocks: the block sets Cpu word 22 (`OFF_SYSCALL_PENDING`) to 1 and exits with next RIP =
+/// insn.rip + insn.len; `lysis.runtime.run_elf` clears the flag and calls
+/// `lysis.syscall.linux.dispatch_from_cpu`.
+namespace lysis.translate.syscall
+
+pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+    if insn.op != .Syscall {
+        return false
+    }
+    let x16 = lysis.isa.arm64.r(16)
+    let x17 = lysis.isa.arm64.r(17)
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, insn.rip + insn.len.to_u64())
+    lysis.emit.arm64.mov_imm_x(mut b, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_SYSCALL_PENDING)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.has_exit = true
+    st.end = .Fallthrough
+    st.terminated = true
+    true
+}

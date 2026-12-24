@@ -29,6 +29,7 @@ pub const W_NZCV: u64 = 18
 pub const W_FS_BASE: u64 = 19
 pub const W_GS_BASE: u64 = 20
 pub const W_MXCSR: u64 = 21
+pub const W_SYSCALL_PENDING: u64 = 22
 pub const W_XMM: u64 = 24
 pub const W_YMM_HI: u64 = 56
 pub const W_FLAGS_KIND: u64 = 88
@@ -45,6 +46,7 @@ pub const OFF_NZCV: u64 = 144
 pub const OFF_FS_BASE: u64 = 152
 pub const OFF_GS_BASE: u64 = 160
 pub const OFF_MXCSR: u64 = 168
+pub const OFF_SYSCALL_PENDING: u64 = 176
 pub const OFF_XMM: u64 = 192
 pub const OFF_YMM_HI: u64 = 448
 pub const OFF_FLAGS_KIND: u64 = 704
@@ -119,6 +121,14 @@ pub fn Cpu.gs_base(c: Cpu) -> u64 {
 
 pub fn Cpu.set_gs_base(mut c: Cpu, v: u64) {
     c.words[20] = v
+}
+
+pub fn Cpu.syscall_pending(c: Cpu) -> u64 {
+    c.words[W_SYSCALL_PENDING]
+}
+
+pub fn Cpu.set_syscall_pending(mut c: Cpu, v: u64) {
+    c.words[W_SYSCALL_PENDING] = v
 }
 
 pub fn Cpu.mxcsr(c: Cpu) -> u64 {

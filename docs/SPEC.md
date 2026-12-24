@@ -142,7 +142,8 @@ is `N * 8`. Emitted code accesses fields with `LDR`/`STR` at these offsets (cons
 | 19 | 152 | FS base (`OFF_FS_BASE`) | `Cpu.fs_base`, `Cpu.set_fs_base` |
 | 20 | 160 | GS base (`OFF_GS_BASE`) | `Cpu.gs_base`, `Cpu.set_gs_base` |
 | 21 | 168 | MXCSR (low 32 bits) | `Cpu.mxcsr`, `Cpu.set_mxcsr` |
-| 22..23 | 176..183 | reserved | — |
+| 22 | 176 | syscall pending flag (`OFF_SYSCALL_PENDING`; set to 1 by translated `syscall`) | `Cpu.syscall_pending`, `Cpu.set_syscall_pending` |
+| 23 | 184 | reserved | — |
 | 24..55 | 192..447 | XMM0..15 (2 words = low/high 64-bit lanes each) | `Cpu.xmm_lo/hi`, `Cpu.set_xmm_lo/hi` |
 | 56..87 | 448..703 | YMM upper 128 bits for YMM0..15 (2 words each) | `Cpu.ymm_hi_lo/hi` |
 | 88 | 704 | lazy flags kind (`FLAGS_NONE=0`, ADD=1, SUB=2, LOGIC=3, INC=4, DEC=5, CMP=6, TEST=7) | `Cpu.flags_kind` |
@@ -315,11 +316,17 @@ Dispatch order inside `translate_block` for each decoded instruction (first seam
 `true` wins; if all are false the spine's Tier-0 `emit_insn` fallback runs, and its error is
 returned):
 
-1. `lysis.translate.control.translate_control(insn, mut buf, mut st) -> bool` — W1-10
-2. `lysis.translate.int.translate_int(insn, mut buf) -> bool` — W1-6
-3. `lysis.translate.mem.translate_mem(insn, mut buf) -> bool` — W1-8
-4. `lysis.translate.sse.translate_sse(insn, mut buf) -> bool` — W1-9
-5. spine `emit_insn` fallback (Tier-0)
+1. `lysis.translate.syscall.translate_syscall(insn, mut buf, mut st) -> bool` — `syscall` (0F 05), sets Cpu word 22 and exits the block with next RIP = `insn.rip + insn.len`
+2. `lysis.translate.control.translate_control(insn, mut buf, mut st) -> bool` — W1-10
+3. `lysis.translate.int.translate_int(insn, mut buf) -> bool` — W1-6
+4. `lysis.translate.mem.translate_mem(insn, mut buf) -> bool` — W1-8
+5. `lysis.translate.sse.translate_sse(insn, mut buf) -> bool` — W1-9
+6. spine `emit_insn` fallback (Tier-0)
+
+The block prologue also calls `lysis.translate.sse.emit_v_prologue(mut buf)` (loads XMM/YMM
+state into V0–V31 after the GPR prologue) and the epilogue calls
+`lysis.translate.sse.emit_v_epilogue(mut buf)` (stores V0–V31 back) before the GPR stores.
+Terminator branches target the start of `emit_v_epilogue`.
 
 `src/translate/mem.blood` also provides the working Tier-0 memory helpers (plain LDR/STR; W1-8
 adds TSO ordering):
@@ -470,3 +477,20 @@ a 4 KiB guest stack and writes a `0` return sentinel at `stack.base + 2048`.
    emit → MAP_JIT → `@indirect` call. ✅ (11 tests, see `tests/spine_tests.blood`)
 4. `docs/SPEC.md` lists every module, the frozen register map, `Insn`/`Operand`/`OpKind`,
    `Cpu` layout, `CodeBuf`, emitters and ownership table. ✅
+
+
+## Syscall run loop and CLI
+
+`lysis.runtime.run_elf(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState, max_steps: u64) -> RunResult`
+needs `{ lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.syscall.Host }`: runs blocks from
+`cpu.rip()` like `run_in`, and after each block call, when `Cpu.words[22]` (`syscall_pending`)
+is non-zero it clears the word and calls `lysis.syscall.dispatch_from_cpu(mut st, mut cpu)`;
+it stops when `SyscallState.is_exited(st)`, on `HALT_RIP`, or at `max_steps`.
+
+CLI (`src/main.blood`):
+
+- `lysis run <x86-64-elf> [args...]` — `load_elf` → `init_cpu` → `Runtime.open` →
+  `SyscallState.new` → `run_elf`; exits with the guest's exit code.
+- `lysis --bench-emit <corpus> [--iters N]` — prints
+  `lysis.bench.emit_bench.format_line(measure(corpus, iters))`.
+- `lysis` (no args) — the built-in `mov eax, 42; ret` snippet demo.

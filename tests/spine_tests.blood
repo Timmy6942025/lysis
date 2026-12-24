@@ -206,3 +206,48 @@ test "seam stubs wired (decode/sse/x87/vex/translate/flags)" {
     lysis.translate.flags.eval_cond(mut buf2, .E, lysis.isa.arm64.r(0))
     assert buf2.len() > 4
 }
+
+test "syscall instruction sets pending flag and advances RIP" {
+    let code: [u8] = [0x0F, 0x05, 0xC3]
+    let buf = lysis.emit.CodeBuf.new()
+    match lysis.translate.translate_block(code, 0x1000, mut buf) {
+        .Ok(blk) => {
+            assert blk.end is .Fallthrough
+            assert blk.guest_rip == 0x1000
+            assert blk.code_len > 0
+        }
+        .Err(e) => assert false
+    }
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            let r = lysis.runtime.run_snippet(code, 0x1000, mut cpu, 8)
+            assert r.ok
+            assert r.steps == 2
+            assert cpu.syscall_pending() == 1
+            assert cpu.rip() == 0
+        }
+    }
+}
+
+test "run hello_x86_64.elf via load_elf + run_elf" {
+    provide { std.sys.SystemFs } {
+        provide { std.Unsafe } {
+            provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.syscall.Host } {
+                let args: Vec<str> = []
+                let img = lysis.loader.elf.load_elf("tests/fixtures/hello_x86_64.elf", args)?
+                assert img.entry != 0
+                let cpu = lysis.loader.elf.init_cpu(img)
+                let .Some(rt0) = lysis.runtime.Runtime.open() else { assert false; return }
+                defer lysis.runtime.Runtime.close(rt0)
+                let rt = rt0
+                let st = lysis.syscall.SyscallState.new()
+                let r = lysis.runtime.run_elf(mut rt, mut cpu, mut st, 10000000)
+                assert r.ok
+                assert lysis.syscall.SyscallState.is_exited(st)
+                assert st.exit_code == 42
+                assert r.steps > 0
+            }
+        }
+    }
+}
