@@ -1,0 +1,109 @@
+#!/bin/sh
+# Build the Gate 3 graphics samples:
+#   out/vk_clear.exe        x86-64 PE32+ importing vulkan-1.dll (run under `lysis run`)
+#   out/vk_clear_native     arm64 Mach-O linked against libMoltenVK (fps baseline)
+set -eu
+cd "$(dirname "$0")"
+OUT=out
+mkdir -p "$OUT"
+LLD_LINK="${LLD_LINK:-lld-link}"
+CC="${CC:-clang}"
+VK_INC="${VK_INC:-$(ls -d "$HOME"/.homebrew/Cellar/vulkan-headers/*/include 2>/dev/null | head -1)}"
+MVK_LIB="${MVK_LIB:-$HOME/.homebrew/lib}"
+if [ -z "$VK_INC" ] || [ ! -f "$VK_INC/vulkan/vulkan_core.h" ]; then
+  echo "vulkan headers not found (set VK_INC)" >&2
+  exit 1
+fi
+CFLAGS="--target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -mno-stack-arg-probe"
+
+cat > "$OUT/kernel32.def" <<'DEF'
+LIBRARY kernel32.dll
+EXPORTS
+ExitProcess
+QueryPerformanceCounter
+QueryPerformanceFrequency
+GetCommandLineA
+GetStdHandle
+WriteFile
+CloseHandle
+CreateFileA
+DEF
+
+cat > "$OUT/ucrtbase.def" <<'DEF'
+LIBRARY ucrtbase.dll
+EXPORTS
+printf
+exit
+DEF
+
+cat > "$OUT/user32.def" <<'DEF'
+LIBRARY user32.dll
+EXPORTS
+CreateWindowExA
+ShowWindow
+DEF
+
+cat > "$OUT/vulkan-1.def" <<'DEF'
+LIBRARY vulkan-1.dll
+EXPORTS
+vkCreateInstance
+vkDestroyInstance
+vkEnumeratePhysicalDevices
+vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceQueueFamilyProperties
+vkGetPhysicalDeviceMemoryProperties
+vkGetPhysicalDeviceSurfaceSupportKHR
+vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+vkGetPhysicalDeviceSurfaceFormatsKHR
+vkGetPhysicalDeviceSurfacePresentModesKHR
+vkCreateWin32SurfaceKHR
+vkDestroySurfaceKHR
+vkCreateDevice
+vkDestroyDevice
+vkGetDeviceQueue
+vkCreateSwapchainKHR
+vkDestroySwapchainKHR
+vkGetSwapchainImagesKHR
+vkAcquireNextImageKHR
+vkQueuePresentKHR
+vkQueueSubmit
+vkDeviceWaitIdle
+vkCreateSemaphore
+vkDestroySemaphore
+vkCreateFence
+vkDestroyFence
+vkWaitForFences
+vkResetFences
+vkCreateCommandPool
+vkDestroyCommandPool
+vkResetCommandPool
+vkAllocateCommandBuffers
+vkBeginCommandBuffer
+vkEndCommandBuffer
+vkCmdPipelineBarrier
+vkCmdClearColorImage
+vkCmdCopyImageToBuffer
+vkCreateBuffer
+vkDestroyBuffer
+vkGetBufferMemoryRequirements
+vkAllocateMemory
+vkFreeMemory
+vkBindBufferMemory
+vkMapMemory
+vkUnmapMemory
+DEF
+
+for dll in kernel32 ucrtbase user32 vulkan-1; do
+  "$LLD_LINK" /dll /noentry /machine:x64 "/def:$OUT/$dll.def" "/out:$OUT/$dll.lib"
+done
+
+"$CC" $CFLAGS -I"$VK_INC" -c vk_clear.c -o "$OUT/vk_clear.obj"
+"$LLD_LINK" /entry:mainCRTStartup /subsystem:console /nodefaultlib /machine:x64 \
+  "/out:$OUT/vk_clear.exe" "$OUT/vk_clear.obj" \
+  "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/vulkan-1.lib"
+
+"$CC" -arch arm64 -O2 -DNATIVE_MACOS -I"$VK_INC" vk_clear.c ../../src/ffi/gfx_metal.m \
+  -framework AppKit -framework QuartzCore -framework Metal \
+  -L"$MVK_LIB" -lMoltenVK -Wl,-rpath,"$MVK_LIB" -o "$OUT/vk_clear_native"
+
+ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native"

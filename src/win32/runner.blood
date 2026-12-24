@@ -160,10 +160,12 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 8], tramp_base: u64) -
 /// Translate `rip` (direct fetch, guest VA = host VA) and install the block in the code
 /// cache; returns its host entry address. Edges are left unpatched so every block returns
 /// to the loop (the runtime's chaining patch table is not used here).
-priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, mut buf: lysis.emit.CodeBuf) -> Option<u64>
+priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut buf: lysis.emit.CodeBuf) -> Option<u64>
     needs { lysis.ffi.Libc, std.Unsafe } {
-    let page_left = 4096 - (rip & 4095)
-    let n = std.num.min(page_left, PE_FETCH_MAX)
+    if rip >= code_hi { return .None }
+    // Fetch straight across 4 KiB page boundaries: a single instruction may straddle one,
+    // and the PE image mapping is contiguous. Clamp only at the image end.
+    let n = std.num.min(PE_FETCH_MAX, code_hi - rip)
     if n == 0 { return .None }
     let raw: [u8; 256] = [0; 256]
     let got = lysis.runtime.read_bytes_upto(rip, mut raw, n)
@@ -266,7 +268,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 .None => {}
             }
             if host == 0 {
-                match install_block(mut rt, rip, mut buf) {
+                match install_block(mut rt, rip, code_hi, mut buf) {
                     .Some(h) => {
                         host = h
                         blocks += 1

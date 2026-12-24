@@ -128,10 +128,9 @@ uint64_t lysis_gfx_vk_rewrite_instance(uint64_t p_ci) {
     if (!p_ci) return 0;
     VkInstanceCreateInfoC *in = (VkInstanceCreateInfoC *)(uintptr_t)p_ci;
     g_inst_ci = *in;
-    g_inst_ci.flags = in->flags | 1u; // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
+    g_inst_ci.flags = in->flags;
     int n = 0;
     int has_metal = 0;
-    int has_port = 0;
     uint32_t i = 0;
     while (i < in->enabledExtensionCount && n < 62) {
         const char *e = in->ppEnabledExtensionNames ? in->ppEnabledExtensionNames[i] : 0;
@@ -141,11 +140,9 @@ uint64_t lysis_gfx_vk_rewrite_instance(uint64_t p_ci) {
         if (!strcmp(e, "VK_KHR_xlib_surface") || !strcmp(e, "VK_KHR_xcb_surface") ||
             !strcmp(e, "VK_KHR_wayland_surface")) continue;
         if (!strcmp(e, "VK_EXT_metal_surface")) has_metal = 1;
-        if (!strcmp(e, "VK_KHR_portability_enumeration")) has_port = 1;
         g_inst_exts[n++] = e;
     }
     if (!has_metal) g_inst_exts[n++] = "VK_EXT_metal_surface";
-    if (!has_port) g_inst_exts[n++] = "VK_KHR_portability_enumeration";
     g_inst_ci.enabledExtensionCount = (uint32_t)n;
     g_inst_ci.ppEnabledExtensionNames = g_inst_exts;
     return (uint64_t)(uintptr_t)&g_inst_ci;
