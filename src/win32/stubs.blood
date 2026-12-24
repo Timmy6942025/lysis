@@ -1,0 +1,185 @@
+/// Win32 import stubs for APIs not covered by the 197 core exports. These keep real-world
+/// binaries loading and let benign probes succeed; anything not listed returns 0.
+namespace lysis.win32
+
+pub fn stub_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    match id {
+        7 => 0xFFFF_FFFF_FFFF_FFFF,
+        71 => 0xFFFF_FFFF_FFFF_FFFE,
+        4 => 2,
+        10 => {
+            if a[1] != 0 { w32(a[1], 0) }
+            1
+        }
+        11 => 1,
+        81 => 65001,
+        48 => 1,
+        50 => 1,
+        78 => 1,
+        89 => 1,
+        79 => 0x409,
+        90 => 437,
+        51 => {
+            if a[0] != 0 { fill(a[0], 0, 16) }
+            0
+        }
+        56 => a[0],
+        94 => a[0],
+        55 => cs_init(st, a[0]).to_u64(),
+        47 => 0x2000_0000,
+        23 => 1,
+        24 => 0,
+        36 => 1,
+        25 => {
+            let out = a[0]
+            if out != 0 {
+                fill(out, 0, 48)
+                w32(out + 0, 9)
+                w32(out + 4, 4096)
+                w64(out + 8, 0x10000)
+                w64(out + 16, 0x0000_7FFF_FFFE_FFFF)
+                w64(out + 24, 0xFFF)
+                w32(out + 32, 4)
+                w32(out + 36, 8664)
+                w32(out + 40, 0x10000)
+                w16(out + 44, 6)
+                w16(out + 46, 0x9E09)
+            }
+            0
+        }
+        57 => {
+            if a[1] != 0 { w64(a[1], st.main_base) }
+            st.main_base
+        }
+        58 => {
+            if a[2] != 0 { w64(a[2], st.main_base) }
+            1
+        }
+        35 => {
+            let n = a[0]
+            let buf = a[1]
+            if buf != 0 && n >= 6 {
+                w32(buf, 0x706D742F)
+                w32(buf + 4, 0x0000002F)
+            }
+            5
+        }
+        85 => {
+            let buf = a[1]
+            if buf != 0 { w16(buf, 46); w16(buf + 2, 0) }
+            1
+        }
+        1 => 1,
+        68 => 1,
+        17 => 1,
+        41 => 1,
+        5 => 1,
+        29 => 1,
+        37 => 1,
+        19 => 0,
+        18 => 0,
+        32 => 0xFFFF_FFFF,
+        38 => 0xFFFF_FFFF,
+        31 => 0,
+        3 => 0xFFFF_FFFF,
+        66 => 0xFFFF_FFFF,
+        67 => 0,
+        2 => 1,
+        27 => 0,
+        26 => 0,
+        87 => 1,
+        86 => 1,
+        33 => 1,
+        45 => 1,
+        42 => 0,
+        46 => 0,
+        61 => 3,
+        83 => {
+            if a[1] != 0 { w64(a[1], 0) }
+            1
+        }
+        82 => 1,
+        62 => {
+            if a[1] != 0 { fill(a[1], 0, 52) }
+            1
+        }
+        8 => {
+            let out = a[0]
+            if out != 0 {
+                fill(out, 0, 16)
+                w16(out + 0, 2026)
+                w16(out + 2, 12)
+                w16(out + 6, 24)
+            }
+            0
+        }
+        9 => {
+            if a[1] != 0 { w64(a[1], 0) }
+            1
+        }
+        65 => {
+            if a[1] != 0 { fill(a[1], 0, 16) }
+            1
+        }
+        88 => {
+            if a[0] != 0 { fill(a[0], 0, 172) }
+            0
+        }
+        77 => 0,
+        73 => 0,
+        74 => 0,
+        52 => {
+            if a[3] != 0 && a[2] < 4096 { fill(a[3], 0, a[2] * 2) }
+            1
+        }
+        75 => 2,
+        76 => 0,
+        80 => 0,
+        44 => 0,
+        30 => 0,
+        6 => 0,
+        49 => 0,
+        93 => 0,
+        20 => 0,
+        34 => 0,
+        0 => 0,
+        92 => 1,
+        91 => 1,
+        59 => {
+            if a[3] != 0 { w64(a[3], a[1]) }
+            1
+        }
+        28 => 0,
+        43 => 1,
+        22 => 1,
+        21 => 1,
+        40 => 1,
+        69 => 1,
+        72 => {
+            if a[1] != 0 { w32(a[1], 259) }
+            1
+        }
+        60 => 0,
+        63 => 0,
+        64 => 0,
+        15 => 0,
+        16 => 1,
+        14 => 1,
+        84 => 0,
+        53 => 0,
+        54 => 0,
+        12 => 0,
+        13 => {
+            let tmp = st.scratch + st.scratch_len - 8192
+            let n = wide_char_to_multi_byte(st, 65001, 0, a[1], a[2].to_i32(), tmp, 4096, 0, 0)
+            if n > 0 {
+                let _ = lysis.ffi.WinMem.write(1, tmp, n.to_u64())
+                if a[3] != 0 { w32(a[3], a[2].to_u32()) }
+                1
+            } else {
+                0
+            }
+        }
+        _ => 0
+    }
+}

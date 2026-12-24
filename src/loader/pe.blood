@@ -509,6 +509,28 @@ pub fn apply_relocations(base: u64, size_of_image: u32, dir: DataDir, delta: i64
     applied
 }
 
+/// Heuristic rebase for images linked without base relocations (RELOCS_STRIPPED, e.g. MSVC
+/// `/FIXED`): bias 8-byte aligned qwords in the section payload that point inside the
+/// preferred image range. The PE headers are skipped so ImageBase itself is untouched.
+pub fn rebase_image_pointers(base: u64, preferred_base: u64, size_of_image: u32, size_of_headers: u32, delta: i64) -> u64 needs { std.Unsafe } {
+    if delta == 0 { return 0 }
+    let lo = preferred_base
+    let hi = preferred_base + size_of_image.to_u64()
+    let start = base + align_up(size_of_headers.to_u64(), 8)
+    let end = base + align_up(size_of_image.to_u64(), 8)
+    let applied: u64 = 0
+    let p = start
+    while p + 8 <= end {
+        let v = lysis.runtime.read_mem_u64(p)
+        if v >= lo && v < hi {
+            lysis.runtime.write_mem_u64(p, (v.to_i64() + delta).to_u64())
+            applied += 1
+        }
+        p += 8
+    }
+    applied
+}
+
 // ---- Exports (EAT) ----
 
 @derive(Copy)
@@ -598,7 +620,7 @@ pub fn export_by_ordinal(base: u64, ed: ExportDir, ordinal: u32) -> ExportTarget
 
 // ---- Resolver table (host API implementations) ----
 
-pub const RESOLVER_CAP: u64 = 64
+pub const RESOLVER_CAP: u64 = 768
 pub const API_DLL_MAX: u64 = 32
 pub const API_NAME_MAX: u64 = 64
 
@@ -614,8 +636,9 @@ pub struct ApiEntry {
 
 @derive(Copy)
 pub struct Resolver {
-    pub entries: [ApiEntry; 64]
+    pub entries: [ApiEntry; 768]
     pub count: u64
+    pub fallback: u64
 }
 
 pub fn Resolver.new() -> Resolver {
@@ -627,9 +650,15 @@ pub fn Resolver.new() -> Resolver {
             name_len: 0
             ordinal: 0
             addr: 0
-        }; 64]
+        }; 768]
         count: 0
+        fallback: 0
     }
+}
+
+/// Address returned for any import that no entry matches (0 keeps the old unresolved behaviour).
+pub fn Resolver.set_fallback(mut r: Resolver, addr: u64) {
+    r.fallback = addr
 }
 
 /// Add an API entry. Give `name` for a name import, or `ordinal != 0` for an ordinal import
@@ -709,11 +738,12 @@ pub fn Resolver.resolve_name(r: Resolver, dll: str, name: str) -> Option<u64> {
     let i: u64 = 0
     while i < r.count {
         let e = r.entries[i]
-        if dll_buf_eq_str(e.dll, e.dll_len, dll) && e.name_len > 0 && name_eq(e, name) {
+        if (e.dll_len == 0 || dll_buf_eq_str(e.dll, e.dll_len, dll)) && e.name_len > 0 && name_eq(e, name) {
             return .Some(e.addr)
         }
         i += 1
     }
+    if r.fallback != 0 { return .Some(r.fallback) }
     .None
 }
 
@@ -721,11 +751,12 @@ pub fn Resolver.resolve_ordinal(r: Resolver, dll: str, ordinal: u32) -> Option<u
     let i: u64 = 0
     while i < r.count {
         let e = r.entries[i]
-        if dll_buf_eq_str(e.dll, e.dll_len, dll) && e.ordinal == ordinal {
+        if (e.dll_len == 0 || dll_buf_eq_str(e.dll, e.dll_len, dll)) && e.ordinal == ordinal {
             return .Some(e.addr)
         }
         i += 1
     }
+    if r.fallback != 0 { return .Some(r.fallback) }
     .None
 }
 
@@ -1356,8 +1387,11 @@ pub fn load_image(mut proc: PeProcess, bytes: [u8], path: str, resolver: Resolve
     let relocs_applied: u64 = 0
     if mapping.relocated {
         let rdir = info.dirs[DIR_BASERELOC]
-        if (info.characteristics & IMAGE_FILE_RELOCS_STRIPPED) != 0 || rdir.rva == 0 || rdir.size == 0 { fail .RelocsMissing }
-        relocs_applied = apply_relocations(base, info.size_of_image, rdir, mapping.delta)?
+        if (info.characteristics & IMAGE_FILE_RELOCS_STRIPPED) != 0 || rdir.rva == 0 || rdir.size == 0 {
+            relocs_applied = rebase_image_pointers(base, info.image_base, info.size_of_image, info.size_of_headers, mapping.delta)
+        } else {
+            relocs_applied = apply_relocations(base, info.size_of_image, rdir, mapping.delta)?
+        }
     }
 
     let tdir = info.dirs[DIR_TLS]
