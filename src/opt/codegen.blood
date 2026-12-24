@@ -75,6 +75,432 @@ priv fn rx(i: u64) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.r(i)
 }
 
+@derive(Copy)
+priv struct CopyPairInfo {
+    skey: u64
+    dkey: u64
+    soff: u64
+    doff: u64
+    v: u64
+    sbase: u64
+    didx: u64
+    sscale: u64
+    shasidx: bool
+    dbase: u64
+    dindex: u64
+    dscale: u64
+    dhasidx: bool
+    ok: bool
+}
+
+priv fn copy_bad() -> CopyPairInfo {
+    CopyPairInfo {
+        skey: 0
+        dkey: 0
+        soff: 0
+        doff: 0
+        v: 0
+        sbase: 0
+        didx: 0
+        sscale: 0
+        shasidx: false
+        dbase: 0
+        dindex: 0
+        dscale: 0
+        dhasidx: false
+        ok: false
+    }
+}
+
+priv fn copy_mov_op(op: lysis.ir.OpKind) -> bool {
+    match op {
+        .Movaps | .Movups | .Movapd | .Movupd | .Movdqa | .Movdqu | .Movntdq => true,
+        _ => false
+    }
+}
+
+priv fn copy_mem_key_raw(m: lysis.isa.x86.MemOperand) -> u64 {
+    if m.rip_rel || m.vsib || !m.has_base { return 0 }
+    if lysis.isa.x86.Segment.code(m.seg) != 0 { return 0 }
+    let base = lysis.isa.x86.XReg.code(m.base)
+    let k: u64 = 1 | ((base + 1) << 1)
+    if m.has_index {
+        let idx = lysis.isa.x86.XReg.code(m.index)
+        return k | ((idx + 1) << 9) | (m.scale.to_u64() << 17)
+    }
+    k
+}
+
+priv fn copy_mem_key(m: lysis.isa.x86.MemOperand) -> u64 {
+    if m.disp < 0 || m.disp > 65520 || (m.disp.to_u64() % 16) != 0 { return 0 }
+    copy_mem_key_raw(m)
+}
+
+priv fn single_mov_key(n: lysis.ir.Insn, m: lysis.isa.x86.MemOperand) -> u64 {
+    if !m.has_index { return 0 }
+    let step: i64 = if n.op is .Movd { 4 } else if n.op is .Movq { 8 } else { 16 }
+    let max_off: i64 = if n.op is .Movd { 16380 } else if n.op is .Movq { 32760 } else { 65520 }
+    if m.disp < 0 || m.disp > max_off || (m.disp % step) != 0 { return 0 }
+    if !(n.op is .Movd) && !(n.op is .Movq) && m.disp == 0 { return 0 }
+    copy_mem_key_raw(m)
+}
+
+priv fn single_q_key(n: lysis.ir.Insn) -> u64 {
+    if n.prefix.vex != 0 || n.prefix.l != 0 || n.nops != 2 { return 0 }
+    if !(copy_mov_op(n.op) || n.op is .Movd || n.op is .Movq) { return 0 }
+    match n.ops[0] {
+        .Xmm(_) => {
+            match n.ops[1] {
+                .Mem(m) => { return single_mov_key(n, m) }
+                _ => {}
+            }
+        }
+        .Mem(m) => {
+            match n.ops[1] {
+                .Xmm(_) => { return single_mov_key(n, m) }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    0
+}
+
+priv fn copy_pair_info(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> CopyPairInfo {
+    let bad = copy_bad()
+    if n1.prefix.vex != 0 || n2.prefix.vex != 0 || n1.prefix.l != 0 || n2.prefix.l != 0 { return bad }
+    if !copy_mov_op(n1.op) || !copy_mov_op(n2.op) { return bad }
+    if n1.nops != 2 || n2.nops != 2 { return bad }
+    let .Xmm(r1) = n1.ops[0] else { return bad }
+    let .Mem(ms) = n1.ops[1] else { return bad }
+    let .Mem(md) = n2.ops[0] else { return bad }
+    let .Xmm(r2) = n2.ops[1] else { return bad }
+    if r1 != r2 { return bad }
+    let sk = copy_mem_key(ms)
+    let dk = copy_mem_key(md)
+    if sk == 0 || dk == 0 { return bad }
+    CopyPairInfo {
+        skey: sk
+        dkey: dk
+        soff: ms.disp.to_u64()
+        doff: md.disp.to_u64()
+        v: r1
+        sbase: lysis.isa.x86.XReg.code(ms.base)
+        didx: if ms.has_index { lysis.isa.x86.XReg.code(ms.index) } else { 0 }
+        sscale: ms.scale.to_u64()
+        shasidx: ms.has_index
+        dbase: lysis.isa.x86.XReg.code(md.base)
+        dindex: if md.has_index { lysis.isa.x86.XReg.code(md.index) } else { 0 }
+        dscale: md.scale.to_u64()
+        dhasidx: md.has_index
+        ok: true
+    }
+}
+
+@derive(Copy)
+priv struct VecPairInfo {
+    key: u64
+    off: u64
+    v1: u64
+    v2: u64
+    base: u64
+    index: u64
+    scale: u64
+    is_load: bool
+    ok: bool
+}
+
+priv fn vpair_bad() -> VecPairInfo {
+    VecPairInfo { key: 0, off: 0, v1: 0, v2: 0, base: 0, index: 0, scale: 0, is_load: false, ok: false }
+}
+
+priv fn vec_pair_info(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> VecPairInfo {
+    let bad = vpair_bad()
+    if n1.prefix.vex != 0 || n2.prefix.vex != 0 || n1.prefix.l != 0 || n2.prefix.l != 0 { return bad }
+    if !copy_mov_op(n1.op) || !copy_mov_op(n2.op) { return bad }
+    if n1.nops != 2 || n2.nops != 2 { return bad }
+    match n1.ops[0] {
+        .Xmm(r1) => {
+            match n2.ops[0] {
+                .Xmm(r2) => {
+                    if r1 == r2 { return bad }
+                    let .Mem(m1) = n1.ops[1] else { return bad }
+                    let .Mem(m2) = n2.ops[1] else { return bad }
+                    if !m1.has_index || !m2.has_index { return bad }
+                    let k1 = copy_mem_key(m1)
+                    let k2 = copy_mem_key(m2)
+                    if k1 == 0 || k1 != k2 { return bad }
+                    if m1.disp > 1008 || m2.disp != m1.disp + 16 { return bad }
+                    return VecPairInfo {
+                        key: k1
+                        off: m1.disp.to_u64()
+                        v1: r1
+                        v2: r2
+                        base: lysis.isa.x86.XReg.code(m1.base)
+                        index: lysis.isa.x86.XReg.code(m1.index)
+                        scale: m1.scale.to_u64()
+                        is_load: true
+                        ok: true
+                    }
+                }
+                _ => {}
+            }
+        }
+        .Mem(m1) => {
+            let .Xmm(r1) = n1.ops[1] else { return bad }
+            let .Mem(m2) = n2.ops[0] else { return bad }
+            let .Xmm(r2) = n2.ops[1] else { return bad }
+            if !m1.has_index || !m2.has_index { return bad }
+            let k1 = copy_mem_key(m1)
+            let k2 = copy_mem_key(m2)
+            if k1 == 0 || k1 != k2 { return bad }
+            if m1.disp > 1008 || m2.disp != m1.disp + 16 { return bad }
+            return VecPairInfo {
+                key: k1
+                off: m1.disp.to_u64()
+                v1: r1
+                v2: r2
+                base: lysis.isa.x86.XReg.code(m1.base)
+                index: lysis.isa.x86.XReg.code(m1.index)
+                scale: m1.scale.to_u64()
+                is_load: false
+                ok: true
+            }
+        }
+        _ => {}
+    }
+    bad
+}
+
+/// Emit a run of adjacent 128-bit load/store copy pairs that share source and
+/// destination addressing modes. X16/X17 hold the reusable bases.
+priv fn emit_copy_run(mut b: lysis.emit.CodeBuf, cfg: lysis.opt.ir.Cfg, bi: u64, start: u64, end: u64, has_s: bool, has_d: bool) -> u64 {
+    let np: u64 = 0
+    let skey: u64 = 0
+    let dkey: u64 = 0
+    let si = start
+    while si + 1 < end && np < 16 {
+        let ir1 = cfg.blocks[bi].insns[si]
+        let ir2 = cfg.blocks[bi].insns[si + 1]
+        if ir1.removed || ir1.hoisted || ir2.removed || ir2.hoisted { break }
+        if ir1.fusion != lysis.opt.ir.PairKind.None || ir2.fusion != lysis.opt.ir.PairKind.None { break }
+        let pi = copy_pair_info(ir1.insn, ir2.insn)
+        if !pi.ok { break }
+        if np == 0 {
+            skey = pi.skey
+            dkey = pi.dkey
+        } else if pi.skey != skey || pi.dkey != dkey {
+            break
+        }
+        np += 1
+        si += 2
+    }
+    if np == 0 { return 0 }
+    let ir1 = cfg.blocks[bi].insns[start]
+    let ir2 = cfg.blocks[bi].insns[start + 1]
+    let p0 = copy_pair_info(ir1.insn, ir2.insn)
+    if !has_s {
+        if p0.shasidx {
+            lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(p0.sbase), rx(p0.didx), p0.sscale)
+        } else {
+            lysis.emit.arm64.mov_reg_x(mut b, rx(16), rx(p0.sbase))
+        }
+    }
+    if !has_d {
+        if p0.dhasidx {
+            lysis.emit.arm64.add_reg_lsl_x(mut b, rx(17), rx(p0.dbase), rx(p0.dindex), p0.dscale)
+        } else {
+            lysis.emit.arm64.mov_reg_x(mut b, rx(17), rx(p0.dbase))
+        }
+    }
+    let k: u64 = 0
+    while k < np {
+        let i0 = start + k * 2
+        let pi = copy_pair_info(cfg.blocks[bi].insns[i0].insn, cfg.blocks[bi].insns[i0 + 1].insn)
+        let v = lysis.emit.arm64.vreg(pi.v)
+        lysis.emit.arm64.ldr_q(mut b, v, rx(16), pi.soff)
+        lysis.emit.arm64.str_q(mut b, v, rx(17), pi.doff)
+        k += 1
+    }
+    np * 2
+}
+
+priv fn emit_vec_pair(mut b: lysis.emit.CodeBuf, p: VecPairInfo, has_s: bool, has_d: bool) {
+    if p.is_load {
+        if !has_s {
+            lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(p.base), rx(p.index), p.scale)
+        }
+        lysis.emit.arm64.ldp_q(mut b, lysis.emit.arm64.vreg(p.v1), lysis.emit.arm64.vreg(p.v2), rx(16), p.off.to_i64())
+    } else {
+        if !has_d {
+            lysis.emit.arm64.add_reg_lsl_x(mut b, rx(17), rx(p.base), rx(p.index), p.scale)
+        }
+        lysis.emit.arm64.stp_q(mut b, lysis.emit.arm64.vreg(p.v1), lysis.emit.arm64.vreg(p.v2), rx(17), p.off.to_i64())
+    }
+}
+
+priv fn copy_pair_key(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> u64 {
+    let pi = copy_pair_info(n1, n2)
+    if !pi.ok || (!pi.shasidx && !pi.dhasidx) { return 0 }
+    pi.skey | (pi.dkey << 32)
+}
+
+priv fn copy_safe_keep(n: lysis.ir.Insn) -> bool {
+    match n.op {
+        .Cmp => {
+            if n.nops != 2 { return false }
+            match n.ops[0] {
+                .Reg(_) => {
+                    match n.ops[1] {
+                        .Reg(_) => true
+                        .Imm(v) => v >= 0 && v <= 4095
+                        _ => false
+                    }
+                }
+                _ => false
+            }
+        }
+        .Test => {
+            if n.nops != 2 { return false }
+            match n.ops[0] {
+                .Reg(_) => {
+                    match n.ops[1] {
+                        .Reg(_) => true
+                        _ => false
+                    }
+                }
+                _ => false
+            }
+        }
+        .Nop | .Pause => true,
+        _ => false
+    }
+}
+
+/// Forward dataflow over internal CFG edges for the two vector copy base
+/// registers X16/X17: the entry state is valid on every incoming path, or 0
+/// for a slot that must be rebuilt.
+priv fn copy_cache_plan(cfg: lysis.opt.ir.Cfg) -> [u64; 64] {
+    let TOP: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    let in_key: [u64; 64] = [TOP; 64]
+    in_key[0] = 0
+    let out_key: [u64; 64] = [0; 64]
+    let changed = true
+    while changed {
+        changed = false
+        let b: u64 = 0
+        while b < cfg.nblocks {
+            let cnt = cfg.blocks[b].count
+            let last = cfg.blocks[b].insns[cnt - 1].insn
+            let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
+            let body_end = if has_term { cnt - 1 } else { cnt }
+            let cur16: u64 = in_key[b] & 0xFFFF_FFFF
+            let cur17: u64 = in_key[b] >> 32
+            let i: u64 = 0
+            while i < body_end {
+                let ir1 = cfg.blocks[b].insns[i]
+                if i + 1 < body_end && !ir1.removed && !ir1.hoisted {
+                    let ir2 = cfg.blocks[b].insns[i + 1]
+                    if !ir2.removed && !ir2.hoisted && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
+                        let ck = copy_pair_key(ir1.insn, ir2.insn)
+                        if ck != 0 {
+                            cur16 = ck & 0xFFFF_FFFF
+                            cur17 = ck >> 32
+                            i += 2
+                            continue
+                        }
+                        let vp = vec_pair_info(ir1.insn, ir2.insn)
+                        if vp.ok {
+                            if vp.is_load { cur16 = vp.key } else { cur17 = vp.key }
+                            i += 2
+                            continue
+                        }
+                    }
+                }
+                if !ir1.removed && !ir1.hoisted {
+                    let qk = single_q_key(ir1.insn)
+                    if qk != 0 {
+                        cur16 = qk
+                        i += 1
+                        continue
+                    }
+                    if !copy_safe_keep(ir1.insn) {
+                        cur16 = 0
+                        cur17 = 0
+                    }
+                }
+                i += 1
+            }
+            out_key[b] = cur16 | (cur17 << 32)
+            b += 1
+        }
+        let agg: [u64; 64] = [TOP; 64]
+        let hasp: [bool; 64] = [false; 64]
+        let b: u64 = 0
+        while b < cfg.nblocks {
+            let cnt = cfg.blocks[b].count
+            let term = cfg.blocks[b].insns[cnt - 1].insn
+            let out = out_key[b]
+            let s1: u64 = 999
+            let s2: u64 = 999
+            match term.op {
+                .Jmp => {
+                    let t = term_target(term)
+                    match find_block(cfg, t) {
+                        .Some(k) => { s1 = k }
+                        .None => {}
+                    }
+                }
+                .Jcc => {
+                    let t = term_target(term)
+                    match find_block(cfg, t) {
+                        .Some(k) => { s1 = k }
+                        .None => {}
+                    }
+                    let fall = term.rip + term.len.to_u64()
+                    match find_block(cfg, fall) {
+                        .Some(k) => { s2 = k }
+                        .None => {}
+                    }
+                }
+                .Call | .Ret | .Hlt | .Syscall => {}
+                _ => {
+                    let fall = term.rip + term.len.to_u64()
+                    match find_block(cfg, fall) {
+                        .Some(k) => { s1 = k }
+                        .None => {}
+                    }
+                }
+            }
+            if s1 < 999 && out != TOP {
+                if !hasp[s1] { agg[s1] = out; hasp[s1] = true }
+                else if agg[s1] != out { agg[s1] = 0 }
+            }
+            if s2 < 999 && out != TOP {
+                if !hasp[s2] { agg[s2] = out; hasp[s2] = true }
+                else if agg[s2] != out { agg[s2] = 0 }
+            }
+            b += 1
+        }
+        let b: u64 = 0
+        while b < cfg.nblocks {
+            let nv: u64 = if b == 0 { 0 } else if hasp[b] { agg[b] } else { 0 }
+            if nv != in_key[b] {
+                in_key[b] = nv
+                changed = true
+            }
+            b += 1
+        }
+    }
+    let r: [u64; 64] = [0; 64]
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        if in_key[b] != TOP { r[b] = in_key[b] } else { r[b] = 0 }
+        b += 1
+    }
+    r
+}
+
 // ---------------------------------------------------------------------------
 // NEON paired encodings for AVX2 256-bit fusion
 // ---------------------------------------------------------------------------
@@ -158,6 +584,17 @@ priv fn fast_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
     let src: u64 = match n.ops[1] {
         .Xmm(r) => r
         _ => { return false }
+    }
+    if immv == 0xD4 {
+        if d != src { b.emit32(shuf_w(0x4EA01C00, d, src)) }
+        b.emit32(0x6E04_0400u32 | (2u32 << 19) | (1u32 << 13) | (src.to_u32() << 5) | d.to_u32())
+        return true
+    }
+    if immv == 0xF6 {
+        if d != src { b.emit32(shuf_w(0x4EA01C00, d, src)) }
+        b.emit32(0x6E04_0400u32 | (0u32 << 19) | (2u32 << 13) | (src.to_u32() << 5) | d.to_u32())
+        b.emit32(0x6E04_0400u32 | (2u32 << 19) | (3u32 << 13) | (src.to_u32() << 5) | d.to_u32())
+        return true
     }
     let w: u32 = if immv == 0x00 { shuf_dup(0x4E040400, d, src) }
         else if immv == 0x55 { shuf_dup(0x4E0C0400, d, src) }
@@ -2485,6 +2922,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         }
         hi += 1
     }
+    let in_cache = copy_cache_plan(cfg)
     let bi: u64 = 0
     while bi < cfg.nblocks {
         boff[bi] = buf.len()
@@ -2492,9 +2930,38 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let last = cfg.blocks[bi].insns[cnt - 1].insn
         let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
         let body_end = if has_term { cnt - 1 } else { cnt }
+        let c16: u64 = in_cache[bi] & 0xFFFF_FFFF
+        let c17: u64 = in_cache[bi] >> 32
         let ii: u64 = 0
         while ii < body_end {
             let ir1 = cfg.blocks[bi].insns[ii]
+            if ii + 1 < body_end && !ir1.removed && !ir1.hoisted {
+                let ir2 = cfg.blocks[bi].insns[ii + 1]
+                if !ir2.removed && !ir2.hoisted && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
+                    let pk = copy_pair_key(ir1.insn, ir2.insn)
+                    if pk != 0 {
+                        let sk = pk & 0xFFFF_FFFF
+                        let dk = pk >> 32
+                        let copy_n = emit_copy_run(mut buf, cfg, bi, ii, body_end, c16 == sk, c17 == dk)
+                        c16 = sk
+                        c17 = dk
+                        ii += copy_n
+                        continue
+                    }
+                    let vp = vec_pair_info(ir1.insn, ir2.insn)
+                    if vp.ok {
+                        if vp.is_load {
+                            emit_vec_pair(mut buf, vp, c16 == vp.key, true)
+                            c16 = vp.key
+                        } else {
+                            emit_vec_pair(mut buf, vp, true, c17 == vp.key)
+                            c17 = vp.key
+                        }
+                        ii += 2
+                        continue
+                    }
+                }
+            }
             let fused_pair = false
             if ii + 1 < body_end {
                 let ir2 = cfg.blocks[bi].insns[ii + 1]
@@ -2506,10 +2973,20 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 }
             }
             if fused_pair {
+                c16 = 0
+                c17 = 0
                 ii += 2
             } else {
-                if !emit_ir_cp_h(mut buf, ir1, cpool, vhint) {
+                let qk: u64 = if ir1.removed || ir1.hoisted { 0 } else { single_q_key(ir1.insn) }
+                let eaf: u64 = if qk != 0 && c16 == qk { 1 } else { 0 }
+                if !emit_ir_h(mut buf, ir1, vhint, eaf, cpool) {
                     return CompileInfo.fail2(rip, 3, ir1.insn.rip)
+                }
+                if qk != 0 {
+                    c16 = qk
+                } else if !ir1.removed && !ir1.hoisted && !copy_safe_keep(ir1.insn) {
+                    c16 = 0
+                    c17 = 0
                 }
                 ii += 1
             }
