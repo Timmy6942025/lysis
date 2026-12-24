@@ -1,10 +1,357 @@
 /// Control-flow lowering seam (W1-10): jmp/jcc/call/ret/loop, chaining, IBTC, block epilogue.
 /// Return true when this seam handled the instruction and updated `st`.
+///
+/// Exit protocol (the contract W1-11's runtime relies on):
+/// - Every terminator leaves the next guest RIP in X16 and ends with a single patchable
+///   4-byte `B` placeholder at `st.exit_at` that translate_block() patches to the epilogue.
+/// - `st.end` classifies the transfer: `Jump(target)`, `Branch(target, fallthrough)`,
+///   `Call(target, return_to)`, `IndirectJump`, `IndirectCall`, `Ret`, `Halt`.
+/// - Direct chaining: the runtime may overwrite the `B` at `st.exit_at` (for Jump/Call) with
+///   a `B` straight to the resolved target block's host PC. The code cache is <= 16 MiB, so
+///   the +/-128 MiB `B` range always covers it. The guest target stays in X16 as well.
+/// - Conditional branches: `st.cond_at` is the `B.cond` slot for the taken path,
+///   `st.cond` its ARM64 condition, `st.cond_target` the in-block byte offset the taken path
+///   jumps to (where X16 is loaded with `target`), and `st.exit_at` the `B` for the not-taken
+///   path (X16 already holds `fallthrough`). translate_block() patches `cond_at` to
+///   `cond_target` and `exit_at` to the epilogue. For Jcc the runtime may re-patch `cond_at`
+///   to a target block's host PC directly. `loop`/`loope`/`loopne`/`jrcxz`/`jecxz` must
+///   preserve EFLAGS, so their taken path restores NZCV at `cond_target`; leave those `cond_at`
+///   slots pointing at `cond_target` (they are not directly chainable).
+/// - Indirect transfers (indirect jmp/call and ret): the same `B` at `st.exit_at` is the IBTC
+///   patch slot. When unpatched the block returns X16 to the run loop (Tier-0 behaviour).
+///   W1-11 may patch that slot to a runtime-owned shared IBTC probe stub: it reads X16 as the
+///   guest RIP, probes the lock-free SoA IBTC, and `BR`s to the cached host PC, falling back
+///   to the epilogue on a miss. No per-site inline probe is emitted here because the IBTC
+///   base address is runtime state, not translator state.
 namespace lysis.translate.control
 
+/// Size in bytes of the patchable exit slot (`B`).
+pub const EXIT_SLOT_BYTES: u64 = 4
+
+/// Guest stack pointer register (RSP -> X4).
+priv fn sp_reg() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(4)
+}
+
+priv fn rx(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(n)
+}
+
+priv fn greg(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.ArmReg(lysis.isa.x86.XReg.code(r))
+}
+
+priv fn rel_target(n: lysis.ir.Insn, rel: i64) -> u64 {
+    (n.rip.to_i64() + n.len.to_i64() + rel).to_u64()
+}
+
+/// Emit the unconditional exit: a patchable `B` placeholder at `st.exit_at`.
+priv fn emit_exit(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, end: lysis.ir.EndKind) {
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.has_exit = true
+    st.end = end
+    st.terminated = true
+}
+
+/// Emit the standard conditional exit used by Jcc: condition already in NZCV.
+priv fn emit_cond_exit(
+    mut b: lysis.emit.CodeBuf,
+    mut st: lysis.translate.TrState,
+    cond: lysis.isa.arm64.Cond,
+    target: u64,
+    fall: u64,
+) {
+    let x16 = rx(16)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    st.cond_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, cond, 0)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.cond_target = b.len()
+    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    st.has_cond = true
+    st.has_exit = true
+    st.cond = cond
+    st.end = lysis.ir.EndKind.Branch(target, fall)
+    st.terminated = true
+}
+
+/// `jrcxz`/`jecxz`: taken when the count register is zero; NZCV is preserved.
+priv fn emit_count_zero(
+    mut b: lysis.emit.CodeBuf,
+    mut st: lysis.translate.TrState,
+    use64: bool,
+    target: u64,
+    fall: u64,
+) {
+    let x16 = rx(16)
+    let x17 = rx(17)
+    let rcx = rx(1)
+    lysis.emit.arm64.mrs_nzcv(mut b, x17)
+    if use64 {
+        lysis.emit.arm64.cmp_imm_x(mut b, rcx, 0)
+    } else {
+        lysis.emit.arm64.cmp_imm_w(mut b, rcx, 0)
+    }
+    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    st.cond_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Eq, 0)
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.cond_target = b.len()
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    st.has_cond = true
+    st.has_exit = true
+    st.cond = lysis.isa.arm64.Cond.Eq
+    st.end = lysis.ir.EndKind.Branch(target, fall)
+    st.terminated = true
+}
+
+/// `loop`: decrement RCX/ECX (no flags) and branch when it is non-zero.
+priv fn emit_loop(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, use64: bool, target: u64, fall: u64) {
+    let x16 = rx(16)
+    let x17 = rx(17)
+    let rcx = rx(1)
+    lysis.emit.arm64.mrs_nzcv(mut b, x17)
+    if use64 {
+        lysis.emit.arm64.sub_imm_x(mut b, rcx, rcx, 1)
+        lysis.emit.arm64.cmp_imm_x(mut b, rcx, 0)
+    } else {
+        lysis.emit.arm64.sub_imm_w(mut b, rcx, rcx, 1)
+        lysis.emit.arm64.cmp_imm_w(mut b, rcx, 0)
+    }
+    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    st.cond_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.cond_target = b.len()
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    st.has_cond = true
+    st.has_exit = true
+    st.cond = lysis.isa.arm64.Cond.Ne
+    st.end = lysis.ir.EndKind.Branch(target, fall)
+    st.terminated = true
+}
+
+/// `loope` (`loop_e = true`) / `loopne` (`loop_e = false`): decrement RCX/ECX and branch when
+/// it is non-zero and (ZF == 1 / ZF == 0). NZCV is preserved.
+priv fn emit_loop_cc(
+    mut b: lysis.emit.CodeBuf,
+    mut st: lysis.translate.TrState,
+    loop_e: bool,
+    use64: bool,
+    target: u64,
+    fall: u64,
+) {
+    let x16 = rx(16)
+    let x17 = rx(17)
+    let rcx = rx(1)
+    let zr = lysis.isa.arm64.xzr()
+    lysis.emit.arm64.mrs_nzcv(mut b, x17)
+    if loop_e {
+        lysis.emit.arm64.cset_w(mut b, x16, lysis.isa.arm64.Cond.Eq)
+    } else {
+        lysis.emit.arm64.cset_w(mut b, x16, lysis.isa.arm64.Cond.Ne)
+    }
+    if use64 {
+        lysis.emit.arm64.sub_imm_x(mut b, rcx, rcx, 1)
+        lysis.emit.arm64.cmp_imm_x(mut b, rcx, 0)
+    } else {
+        lysis.emit.arm64.sub_imm_w(mut b, rcx, rcx, 1)
+        lysis.emit.arm64.cmp_imm_w(mut b, rcx, 0)
+    }
+    lysis.emit.arm64.csel_w(mut b, x16, zr, x16, lysis.isa.arm64.Cond.Eq)
+    lysis.emit.arm64.cmp_imm_w(mut b, x16, 0)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    st.cond_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.cond_target = b.len()
+    lysis.emit.arm64.msr_nzcv(mut b, x17)
+    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    st.has_cond = true
+    st.has_exit = true
+    st.cond = lysis.isa.arm64.Cond.Ne
+    st.end = lysis.ir.EndKind.Branch(target, fall)
+    st.terminated = true
+}
+
+priv fn ret_imm(n: lysis.ir.Insn) -> u64 {
+    let v: u64 = match n.ops[0] {
+        .Imm(x) => x.to_u64(),
+        _ => n.imm.to_u64(),
+    }
+    v & 0xFFFF
+}
+
+/// Map a Jcc condition to an ARM64 condition. NZCV-expressible conditions map directly;
+/// parity conditions materialize through the flags seam into X17 and branch on X17 != 0.
+priv fn jcc_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode) -> lysis.isa.arm64.Cond {
+    if lysis.translate.flags.is_nzcv_cond(cc) {
+        match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
+            .Some(c) => c
+            .None => lysis.isa.arm64.Cond.Eq
+        }
+    } else {
+        lysis.translate.flags.eval_cond(mut b, cc, rx(17))
+        lysis.emit.arm64.cmp_imm_w(mut b, rx(17), 0)
+        lysis.isa.arm64.Cond.Ne
+    }
+}
+
 pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
-    let _ = insn
-    let _ = b
-    let _ = st
-    false
+    if b.remaining() < 512 {
+        return false
+    }
+    let x4 = sp_reg()
+    let x16 = rx(16)
+    let x17 = rx(17)
+    match insn.op {
+        .Jmp => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let target = rel_target(insn, rel)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+                    emit_exit(mut b, mut st, lysis.ir.EndKind.Jump(target))
+                    true
+                }
+                .Reg(rs) => {
+                    lysis.emit.arm64.mov_reg_x(mut b, x16, greg(rs))
+                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
+                    true
+                }
+                .Mem(m) => {
+                    lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
+                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Jcc => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let fall = insn.rip + insn.len.to_u64()
+                    let target = (fall.to_i64() + rel).to_u64()
+                    let cond = jcc_cond(mut b, insn.cc)
+                    emit_cond_exit(mut b, mut st, cond, target, fall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Call => {
+            let fall = insn.rip + insn.len.to_u64()
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let target = (fall.to_i64() + rel).to_u64()
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+                    lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+                    emit_exit(mut b, mut st, lysis.ir.EndKind.Call(target, fall))
+                    true
+                }
+                .Reg(rs) => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+                    lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+                    lysis.emit.arm64.mov_reg_x(mut b, x16, greg(rs))
+                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
+                    true
+                }
+                .Mem(m) => {
+                    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+                    lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+                    lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
+                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Ret => {
+            lysis.emit.arm64.ldr_x_post(mut b, x16, x4, 8)
+            let adj = ret_imm(insn)
+            if adj != 0 {
+                if adj <= 4095 {
+                    lysis.emit.arm64.add_imm_x(mut b, x4, x4, adj)
+                } else {
+                    lysis.emit.arm64.mov_imm_x(mut b, x17, adj)
+                    lysis.emit.arm64.add_reg_x(mut b, x4, x4, x17)
+                }
+            }
+            emit_exit(mut b, mut st, lysis.ir.EndKind.Ret)
+            true
+        }
+        .Jrcxz => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let fall = insn.rip + insn.len.to_u64()
+                    let target = (fall.to_i64() + rel).to_u64()
+                    emit_count_zero(mut b, mut st, insn.prefix.addr_size != 4, target, fall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Jecxz => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let fall = insn.rip + insn.len.to_u64()
+                    let target = (fall.to_i64() + rel).to_u64()
+                    emit_count_zero(mut b, mut st, false, target, fall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Loop => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let fall = insn.rip + insn.len.to_u64()
+                    let target = (fall.to_i64() + rel).to_u64()
+                    emit_loop(mut b, mut st, insn.prefix.addr_size != 4, target, fall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Loope => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let fall = insn.rip + insn.len.to_u64()
+                    let target = (fall.to_i64() + rel).to_u64()
+                    emit_loop_cc(mut b, mut st, true, insn.prefix.addr_size != 4, target, fall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Loopne => {
+            match insn.ops[0] {
+                .Rel(rel) => {
+                    let fall = insn.rip + insn.len.to_u64()
+                    let target = (fall.to_i64() + rel).to_u64()
+                    emit_loop_cc(mut b, mut st, false, insn.prefix.addr_size != 4, target, fall)
+                    true
+                }
+                _ => false,
+            }
+        }
+        .Hlt => {
+            lysis.emit.arm64.mov_imm_x(mut b, x16, 0)
+            emit_exit(mut b, mut st, lysis.ir.EndKind.Halt)
+            true
+        }
+        .Int3 => false
+        .Syscall => false
+        _ => false,
+    }
 }
