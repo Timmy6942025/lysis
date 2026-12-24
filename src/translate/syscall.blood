@@ -8,6 +8,12 @@ pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
     if insn.op != .Syscall {
         return false
     }
+    // W4-2: inline fast path for constant-number Linux syscalls that map 1:1 onto a
+    // Darwin arm64 syscall. Keeps the guest in the translated block instead of
+    // exiting to the runtime and re-entering.
+    if st.rax_known && emit_inline(insn, mut b, mut st) {
+        return true
+    }
     let x16 = lysis.isa.arm64.r(16)
     let x17 = lysis.isa.arm64.r(17)
     let x28 = lysis.isa.arm64.r(28)
@@ -19,5 +25,49 @@ pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
     st.has_exit = true
     st.end = .Fallthrough
     st.terminated = true
+    true
+}
+
+priv fn armr(i: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(i)
+}
+
+/// Returns true when the syscall was fully inlined and translation may continue
+/// with the following guest instruction.
+priv fn emit_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+    let nr = st.rax_val
+    let host_nr = match nr {
+        0 => 3
+        1 => 4
+        39 => 20
+        _ => { return false }
+    }
+    let x28 = armr(28)
+    let x19 = armr(19)
+    // Spill the live guest register file so the kernel call cannot clobber it.
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut b, armr(i), x28, i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut b, x19)
+    if nr == 0 || nr == 1 {
+        lysis.emit.arm64.ldr_x(mut b, armr(0), x28, 7 * 8)
+        lysis.emit.arm64.ldr_x(mut b, armr(1), x28, 6 * 8)
+        lysis.emit.arm64.ldr_x(mut b, armr(2), x28, 2 * 8)
+    }
+    lysis.emit.arm64.mov_imm_x(mut b, armr(16), host_nr)
+    lysis.emit.arm64.svc(mut b, 0x80)
+    // Darwin reports errno positively with C set; Linux returns -errno.
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Cc, 8)
+    lysis.emit.arm64.sub_reg_x(mut b, armr(0), lysis.isa.arm64.xzr(), armr(0))
+    for i in 2..16 {
+        if i != 11 {
+            lysis.emit.arm64.ldr_x(mut b, armr(i), x28, i * 8)
+        }
+    }
+    // x86-64 syscall leaves the return RIP in RCX (x1) and RFLAGS in R11 (x11).
+    lysis.emit.arm64.mov_imm_x(mut b, armr(1), insn.rip + insn.len.to_u64())
+    lysis.emit.arm64.ldr_x(mut b, armr(11), x28, lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.msr_nzcv(mut b, x19)
+    let _ = st
     true
 }

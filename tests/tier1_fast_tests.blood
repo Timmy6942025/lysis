@@ -126,3 +126,43 @@ test "regression: cmpb $1,dl sets ZF for jne" {
         }
     }
 }
+
+test "tier1 inline syscall: constant getpid stays in block" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.syscall.Host } {
+            // mov eax,39; syscall; ret
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run([0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == lysis.syscall.Host.getpid().to_u64()
+        }
+    }
+}
+
+test "tier1 inline syscall: write to bad fd returns -EBADF" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // mov eax,1; mov edi,-1; syscall; ret
+            let code: [u8] = [0xB8, 0x01, 0x00, 0x00, 0x00, 0xBF, 0xFF, 0xFF, 0xFF, 0xFF,
+                              0x0F, 0x05, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == 0xFFFF_FFFF_FFFF_FFF7
+            assert cpu.gpr(1) == 0x1000 + 12
+        }
+    }
+}
+
+test "tier1 inline syscall: xor eax,eax read to bad fd returns -EBADF" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // xor eax,eax; mov edi,-1; syscall; ret
+            let code: [u8] = [0x31, 0xC0, 0xBF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x05, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run(code, mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == 0xFFFF_FFFF_FFFF_FFF7
+        }
+    }
+}
