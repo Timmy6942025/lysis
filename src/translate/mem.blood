@@ -36,9 +36,65 @@ priv fn r(n: u64) -> lysis.isa.arm64.ArmReg {
 // TSO primitives (raw encodings verified against Apple clang 21)
 // ---------------------------------------------------------------------------
 
-/// LDAR of width `size` (1/2/4/8) into `rt` from [rn].
+/// Plain (unaligned-capable) LDR of width `size` (1/2/4/8) into `rt` from [rn].
+@overflow(wrap)
+priv fn e_ldr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF940_0000
+    } else if size == 4 {
+        0xB940_0000
+    } else if size == 2 {
+        0x7940_0000
+    } else {
+        0x3940_0000
+    }
+    b.emit32(base | (rb(rn) << 5) | rb(rt))
+}
+
+/// Plain (unaligned-capable) STR of width `size` (1/2/4/8) from `rt` to [rn].
+@overflow(wrap)
+priv fn e_str(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let base: u32 = if size == 8 {
+        0xF900_0000
+    } else if size == 4 {
+        0xB900_0000
+    } else if size == 2 {
+        0x7900_0000
+    } else {
+        0x3900_0000
+    }
+    b.emit32(base | (rb(rn) << 5) | rb(rt))
+}
+
+/// Number of low address bits that must be zero for a naturally aligned access of `size`.
+priv fn align_checks(size: u8) -> u64 {
+    if size == 8 {
+        3
+    } else if size == 4 {
+        2
+    } else if size == 2 {
+        1
+    } else {
+        0
+    }
+}
+
+/// LDAR of width `size` (1/2/4/8) into `rt` from [rn]. ARM64 LDAR requires natural
+/// alignment (SIGBUS / alignment fault otherwise) while x86 allows unaligned accesses, so
+/// for sizes > 1 the aligned path uses LDAR and an unaligned address falls back to a plain
+/// LDR followed by DMB ISH (acquire ordering, same as LDAR). The TB(N)Z tests leave NZCV
+/// untouched so guest flags are preserved.
 @overflow(wrap)
 priv fn e_ldar(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let checks = align_checks(size)
+    if checks == 0 {
+        b.emit32(0x08DF_FC00 | (rb(rn) << 5) | rb(rt))
+        return
+    }
+    let unaligned: i64 = ((checks + 2) * 4).to_i64()
+    for i in 0..checks {
+        lysis.emit.arm64.tbnz(mut b, rn, i, unaligned - (i * 4).to_i64())
+    }
     let base: u32 = if size == 8 {
         0xC8DF_FC00
     } else if size == 4 {
@@ -49,11 +105,24 @@ priv fn e_ldar(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.
         0x08DF_FC00
     }
     b.emit32(base | (rb(rn) << 5) | rb(rt))
+    lysis.emit.arm64.b_here(mut b, 12)
+    e_ldr(mut b, rt, rn, size)
+    lysis.emit.arm64.dmb_ish(mut b)
 }
 
-/// STLR of width `size` (1/2/4/8) from `rt` to [rn].
+/// STLR of width `size` (1/2/4/8) from `rt` to [rn]. Aligned addresses use STLR; unaligned
+/// addresses (which fault on STLR) fall back to DMB ISH + plain STR (release ordering).
 @overflow(wrap)
 priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
+    let checks = align_checks(size)
+    if checks == 0 {
+        b.emit32(0x089F_FC00 | (rb(rn) << 5) | rb(rt))
+        return
+    }
+    let unaligned: i64 = ((checks + 2) * 4).to_i64()
+    for i in 0..checks {
+        lysis.emit.arm64.tbnz(mut b, rn, i, unaligned - (i * 4).to_i64())
+    }
     let base: u32 = if size == 8 {
         0xC89F_FC00
     } else if size == 4 {
@@ -64,6 +133,9 @@ priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.
         0x089F_FC00
     }
     b.emit32(base | (rb(rn) << 5) | rb(rt))
+    lysis.emit.arm64.b_here(mut b, 12)
+    lysis.emit.arm64.dmb_ish(mut b)
+    e_str(mut b, rt, rn, size)
 }
 
 /// SWPAL: old = [rn]; [rn] = rs_new; result in rt_old.
@@ -450,7 +522,16 @@ priv fn tr_mov(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
         .Reg(rd) => {
             match n.ops[1] {
                 .Mem(m) => {
-                    load_to_gpr(mut b, m, n.rip, n.len, arm(rd), w, a32)
+                    if lysis.isa.x86.XReg.high_byte(rd) {
+                        // AH/CH/DH/BH live in bits 15:8 of the base GPR (only valid without REX).
+                        let x16 = r(16)
+                        let x17 = r(17)
+                        emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
+                        e_ldar(mut b, x17, x16, 1)
+                        lysis.emit.arm64.bfi_x(mut b, arm(rd), x17, 8, 8)
+                    } else {
+                        load_to_gpr(mut b, m, n.rip, n.len, arm(rd), w, a32)
+                    }
                     true
                 }
                 _ => false
@@ -459,7 +540,13 @@ priv fn tr_mov(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
         .Mem(m) => {
             match n.ops[1] {
                 .Reg(rs) => {
-                    emit_store_ex(mut b, m, n.rip, n.len, arm(rs), w, a32)
+                    if lysis.isa.x86.XReg.high_byte(rs) {
+                        let x17 = r(17)
+                        lysis.emit.arm64.ubfx_x(mut b, x17, arm(rs), 8, 8)
+                        emit_store_ex(mut b, m, n.rip, n.len, x17, 1, a32)
+                    } else {
+                        emit_store_ex(mut b, m, n.rip, n.len, arm(rs), w, a32)
+                    }
                     true
                 }
                 .Imm(v) => {

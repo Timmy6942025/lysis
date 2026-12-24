@@ -1013,3 +1013,47 @@ test "VEX decoder integration: vaddps xmm0, xmm1, xmm2" {
         }
     }
 }
+
+test "sse: pmuludq multiplies even dwords (lanes 0 and 2)" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x0000006480000000, 0x0000000400000003)
+            set_xmm(mut cpu, 1, 0x000000C800000003, 0x0000000800000007)
+            assert run_insn(mk(.Pmuludq, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x0000000180000000
+            assert get_xmm_hi(cpu, 0) == 0x0000000000000015
+        }
+    }
+}
+
+test "sse: pshuflw/pshufhw preserve the other half when dest differs from source" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 1, 0x0004000300020001, 0x0008000700060005)
+            assert run_insn(mk(.Pshuflw, [xmm(0), xmm(1), immo(0x1B), xmm(0)], 3), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x0001000200030004
+            assert get_xmm_hi(cpu, 0) == 0x0008000700060005
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 1, 0x0004000300020001, 0x0008000700060005)
+            assert run_insn(mk(.Pshufhw, [xmm(0), xmm(1), immo(0x1B), xmm(0)], 3), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0x0004000300020001
+            assert get_xmm_hi(cpu2, 0) == 0x0005000600070008
+        }
+    }
+}
+
+test "sse: packuswb saturates signed words to unsigned bytes" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0xFFFF00017FFF8000, 0)
+            set_xmm(mut cpu, 1, 0x0100FF0000FF0000, 0)
+            assert run_insn(mk(.Packuswb, [xmm(0), xmm(1), xmm(0), xmm(0)], 2), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x000000000001FF00
+            assert get_xmm_hi(cpu, 0) == 0x00000000FF00FF00
+        }
+    }
+}

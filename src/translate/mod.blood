@@ -82,6 +82,9 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
             .Ok(insn) => {
                 let handled = lysis.translate.syscall.translate_syscall(insn, mut buf, mut st)
                 if !handled {
+                    handled = lysis.translate.x87.translate_x87(insn, mut buf)
+                }
+                if !handled {
                     handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
                 }
                 if !handled {

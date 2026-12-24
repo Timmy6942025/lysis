@@ -26,3 +26,6 @@ target/
 /tests/differential/build/
 /tools/oracle/build/
 /bench/out/
+
+# checked-in qemu oracle expectations for the kernel corpus
+!tests/differential/expected/*.out

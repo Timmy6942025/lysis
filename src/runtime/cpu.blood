@@ -4,7 +4,7 @@
 namespace lysis.runtime
 
 /// Number of 64-bit words in a `Cpu`.
-pub const CPU_WORDS: u64 = 106
+pub const CPU_WORDS: u64 = 128
 
 /// Word indices (byte offset = index * 8).
 pub const W_RAX: u64 = 0
@@ -73,11 +73,11 @@ pub const FLAGS_SBB: u64 = 9
 /// The guest CPU state. Flat, `Copy`, no heap.
 @derive(Copy)
 pub struct Cpu {
-    words: [u64; 106]
+    words: [u64; 128]
 }
 
 pub fn Cpu.new() -> Cpu {
-    Cpu { words: [0; 106] }
+    Cpu { words: [0; 128] }
 }
 
 pub fn Cpu.gpr(c: Cpu, i: u64) -> u64 {
@@ -195,3 +195,56 @@ pub const OFF_CHAIN_BUDGET: u64 = 840
 // W2-9 additions: scratch NZCV spill used by the shared inline IBTC probe stub.
 pub const W_TMP_NZCV: u64 = 104
 pub const OFF_TMP_NZCV: u64 = 832
+
+// W2-8 additions: x87 register file (8 x 80-bit slots as 2 words each), status/control/tag
+// words and two scratch words. Appended after the original 106 words.
+pub const W_X87_SLOTS: u64 = 106
+pub const W_X87_SW: u64 = 122
+pub const W_X87_CW: u64 = 123
+pub const W_X87_TW: u64 = 124
+pub const W_X87_T0: u64 = 126
+pub const W_X87_T1: u64 = 127
+
+/// Byte offsets matching the W2-8 word layout.
+pub const OFF_X87_SLOTS: u64 = 848
+pub const OFF_X87_SW: u64 = 976
+pub const OFF_X87_CW: u64 = 984
+pub const OFF_X87_TW: u64 = 992
+pub const OFF_X87_T0: u64 = 1008
+pub const OFF_X87_T1: u64 = 1016
+
+pub fn Cpu.set_x87_top(mut c: Cpu, v: u64) {
+    c.words[W_X87_TOP] = v & 7
+}
+
+/// x87 slot `i` (physical register 0..7), 64-bit significand word.
+pub fn Cpu.x87_sig(c: Cpu, i: u64) -> u64 {
+    c.words[W_X87_SLOTS + (i & 7) * 2]
+}
+
+/// x87 slot `i`, sign+exponent word (bit 15 sign, bits 0..14 biased exponent).
+pub fn Cpu.x87_hw(c: Cpu, i: u64) -> u64 {
+    c.words[W_X87_SLOTS + (i & 7) * 2 + 1]
+}
+
+pub fn Cpu.set_x87(mut c: Cpu, i: u64, sig: u64, hw: u64) {
+    c.words[W_X87_SLOTS + (i & 7) * 2] = sig
+    c.words[W_X87_SLOTS + (i & 7) * 2 + 1] = hw
+}
+
+pub fn Cpu.x87_sw(c: Cpu) -> u64 {
+    c.words[W_X87_SW]
+}
+
+pub fn Cpu.set_x87_sw(mut c: Cpu, v: u64) {
+    c.words[W_X87_SW] = v
+}
+
+pub fn Cpu.x87_cw(c: Cpu) -> u64 {
+    c.words[W_X87_CW]
+}
+
+pub fn Cpu.set_x87_cw(mut c: Cpu, v: u64) {
+    c.words[W_X87_CW] = v
+}
+
