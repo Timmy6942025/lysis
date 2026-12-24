@@ -197,7 +197,8 @@ test "seam stubs wired (decode/sse/x87/vex/translate/flags)" {
     assert lysis.decode.vex.decode_vex(code, 0x1000).is_none()
     let pfx = lysis.isa.x86.Prefix.none()
     assert lysis.decode.sse.decode_sse(code, 0x1000, pfx, 0, 0xB8, 1).is_none()
-    assert lysis.decode.x87.decode_x87(code, 0x1000, 0xD8, 1).is_none()
+    let x87c: [u8] = [0xD8, 0xC1]
+    assert lysis.decode.x87.decode_x87(x87c, 0x1000, 0xD8, 1).is_some()
     assert lysis.translate.flags.is_nzcv_cond(.E)
     assert !lysis.translate.flags.is_nzcv_cond(.P)
     let buf2 = lysis.emit.CodeBuf.new()
