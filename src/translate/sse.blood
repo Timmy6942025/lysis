@@ -2777,7 +2777,6 @@ priv fn handle_movmsk(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
                     lysis.emit.arm64.orr_reg_w(mut b, rx(17), rx(17), rx(16))
                 }
             }
-            lysis.emit.arm64.mov_reg_w(mut b, rx(0), rx(17))
             match n.ops[0] {
                 .Reg(rd) => {
                     let rdd = lysis.isa.x86.XReg.code(rd)
