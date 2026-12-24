@@ -1012,7 +1012,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
             }
             if running && have {
                 let bud = CHAIN_BUDGET - rot
-                rot = (rot + 17) % 61
+                rot = (rot + 17) & 63
                 cpu.words[W_CHAIN_BUDGET] = bud
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 let rem = cpu.words[W_CHAIN_BUDGET]
@@ -1037,7 +1037,6 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                         .Some(s2) => {
                             let h2 = rt.meta.host_pc(s2)
                             if h2 != 0 {
-                                rt.meta.successor_set(slot, next, h2, s2)
                                 chain_ok = true
                                 chain_rip = next
                                 chain_host = h2
@@ -1274,7 +1273,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                     trace_line(true, "CALL rip=$rip host_off=${host - rt.cache.mem.base} steps=$steps\n")
                 }
                 let bud = CHAIN_BUDGET - rot
-                rot = (rot + 17) % 61
+                rot = (rot + 17) & 63
                 cpu.words[W_CHAIN_BUDGET] = bud
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 let rem = cpu.words[W_CHAIN_BUDGET]
@@ -1304,7 +1303,6 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                         .Some(s2) => {
                             let h2 = rt.meta.host_pc(s2)
                             if h2 != 0 {
-                                rt.meta.successor_set(slot, next, h2, s2)
                                 chain_ok = true
                                 chain_rip = next
                                 chain_host = h2
