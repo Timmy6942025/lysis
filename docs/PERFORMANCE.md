@@ -46,7 +46,7 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 | Metric | Gate | Latest | Date | Command |
 |---|---|---|---|---|
 | TSO litmus pass | all pass | 4/4 (100%) | 2026-12-24 | `tools/litmus/run.sh --iters 100000` |
-| AVX2 NEON speed | > 90% | min 93.87% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
+| AVX2 NEON speed | > 90% | min 95.24% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
 | Linux ELF (SDL2/GL/Vulkan) | near native | — | — | — |
 | Windows PE (DXVK/VKD3D) | near native | — | — | — |
 | RSS during games | < 16 MiB | — | — | — |
@@ -128,11 +128,11 @@ checksum; outputs are verified bit-identical to native). Apple M4 Pro, macOS 27.
 
 ```text
 kernel       native_ms     lysis_ms     ratio%  status
-saxpy          137.107      139.259      98.45  PASS
-dot            113.925      118.084      96.48  PASS
-blur            39.213       41.772      93.87  PASS
-matmul8         33.580       34.991      95.97  PASS
-avx2-neon-speed: 93.87% (4/4)
+saxpy          138.288      140.438      98.47  PASS
+dot            113.422      116.874      97.05  PASS
+blur            39.747       41.732      95.24  PASS
+matmul8         33.626       34.758      96.74  PASS
+avx2-neon-speed: 95.24% (4/4)
 ```
 
 Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.blood`,

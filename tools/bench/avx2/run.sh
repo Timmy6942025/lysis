@@ -31,7 +31,16 @@ done
 need=0
 [ "$REBUILD" = "1" ] && need=1
 for b in $KERNELS; do
-  [ -x "$OUT/$b.arm64" ] && [ -x "$OUT/$b.x86_64.elf" ] || need=1
+  if [ ! -x "$OUT/$b.arm64" ] || [ ! -x "$OUT/$b.x86_64.elf" ]; then
+    need=1
+  else
+    # Rebuild stale binaries whenever the benchmark source or a shared header changed.
+    for src in "$DIR/$b.c" "$DIR/avx2_io.h" "$ROOT/bench/bench_io.h"; do
+      if [ -f "$src" ] && { [ "$src" -nt "$OUT/$b.arm64" ] || [ "$src" -nt "$OUT/$b.x86_64.elf" ]; }; then
+        need=1
+      fi
+    done
+  fi
 done
 if [ "$need" = "1" ]; then
   "$DIR/build.sh"
