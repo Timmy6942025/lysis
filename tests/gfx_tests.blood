@@ -334,3 +334,16 @@ test "instance extension enumeration synthesizes win32_surface" {
         }
     }
 }
+
+test "guest code map covers EXE and routed DLL ranges" {
+    let m = lysis.win32.CodeMap.new()
+    m.add(0x1000, 0x2000)
+    m.add(0x5000, 0x6000)
+    assert m.contains(0x1000)
+    assert m.contains(0x1fff)
+    assert !m.contains(0x2000)
+    assert !m.contains(0x4fff)
+    assert m.contains(0x5555)
+    assert m.end_of(0x5555) == 0x6000
+    assert m.end_of(0x9999) == 0
+}

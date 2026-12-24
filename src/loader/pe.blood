@@ -1499,6 +1499,38 @@ pub fn load_dll(mut proc: PeProcess, path: str, resolver: Resolver) -> LoadedIma
     load_image(mut proc, bytes.view_of(), path, resolver, false, 0)?
 }
 
+/// Load a PE32+ executable into an existing process (used when the runner has already
+/// mapped routed guest DLLs into the same `PeProcess`).
+pub fn load_pe_in_process(mut proc: PeProcess, path: str, resolver: Resolver) -> LoadedImage needs { std.sys.Fs, lysis.ffi.Libc, std.Unsafe } fails { PeError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let info = parse(bytes)?
+    load_image(mut proc, bytes.view_of(), path, resolver, true, 0)?
+}
+
+/// Register every named export of a loaded guest DLL in the host resolver under `alias`, so
+/// imports of the Windows DLL name (e.g. `d3d11.dll`) bind to the routed guest PE
+/// (`dxvk_d3d11.dll`). Returns the number of exports added.
+pub fn bind_exports(mut r: Resolver, proc: PeProcess, alias: str, base: u64, ed: ExportDir) -> u64 needs { std.Unsafe } {
+    let added: u64 = 0
+    let n = ed.num_names.to_u64()
+    let i: u64 = 0
+    while i < n && added < 64 {
+        let nrva = lysis.runtime.read_mem_u32(base + ed.names_rva.to_u64() + i * 4)
+        let name = read_cstr(base + nrva.to_u64(), 64)
+        let oi = lysis.runtime.read_mem_u16(base + ed.ordinals_rva.to_u64() + i * 2).to_u64()
+        let t = export_by_index(base, ed, oi)
+        match resolve_target(proc, r, t, 0) {
+            .Some(addr) => {
+                r.add(alias, name, 0, addr)
+                added = added + 1
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    added
+}
+
 /// LoadLibrary hook: return the base of an already-loaded module or load the DLL now.
 pub fn load_library(mut proc: PeProcess, path: str, resolver: Resolver) -> Option<u64> needs { std.sys.Fs, lysis.ffi.Libc, std.Unsafe } {
     let bn = basename(path)
