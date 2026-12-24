@@ -2453,6 +2453,38 @@ priv fn handle_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
     let immv = imm_val(n.ops[n.nops.to_u64() - 1]).to_u64()
     let src_op = if is_vex && n.nops >= 3 { n.ops[1] } else { n.ops[1] }
     let mem = is_mem(src_op)
+    if !is256 && !is_vex && !mem {
+        match n.ops[0] {
+            .Xmm(r) => {
+                let d: u64 = r
+                match src_op {
+                    .Xmm(rr) => {
+                        let src: u64 = rr
+                        if immv == 0xD4 {
+                            if d != src { e_vmov(mut b, d, src) }
+                            e_dup_elem(mut b, true, 32, 1, s0, src)
+                            e_umov(mut b, 32, 0, 16, s0)
+                            e_ins_gen(mut b, 32, 2, d, 16)
+                            return true
+                        }
+                        if immv == 0xF6 {
+                            if d != src { e_vmov(mut b, d, src) }
+                            e_dup_elem(mut b, true, 32, 2, s0, src)
+                            e_umov(mut b, 32, 0, 16, s0)
+                            e_ins_gen(mut b, 32, 0, d, 16)
+                            e_dup_elem(mut b, true, 32, 3, s0, src)
+                            e_umov(mut b, 32, 0, 16, s0)
+                            e_ins_gen(mut b, 32, 2, d, 16)
+                            e_ins_gen(mut b, 32, 3, d, 16)
+                            return true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
     if mem { spill_v(mut b, s0, OFF_VSCRATCH0) }
     match n.ops[0] {
         .Xmm(r) => {
