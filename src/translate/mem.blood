@@ -138,124 +138,132 @@ priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.
     e_str(mut b, rt, rn, size)
 }
 
-/// SWPAL: old = [rn]; [rn] = rs_new; result in rt_old.
-@overflow(wrap)
-priv fn e_swpal(mut b: lysis.emit.CodeBuf, rs_new: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF8E0_8000
-    } else if size == 4 {
-        0xB8E0_8000
-    } else if size == 2 {
-        0x78E0_8000
-    } else {
-        0x38E0_8000
-    }
-    b.emit32(base | (rb(rs_new) << 16) | (rb(rn) << 5) | rb(rt_old))
+priv fn has_lse() -> bool needs { lysis.ffi.Libc } {
+    lysis.ffi.Libc.lysis_host_has_lse() != 0
 }
 
-/// CASAL: compare rs_exp with [rn]; if equal store rt_new; old value returned in rs_exp.
-@overflow(wrap)
-priv fn e_casal(mut b: lysis.emit.CodeBuf, rs_exp: lysis.isa.arm64.ArmReg, rt_new: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xC8E0_FC00
-    } else if size == 4 {
-        0x88E0_FC00
-    } else if size == 2 {
-        0x48E0_FC00
-    } else {
-        0x08E0_FC00
-    }
-    b.emit32(base | (rb(rs_exp) << 16) | (rb(rn) << 5) | rb(rt_new))
-}
-
-/// LDADDAL: old = [rn]; [rn] = old + rs_val; result in rt_old.
-@overflow(wrap)
-priv fn e_ldaddal(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF8E0_0000
-    } else if size == 4 {
-        0xB8E0_0000
-    } else if size == 2 {
-        0x78E0_0000
-    } else {
-        0x38E0_0000
-    }
-    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
-}
-
-/// LDSETAL: old = [rn]; [rn] = old | rs_val; result in rt_old.
-@overflow(wrap)
-priv fn e_ldsetal(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF8E0_3000
-    } else if size == 4 {
-        0xB8E0_3000
-    } else if size == 2 {
-        0x78E0_3000
-    } else {
-        0x38E0_3000
-    }
-    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
-}
-
-/// LDCLRAL: old = [rn]; [rn] = old & ~rs_val; result in rt_old.
-@overflow(wrap)
-priv fn e_ldclral(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF8E0_1000
-    } else if size == 4 {
-        0xB8E0_1000
-    } else if size == 2 {
-        0x78E0_1000
-    } else {
-        0x38E0_1000
-    }
-    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
-}
-
-/// LDEORAL: old = [rn]; [rn] = old ^ rs_val; result in rt_old.
-@overflow(wrap)
-priv fn e_ldeoral(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF8E0_2000
-    } else if size == 4 {
-        0xB8E0_2000
-    } else if size == 2 {
-        0x78E0_2000
-    } else {
-        0x38E0_2000
-    }
-    b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
-}
-
-/// LDAXR (load-acquire exclusive) of width `size`.
-@overflow(wrap)
 priv fn e_ldaxr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xC85F_FC00
-    } else if size == 4 {
-        0x885F_FC00
-    } else if size == 2 {
-        0x485F_FC00
-    } else {
-        0x085F_FC00
-    }
+    let base: u32 = if size == 8 { 0xC85F_FC00 } else if size == 4 { 0x885F_FC00 } else if size == 2 { 0x485F_FC00 } else { 0x085F_FC00 }
     b.emit32(base | (rb(rn) << 5) | rb(rt))
 }
 
-/// STLXR (store-release exclusive) of width `size`; status (0/1) in Ws.
-@overflow(wrap)
 priv fn e_stlxr(mut b: lysis.emit.CodeBuf, status: lysis.isa.arm64.ArmReg, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xC80F_FC00
-    } else if size == 4 {
-        0x880F_FC00
-    } else if size == 2 {
-        0x480F_FC00
-    } else {
-        0x080F_FC00
-    }
+    let base: u32 = if size == 8 { 0xC800_FC00 } else if size == 4 { 0x8800_FC00 } else if size == 2 { 0x4800_FC00 } else { 0x0800_FC00 }
     b.emit32(base | (rb(status) << 16) | (rb(rn) << 5) | rb(rt))
+}
+
+priv fn copy_bits(mut b: lysis.emit.CodeBuf, d: lysis.isa.arm64.ArmReg, s: lysis.isa.arm64.ArmReg, size: u8) {
+    if size == 8 { lysis.emit.arm64.mov_reg_x(mut b, d, s) } else { lysis.emit.arm64.mov_reg_w(mut b, d, s) }
+}
+
+/// SWPAL: old = [rn]; [rn] = rs_new; result in rt_old.
+priv fn e_swpal(mut b: lysis.emit.CodeBuf, rs_new: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) needs { lysis.ffi.Libc } {
+    if has_lse() {
+        let base: u32 = if size == 8 { 0xF8E0_8000 } else if size == 4 { 0xB8E0_8000 } else if size == 2 { 0x78E0_8000 } else { 0x38E0_8000 }
+        b.emit32(base | (rb(rs_new) << 16) | (rb(rn) << 5) | rb(rt_old))
+        return
+    }
+    let x19 = r(19)
+    let x20 = r(20)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x20, rn, size)
+    e_stlxr(mut b, x19, rs_new, rn, size)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, x19, loop_at.to_i64() - retry_at.to_i64())
+    copy_bits(mut b, rt_old, x20, size)
+}
+
+/// CASAL: compare rs_exp with [rn]; if equal store rt_new; old value returned in rs_exp.
+priv fn e_casal(mut b: lysis.emit.CodeBuf, rs_exp: lysis.isa.arm64.ArmReg, rt_new: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) needs { lysis.ffi.Libc } {
+    if has_lse() {
+        let base: u32 = if size == 8 { 0xC8E0_FC00 } else if size == 4 { 0x88E0_FC00 } else if size == 2 { 0x48E0_FC00 } else { 0x08E0_FC00 }
+        b.emit32(base | (rb(rs_exp) << 16) | (rb(rn) << 5) | rb(rt_new))
+        return
+    }
+    let x19 = r(19)
+    let x20 = r(20)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x20, rn, size)
+    if size == 8 { lysis.emit.arm64.subs_reg_x(mut b, lysis.isa.arm64.xzr(), x20, rs_exp) } else { lysis.emit.arm64.subs_reg_w(mut b, lysis.isa.arm64.xzr(), x20, rs_exp) }
+    let ne_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
+    e_stlxr(mut b, x19, rt_new, rn, size)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, x19, loop_at.to_i64() - retry_at.to_i64())
+    let done = b.len()
+    lysis.emit.arm64.b_cond_patch(mut b, ne_at, lysis.isa.arm64.Cond.Ne, done)
+    lysis.emit.arm64.clrex(mut b)
+    copy_bits(mut b, rs_exp, x20, size)
+}
+
+priv fn e_ldaddal(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) needs { lysis.ffi.Libc } {
+    if has_lse() {
+        let base: u32 = if size == 8 { 0xF8E0_0000 } else if size == 4 { 0xB8E0_0000 } else if size == 2 { 0x78E0_0000 } else { 0x38E0_0000 }
+        b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+        return
+    }
+    let x19 = r(19); let x20 = r(20); let x21 = r(21)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x20, rn, size)
+    if size == 8 { lysis.emit.arm64.add_reg_x(mut b, x21, x20, rs_val) } else { lysis.emit.arm64.add_reg_w(mut b, x21, x20, rs_val) }
+    e_stlxr(mut b, x19, x21, rn, size)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, x19, loop_at.to_i64() - retry_at.to_i64())
+    copy_bits(mut b, rt_old, x20, size)
+}
+
+priv fn e_ldsetal(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) needs { lysis.ffi.Libc } {
+    if has_lse() {
+        let base: u32 = if size == 8 { 0xF8E0_3000 } else if size == 4 { 0xB8E0_3000 } else if size == 2 { 0x78E0_3000 } else { 0x38E0_3000 }
+        b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+        return
+    }
+    let x19 = r(19); let x20 = r(20); let x21 = r(21)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x20, rn, size)
+    if size == 8 { lysis.emit.arm64.orr_reg_x(mut b, x21, x20, rs_val) } else { lysis.emit.arm64.orr_reg_w(mut b, x21, x20, rs_val) }
+    e_stlxr(mut b, x19, x21, rn, size)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, x19, loop_at.to_i64() - retry_at.to_i64())
+    copy_bits(mut b, rt_old, x20, size)
+}
+
+priv fn e_ldclral(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) needs { lysis.ffi.Libc } {
+    if has_lse() {
+        let base: u32 = if size == 8 { 0xF8E0_1000 } else if size == 4 { 0xB8E0_1000 } else if size == 2 { 0x78E0_1000 } else { 0x38E0_1000 }
+        b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+        return
+    }
+    let x19 = r(19); let x20 = r(20); let x21 = r(21)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x20, rn, size)
+    if size == 8 {
+        lysis.emit.arm64.mvn_x(mut b, x21, rs_val)
+        lysis.emit.arm64.and_reg_x(mut b, x21, x20, x21)
+    } else {
+        lysis.emit.arm64.mvn_w(mut b, x21, rs_val)
+        lysis.emit.arm64.and_reg_w(mut b, x21, x20, x21)
+    }
+    e_stlxr(mut b, x19, x21, rn, size)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, x19, loop_at.to_i64() - retry_at.to_i64())
+    copy_bits(mut b, rt_old, x20, size)
+}
+
+priv fn e_ldeoral(mut b: lysis.emit.CodeBuf, rs_val: lysis.isa.arm64.ArmReg, rt_old: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) needs { lysis.ffi.Libc } {
+    if has_lse() {
+        let base: u32 = if size == 8 { 0xF8E0_2000 } else if size == 4 { 0xB8E0_2000 } else if size == 2 { 0x78E0_2000 } else { 0x38E0_2000 }
+        b.emit32(base | (rb(rs_val) << 16) | (rb(rn) << 5) | rb(rt_old))
+        return
+    }
+    let x19 = r(19); let x20 = r(20); let x21 = r(21)
+    let loop_at = b.len()
+    e_ldaxr(mut b, x20, rn, size)
+    if size == 8 { lysis.emit.arm64.eor_reg_x(mut b, x21, x20, rs_val) } else { lysis.emit.arm64.eor_reg_w(mut b, x21, x20, rs_val) }
+    e_stlxr(mut b, x19, x21, rn, size)
+    let retry_at = b.len()
+    lysis.emit.arm64.cbnz_x_here(mut b, x19, loop_at.to_i64() - retry_at.to_i64())
+    copy_bits(mut b, rt_old, x20, size)
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +461,7 @@ pub fn emit_fence(mut b: lysis.emit.CodeBuf, kind: u8) -> () {
 // Dispatch
 // ---------------------------------------------------------------------------
 
-pub fn translate_mem(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
+pub fn translate_mem(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     if b.remaining() < 512 {
         return false
     }
@@ -761,7 +769,7 @@ priv fn pick_mem_reg(n: lysis.ir.Insn) -> MemReg {
     }
 }
 
-priv fn tr_xchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+priv fn tr_xchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     let mr = pick_mem_reg(n)
     if !mr.ok {
         return false
@@ -790,7 +798,7 @@ priv fn tr_xchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool 
 // Cmpxchg (always atomic on memory)
 // ---------------------------------------------------------------------------
 
-priv fn tr_cmpxchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+priv fn tr_cmpxchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     let mr = pick_mem_reg(n)
     if !mr.ok {
         return false
@@ -845,7 +853,7 @@ priv fn tr_cmpxchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bo
 // Xadd (mem, reg)
 // ---------------------------------------------------------------------------
 
-priv fn tr_xadd(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
+priv fn tr_xadd(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     let w = n.prefix.op_size
     match n.ops[0] {
         .Mem(m) => {
@@ -887,7 +895,7 @@ priv fn tr_xadd(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool 
 // Locked read-modify-write ALU ops
 // ---------------------------------------------------------------------------
 
-priv fn tr_locked(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, mut b: lysis.emit.CodeBuf) -> bool {
+priv fn tr_locked(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
     let .Mem(m) = n.ops[0] else { return false }
     let w = n.prefix.op_size
     let x16 = r(16)
