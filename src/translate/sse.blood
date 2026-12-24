@@ -376,18 +376,22 @@ priv fn half_reg(base: u64, half: u64) -> u64 {
 /// Load XMM0–15 and YMM upper halves from Cpu into V0–V31. X28 must point at Cpu.
 pub fn emit_v_prologue(mut b: lysis.emit.CodeBuf) {
     let x28 = 28
-    for i in 0..16 {
-        e_ldr_q(mut b, i, x28, 192 + i * 16)
-        e_ldr_q(mut b, i + 16, x28, 448 + i * 16)
+    let i: u64 = 0
+    while i < 16 {
+        e_ldp_q(mut b, i, i + 1, x28, 192 + i * 16)
+        e_ldp_q(mut b, i + 16, i + 17, x28, 448 + i * 16)
+        i += 2
     }
 }
 
 /// Store V0–V31 back to Cpu XMM/YMM fields.
 pub fn emit_v_epilogue(mut b: lysis.emit.CodeBuf) {
     let x28 = 28
-    for i in 0..16 {
-        e_str_q(mut b, i, x28, 192 + i * 16)
-        e_str_q(mut b, i + 16, x28, 448 + i * 16)
+    let i: u64 = 0
+    while i < 16 {
+        e_stp_q(mut b, i, i + 1, x28, 192 + i * 16)
+        e_stp_q(mut b, i + 16, i + 17, x28, 448 + i * 16)
+        i += 2
     }
 }
 
