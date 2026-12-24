@@ -41,6 +41,7 @@ LIBRARY user32.dll
 EXPORTS
 CreateWindowExA
 ShowWindow
+PeekMessageA
 DEF
 
 cat > "$OUT/vulkan-1.def" <<'DEF'
@@ -132,4 +133,9 @@ fi
   "/out:$OUT/d3d11_tri.exe" "$OUT/d3d11_tri.obj" \
   "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
 
-ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe" "$OUT/d3d11_tri.exe"
+"$CC" $CFLAGS -I. -c d3d11_scene.c -o "$OUT/d3d11_scene.obj"
+"$LLD_LINK" /entry:mainCRTStartup /subsystem:console /nodefaultlib /machine:x64 \
+  "/out:$OUT/d3d11_scene.exe" "$OUT/d3d11_scene.obj" \
+  "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
+
+ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe" "$OUT/d3d11_tri.exe" "$OUT/d3d11_scene.exe"
