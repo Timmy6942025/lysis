@@ -1,0 +1,546 @@
+/// ELF64 loader (W1-12): parses x86-64 Linux ELF64 headers and program headers, maps
+/// PT_LOAD segments at guest virtual addresses, builds the initial Linux stack
+/// (argc/argv/envp/auxv), and returns the entry/stack/TLS state for the runtime.
+namespace lysis.loader.elf
+
+@derive(Copy, Eq)
+pub enum LoadError {
+    TooSmall
+    BadMagic
+    BadClass
+    BadData
+    BadMachine
+    BadType
+    BadPhdr
+    BadSegment
+    BadEntry
+    BadInterp
+    Io
+    MapFailed
+    StackFailed
+}
+
+pub const PT_NULL: u32 = 0
+pub const PT_LOAD: u32 = 1
+pub const PT_DYNAMIC: u32 = 2
+pub const PT_INTERP: u32 = 3
+pub const PT_PHDR: u32 = 6
+pub const PT_TLS: u32 = 7
+
+pub const PF_X: u32 = 1
+pub const PF_W: u32 = 2
+pub const PF_R: u32 = 4
+
+pub const ET_EXEC: u16 = 2
+pub const ET_DYN: u16 = 3
+pub const EM_X86_64: u16 = 62
+
+pub const PAGE: u64 = 4096
+pub const HOST_PAGE: u64 = 16384
+
+pub const AT_NULL: u64 = 0
+pub const AT_PHDR: u64 = 3
+pub const AT_PHENT: u64 = 4
+pub const AT_PHNUM: u64 = 5
+pub const AT_PAGESZ: u64 = 6
+pub const AT_BASE: u64 = 7
+pub const AT_FLAGS: u64 = 8
+pub const AT_ENTRY: u64 = 9
+pub const AT_UID: u64 = 11
+pub const AT_EUID: u64 = 12
+pub const AT_GID: u64 = 13
+pub const AT_EGID: u64 = 14
+pub const AT_PLATFORM: u64 = 15
+pub const AT_HWCAP: u64 = 16
+pub const AT_CLKTCK: u64 = 17
+pub const AT_SECURE: u64 = 23
+pub const AT_RANDOM: u64 = 25
+pub const AT_EXECFN: u64 = 31
+
+pub const STACK_BYTES: u64 = 8 * 1024 * 1024
+pub const HWCAP_X86_64: u64 = 0x078b_fbff
+
+@derive(Copy)
+pub struct ElfHeader {
+    pub e_type: u16
+    pub e_machine: u16
+    pub e_entry: u64
+    pub e_phoff: u64
+    pub e_phentsize: u16
+    pub e_phnum: u16
+    pub e_shoff: u64
+    pub e_flags: u32
+    pub e_ehsize: u16
+}
+
+@derive(Copy)
+pub struct Phdr {
+    pub p_type: u32
+    pub p_flags: u32
+    pub p_offset: u64
+    pub p_vaddr: u64
+    pub p_filesz: u64
+    pub p_memsz: u64
+    pub p_align: u64
+}
+
+@derive(Copy)
+pub struct TlsTemplate {
+    pub addr: u64
+    pub filesz: u64
+    pub memsz: u64
+    pub align: u64
+}
+
+/// The result of loading a guest ELF: entry state plus stack and TLS metadata.
+@derive(Copy)
+pub struct LoadedImage {
+    pub bias: u64
+    pub entry: u64
+    pub main_entry: u64
+    pub phdr: u64
+    pub phnum: u64
+    pub stack_base: u64
+    pub stack_len: u64
+    pub rsp: u64
+    pub argc: u64
+    pub tls_addr: u64
+    pub tls_filesz: u64
+    pub tls_memsz: u64
+    pub tls_align: u64
+    pub interp_base: u64
+    pub has_interp: bool
+    pub mapped_base: u64
+    pub mapped_end: u64
+}
+
+priv fn rd_u16(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+priv fn rd_u32(b: [u8], off: u64) -> u32 {
+    b[off].to_u32() | (b[off + 1].to_u32() << 8) | (b[off + 2].to_u32() << 16) | (b[off + 3].to_u32() << 24)
+}
+
+priv fn rd_u64(b: [u8], off: u64) -> u64 {
+    rd_u32(b, off).to_u64() | (rd_u32(b, off + 4).to_u64() << 32)
+}
+
+/// Parse and validate the 64-byte ELF64 header.
+pub fn parse_header(bytes: [u8]) -> ElfHeader fails { LoadError } {
+    if bytes.len() < 64 { fail .TooSmall }
+    if bytes[0] != 0x7F || bytes[1] != 'E' || bytes[2] != 'L' || bytes[3] != 'F' { fail .BadMagic }
+    if bytes[4] != 2 { fail .BadClass }
+    if bytes[5] != 1 { fail .BadData }
+    let e_type = rd_u16(bytes, 16)
+    let e_machine = rd_u16(bytes, 18)
+    if e_machine != EM_X86_64 { fail .BadMachine }
+    if e_type != ET_EXEC && e_type != ET_DYN { fail .BadType }
+    let e_ehsize = rd_u16(bytes, 52)
+    let e_phentsize = rd_u16(bytes, 54)
+    let e_phnum = rd_u16(bytes, 56)
+    if e_ehsize != 64 || e_phentsize != 56 { fail .BadPhdr }
+    let e_phoff = rd_u64(bytes, 32)
+    let e_shoff = rd_u64(bytes, 40)
+    let e_flags = rd_u32(bytes, 48)
+    let e_entry = rd_u64(bytes, 24)
+    if e_phnum == 0 { fail .BadPhdr }
+    if e_phoff > bytes.len() { fail .BadPhdr }
+    let table = e_phnum.to_u64() * 56
+    if e_phoff > bytes.len() || table > bytes.len() - e_phoff { fail .BadPhdr }
+    ElfHeader {
+        e_type: e_type
+        e_machine: e_machine
+        e_entry: e_entry
+        e_phoff: e_phoff
+        e_phentsize: e_phentsize
+        e_phnum: e_phnum
+        e_shoff: e_shoff
+        e_flags: e_flags
+        e_ehsize: e_ehsize
+    }
+}
+
+pub fn parse_phdr(bytes: [u8], off: u64) -> Phdr {
+    Phdr {
+        p_type: rd_u32(bytes, off)
+        p_flags: rd_u32(bytes, off + 4)
+        p_offset: rd_u64(bytes, off + 8)
+        p_vaddr: rd_u64(bytes, off + 16)
+        p_filesz: rd_u64(bytes, off + 32)
+        p_memsz: rd_u64(bytes, off + 40)
+        p_align: rd_u64(bytes, off + 48)
+    }
+}
+
+/// Parse all program headers and validate the PT_LOAD ranges.
+pub fn parse_phdrs(bytes: [u8], h: ElfHeader) -> Vec<Phdr> fails { LoadError } {
+    let out = Vec.with_capacity<Phdr>(h.e_phnum.to_u64())
+    let i: u64 = 0
+    while i < h.e_phnum.to_u64() {
+        let off = h.e_phoff + i * 56
+        let p = parse_phdr(bytes, off)
+        if p.p_type == PT_LOAD {
+            if p.p_memsz < p.p_filesz { fail .BadSegment }
+            if p.p_offset > bytes.len() || p.p_filesz > bytes.len() - p.p_offset { fail .BadSegment }
+        }
+        if p.p_type == PT_INTERP {
+            if p.p_offset > bytes.len() || p.p_filesz > bytes.len() - p.p_offset { fail .BadSegment }
+        }
+        if p.p_type == PT_PHDR && p.p_vaddr != 0 {
+            // recorded later via scan
+        }
+        out.push(p)
+        i += 1
+    }
+    out
+}
+
+priv fn page_down(a: u64) -> u64 {
+    a & 0xFFFF_FFFF_FFFF_F000
+}
+
+priv fn page_up(a: u64) -> u64 {
+    let d = page_down(a)
+    if d == a { a } else { d + PAGE }
+}
+
+priv fn hpage_down(a: u64) -> u64 {
+    a & 0xFFFF_FFFF_FFFF_C000
+}
+
+priv fn hpage_up(a: u64) -> u64 {
+    let d = hpage_down(a)
+    if d == a { a } else { d + HOST_PAGE }
+}
+
+@derive(Copy)
+pub struct SegmentRange {
+    pub min_vaddr: u64
+    pub max_vaddr: u64
+    pub any: bool
+}
+
+pub fn segment_range(phdrs: [Phdr]) -> SegmentRange {
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let any = false
+    for p in phdrs {
+        if p.p_type == PT_LOAD {
+            let a = page_down(p.p_vaddr)
+            let b = page_up(p.p_vaddr + p.p_memsz)
+            if !any || a < lo { lo = a }
+            if !any || b > hi { hi = b }
+            any = true
+        }
+    }
+    SegmentRange { min_vaddr: lo, max_vaddr: hi, any: any }
+}
+
+/// Reserve and fill the PT_LOAD span at `bias`; returns the host mapping bounds.
+priv fn map_segments(bytes: [u8], phdrs: [Phdr], bias: u64) -> Result<(), LoadError>
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    let rng = segment_range(phdrs)
+    if !rng.any { return .Err(.BadSegment) }
+    let host_lo = hpage_down(rng.min_vaddr)
+    let host_hi = hpage_up(rng.max_vaddr)
+    // If the guest image starts at a non-16 KiB address, mapping starts at the enclosing
+    // 16 KiB page (hosts with 16 KiB pages cannot MAP_FIXED at 4 KiB granularity).
+    let map_addr = bias + host_lo
+    let map_len = host_hi - host_lo
+    let span_base = hpage_down(map_addr)
+    let span_end = hpage_up(map_addr + map_len)
+    let span_addr = span_base
+    let span_len = span_end - span_base
+    let r = lysis.ffi.Libc.mmap(span_addr, span_len, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON | 0x10, -1, 0)
+    if r == lysis.runtime.MAP_FAILED { return .Err(.MapFailed) }
+    for p in phdrs {
+        if p.p_type == PT_LOAD {
+            let dst = bias + p.p_vaddr
+            if p.p_filesz > 0 {
+                lysis.ffi.raw_write_from_slice(dst, bytes, p.p_offset, p.p_filesz)
+            }
+            if p.p_memsz > p.p_filesz {
+                lysis.ffi.raw_zero(dst + p.p_filesz, p.p_memsz - p.p_filesz)
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn pick_pie_base(phdrs: [Phdr], attempt: u64) -> u64 {
+    let rng = segment_range(phdrs)
+    let bases: [u64; 4] = [0x0000_5555_5554_0000, 0x0000_5555_5555_0000, 0x0000_5555_5556_0000, 0x0000_5555_5557_0000]
+    let b = bases[attempt & 3]
+    b - rng.min_vaddr
+}
+
+priv fn validate_entry(phdrs: [Phdr], entry: u64) -> bool {
+    for p in phdrs {
+        if p.p_type == PT_LOAD && (p.p_flags & PF_X) != 0 {
+            if entry >= p.p_vaddr && entry < p.p_vaddr + p.p_memsz { return true }
+        }
+    }
+    false
+}
+
+priv fn find_interp(bytes: [u8], phdrs: [Phdr]) -> Option<str> {
+    for p in phdrs {
+        if p.p_type == PT_INTERP && p.p_filesz > 0 {
+            let s = std.bytes.Bytes.with_capacity(p.p_filesz)
+            let i: u64 = 0
+            let stop = false
+            while i < p.p_filesz && !stop {
+                let c = bytes[p.p_offset + i]
+                if c == 0 { stop = true } else { s.push_byte(c) }
+                i += 1
+            }
+            let r = try { s.to_str()? } catch { std.Malformed { .. } => { return .None } }
+            return .Some(r)
+        }
+    }
+    .None
+}
+
+/// macOS arm64 cannot MAP_FIXED below 4 GiB (the __PAGEZERO region). When an ET_EXEC
+/// image sits at a low virtual address, relocate it to a high base and report the bias.
+priv fn map_exec_bias(bytes: [u8], phdrs: [Phdr]) -> Result<u64, LoadError>
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    let rng = segment_range(phdrs)
+    let bases: [u64; 4] = [0x0000_0008_0000_0000, 0x0000_1000_0000_0000, 0x0000_5555_5554_0000, 0x0000_7F00_0000_0000]
+    let attempt: u64 = 0
+    while attempt < 4 {
+        let base = bases[attempt]
+        if base >= rng.min_vaddr {
+            let bias = base - rng.min_vaddr
+            match map_segments(bytes, phdrs, bias) {
+                .Ok(()) => { return .Ok(bias) }
+                .Err(e) => { if e != .MapFailed { return .Err(e) } }
+            }
+        }
+        attempt += 1
+    }
+    .Err(.MapFailed)
+}
+
+/// Pick a free base by trying candidate PIE addresses with the real MAP_FIXED mmap.
+priv fn map_pie(bytes: [u8], phdrs: [Phdr]) -> Result<u64, LoadError>
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    let attempt: u64 = 0
+    while attempt < 4 {
+        let bias = pick_pie_base(phdrs, attempt)
+        match map_segments(bytes, phdrs, bias) {
+            .Ok(()) => { return .Ok(bias) }
+            .Err(e) => { if e != .MapFailed { return .Err(e) } }
+        }
+        attempt += 1
+    }
+    .Err(.MapFailed)
+}
+
+@overflow(wrap)
+priv fn push_stack_str(cursor: u64, s: str) -> u64 needs { std.Unsafe } {
+    let n = s.len()
+    let p = cursor - n - 1
+    let i: u64 = 0
+    while i < n {
+        lysis.ffi.raw_write_u8(p + i, s.byte(i))
+        i += 1
+    }
+    lysis.ffi.raw_write_u8(p + n, 0)
+    p
+}
+
+priv fn align_down16(a: u64) -> u64 {
+    a & 0xFFFF_FFFF_FFFF_FFF0
+}
+
+priv fn put_aux(cursor: u64, key: u64, val: u64) -> u64 needs { std.Unsafe } {
+    lysis.ffi.raw_write_u64(cursor, key)
+    lysis.ffi.raw_write_u64(cursor + 8, val)
+    cursor + 16
+}
+
+/// Build the Linux initial stack. Returns the final RSP (16-byte aligned).
+pub fn build_initial_stack(stack_base: u64, stack_len: u64, path: str, args: Vec<str>, phdr: u64, phnum: u64, entry: u64, interp_base: u64, random_bytes: u64) -> u64
+    needs { lysis.syscall.Host, std.Unsafe } {
+    let _ = random_bytes
+    let top = align_down16(stack_base + stack_len)
+    let cur = top - 16
+    let random_ptr = cur
+    // Caller may have written randomness at `random_bytes`; copy it into the reserved slot.
+    if random_bytes != 0 && random_bytes != random_ptr {
+        lysis.ffi.raw_copy(random_ptr, random_bytes, 16)
+    }
+    let execfn_ptr = push_stack_str(cur, path)
+    let plat_ptr = push_stack_str(execfn_ptr, "x86_64")
+    let argv = Vec.with_capacity<u64>(args.len() + 1)
+    let p0 = push_stack_str(plat_ptr, path)
+    argv.push(p0)
+    let c = p0
+    for a in args {
+        let p = push_stack_str(c, a)
+        argv.push(p)
+        c = p
+    }
+    // envp is empty (one NULL pointer entry).
+    let argc = 1 + args.len()
+    let naux: u64 = 18
+    let total_words = 1 + argc + 1 + 1 + naux * 2
+    let rsp = align_down16(c - total_words * 8)
+    let w = rsp
+    lysis.ffi.raw_write_u64(w, argc)
+    w += 8
+    for i in 0..argc {
+        lysis.ffi.raw_write_u64(w, argv[i])
+        w += 8
+    }
+    lysis.ffi.raw_write_u64(w, 0)
+    w += 8
+    lysis.ffi.raw_write_u64(w, 0) // envp terminator
+    w += 8
+    let uid = lysis.syscall.Host.getuid().to_u64()
+    let euid = lysis.syscall.Host.geteuid().to_u64()
+    let gid = lysis.syscall.Host.getgid().to_u64()
+    let egid = lysis.syscall.Host.getegid().to_u64()
+    let _ = uid
+    let _ = euid
+    let _ = gid
+    let _ = egid
+    w = put_aux(w, AT_PHDR, phdr)
+    w = put_aux(w, AT_PHENT, 56)
+    w = put_aux(w, AT_PHNUM, phnum)
+    w = put_aux(w, AT_PAGESZ, 4096)
+    w = put_aux(w, AT_BASE, interp_base)
+    w = put_aux(w, AT_FLAGS, 0)
+    w = put_aux(w, AT_ENTRY, entry)
+    w = put_aux(w, AT_UID, uid)
+    w = put_aux(w, AT_EUID, euid)
+    w = put_aux(w, AT_GID, gid)
+    w = put_aux(w, AT_EGID, egid)
+    w = put_aux(w, AT_PLATFORM, plat_ptr)
+    w = put_aux(w, AT_HWCAP, HWCAP_X86_64)
+    w = put_aux(w, AT_CLKTCK, 100)
+    w = put_aux(w, AT_SECURE, 0)
+    w = put_aux(w, AT_RANDOM, random_ptr)
+    w = put_aux(w, AT_EXECFN, execfn_ptr)
+    w = put_aux(w, AT_NULL, 0)
+    let _ = w
+    rsp
+}
+
+/// Load an ELF64 x86-64 image from bytes.
+pub fn load_elf_bytes(bytes: [u8], path: str, args: Vec<str>) -> LoadedImage needs { lysis.ffi.Libc, lysis.syscall.Host, std.sys.Fs, std.Unsafe } fails { LoadError } {
+    let h = parse_header(bytes)?
+    let phdrs = parse_phdrs(bytes, h)?
+    let bias: u64 = if h.e_type == ET_EXEC {
+        match map_segments(bytes, phdrs, 0) {
+            .Ok(()) => 0
+            .Err(e) => {
+                if e == .MapFailed {
+                    map_exec_bias(bytes, phdrs)?
+                } else {
+                    fail e
+                }
+            }
+        }
+    } else {
+        map_pie(bytes, phdrs)?
+    }
+    let main_entry = bias + h.e_entry
+    if !validate_entry(phdrs, h.e_entry) { fail .BadEntry }
+
+    let phdr: u64 = 0
+    let tls_addr: u64 = 0
+    let tls_filesz: u64 = 0
+    let tls_memsz: u64 = 0
+    let tls_align: u64 = 0
+    let has_phdr_seg = false
+    for p in phdrs {
+        if p.p_type == PT_PHDR { phdr = bias + p.p_vaddr; has_phdr_seg = true }
+        if p.p_type == PT_TLS {
+            tls_addr = bias + p.p_vaddr
+            tls_filesz = p.p_filesz
+            tls_memsz = p.p_memsz
+            tls_align = p.p_align
+        }
+    }
+    if !has_phdr_seg {
+        for p in phdrs {
+            if p.p_type == PT_LOAD && p.p_offset <= h.e_phoff && h.e_phoff < p.p_offset + p.p_filesz {
+                phdr = bias + p.p_vaddr + (h.e_phoff - p.p_offset)
+            }
+        }
+    }
+
+    let entry = main_entry
+    let interp_base: u64 = 0
+    let has_interp = false
+    match find_interp(bytes, phdrs) {
+        .Some(interp_path) => {
+            let ibytes = try { std.sys.Fs.read(interp_path)? } catch { std.sys.IoError { .. } => { fail .Io } }
+            let ih = parse_header(ibytes)?
+            if ih.e_type != ET_DYN { fail .BadInterp }
+            let iphdrs = parse_phdrs(ibytes, ih)?
+            let ibias = map_pie(ibytes, iphdrs)?
+            entry = ibias + ih.e_entry
+            interp_base = ibias
+            has_interp = true
+        }
+        .None => {}
+    }
+
+    let stack_base = lysis.ffi.Libc.mmap(0, STACK_BYTES, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    if stack_base == lysis.runtime.MAP_FAILED { fail .StackFailed }
+    // 16 random bytes for AT_RANDOM (host entropy; falls back to time-derived bytes).
+    let rand_page = lysis.ffi.Libc.mmap(0, HOST_PAGE, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let rand_ptr: u64 = 0
+    if rand_page != lysis.runtime.MAP_FAILED {
+        rand_ptr = rand_page
+        let got = try { lysis.syscall.Host.getentropy(rand_page, 16)? } catch { std.os.Errno { .. } => 0 }
+        let _ = got
+        if got != 0 {
+            let t = lysis.syscall.Host.getuid().to_u64()
+            let i: u64 = 0
+            while i < 16 { lysis.ffi.raw_write_u8(rand_ptr + i, ((t + i * 37) & 0xFF).to_u8()); i += 1 }
+        }
+    }
+    let rsp = build_initial_stack(stack_base, STACK_BYTES, path, args, phdr, h.e_phnum.to_u64(), main_entry, interp_base, rand_ptr)
+    if rand_ptr != 0 { lysis.ffi.Libc.munmap(rand_ptr, HOST_PAGE) }
+    let rng = segment_range(phdrs)
+    LoadedImage {
+        bias: bias
+        entry: entry
+        main_entry: main_entry
+        phdr: phdr
+        phnum: h.e_phnum.to_u64()
+        stack_base: stack_base
+        stack_len: STACK_BYTES
+        rsp: rsp
+        argc: 1 + args.len()
+        tls_addr: tls_addr
+        tls_filesz: tls_filesz
+        tls_memsz: tls_memsz
+        tls_align: tls_align
+        interp_base: interp_base
+        has_interp: has_interp
+        mapped_base: bias + hpage_down(rng.min_vaddr)
+        mapped_end: bias + hpage_up(rng.max_vaddr)
+    }
+}
+
+/// Load an ELF64 file from disk. `args` are program arguments after argv[0]=path.
+pub fn load_elf(path: str, args: Vec<str>) -> LoadedImage needs { lysis.ffi.Libc, lysis.syscall.Host, std.sys.Fs, std.Unsafe } fails { LoadError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => { fail .Io } }
+    load_elf_bytes(bytes, path, args)?
+}
+
+/// Build the initial guest Cpu state from a loaded image.
+pub fn init_cpu(img: LoadedImage) -> lysis.runtime.Cpu {
+    let cpu = lysis.runtime.Cpu.new()
+    cpu.set_rip(img.entry)
+    cpu.set_gpr(4, img.rsp)
+    cpu.set_rflags(0x202)
+    cpu.set_gpr(2, 0)
+    cpu
+}

@@ -1,0 +1,171 @@
+namespace lysis.tests
+
+priv fn sc_page() -> u64 needs { lysis.ffi.Libc } {
+    let p = lysis.ffi.Libc.mmap(0, 4096, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    if p == lysis.runtime.MAP_FAILED { 0 } else { p }
+}
+
+priv fn sc_put(page: u64, off: u64, s: str) -> u64 needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < s.len() {
+        lysis.ffi.raw_write_u8(page + off + i, s.byte(i))
+        i += 1
+    }
+    lysis.ffi.raw_write_u8(page + off + i, 0)
+    off
+}
+
+priv fn sc_call(mut st: lysis.syscall.SyscallState, mut cpu: lysis.runtime.Cpu, nr: u64, a0: u64, a1: u64, a2: u64) -> u64
+    needs { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+    lysis.syscall.dispatch(mut st, mut cpu, nr, a0, a1, a2, 0, 0, 0)
+}
+
+test "syscall getpid gettid getuid getgid" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        let pid = sc_call(mut st, mut cpu, 39, 0, 0, 0)
+        assert pid > 0
+        assert sc_call(mut st, mut cpu, 186, 0, 0, 0) == pid
+        assert sc_call(mut st, mut cpu, 102, 0, 0, 0) <= 100000
+        assert sc_call(mut st, mut cpu, 104, 0, 0, 0) <= 100000
+        assert sc_call(mut st, mut cpu, 218, 0x1234, 0, 0) == pid
+        assert st.clear_child_tid == 0x1234
+    }
+}
+
+test "syscall pipe write read and dup" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let page = sc_page()
+        assert page != 0
+        defer lysis.ffi.Libc.munmap(page, 4096)
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        assert sc_call(mut st, mut cpu, 22, page, 0, 0) == 0
+        let rfd = lysis.ffi.raw_read_u32(page).to_u64()
+        let wfd = lysis.ffi.raw_read_u32(page + 4).to_u64()
+        let d = sc_call(mut st, mut cpu, 32, wfd, 0, 0)
+        assert d > 0
+        let msg_off = sc_put(page, 32, "hello-syscall")
+        assert sc_call(mut st, mut cpu, 1, d, page + msg_off, 13) == 13
+        let r = sc_call(mut st, mut cpu, 0, rfd, page + 128, 13)
+        assert r == 13
+        assert lysis.ffi.raw_read_u8(page + 128) == 'h'
+        assert lysis.ffi.raw_read_u8(page + 139) == 'l'
+        assert sc_call(mut st, mut cpu, 3, d, 0, 0) == 0
+        assert sc_call(mut st, mut cpu, 3, rfd, 0, 0) == 0
+        assert sc_call(mut st, mut cpu, 3, wfd, 0, 0) == 0
+    }
+}
+
+test "syscall openat write read lseek fstat close unlink" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let page = sc_page()
+        assert page != 0
+        defer lysis.ffi.Libc.munmap(page, 4096)
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        let pid = sc_call(mut st, mut cpu, 39, 0, 0, 0)
+        let path = "/tmp/lysis-w112-${pid}.dat"
+        let poff = sc_put(page, 0, path)
+        // openat(AT_FDCWD, path, O_RDWR|O_CREAT|O_TRUNC, 0600)
+        let fd = lysis.syscall.dispatch(mut st, mut cpu, 257, lysis.syscall.lerr(100), page + poff, 0x242, 0x180, 0, 0)
+        assert fd > 2 && fd != lysis.syscall.lerr(20)
+        let data_off = sc_put(page, 128, "abcde")
+        assert sc_call(mut st, mut cpu, 1, fd, page + data_off, 5) == 5
+        assert sc_call(mut st, mut cpu, 8, fd, 0, 0) == 0
+        assert sc_call(mut st, mut cpu, 0, fd, page + 256, 5) == 5
+        assert lysis.ffi.raw_read_u8(page + 256) == 'a'
+        assert lysis.ffi.raw_read_u8(page + 260) == 'e'
+        let statbuf = page + 512
+        assert sc_call(mut st, mut cpu, 5, fd, statbuf, 0) == 0
+        assert lysis.ffi.raw_read_u64(statbuf + 48) == 5
+        assert (lysis.ffi.raw_read_u32(statbuf + 24) & 0xF000).to_u64() == 0x8000
+        assert sc_call(mut st, mut cpu, 3, fd, 0, 0) == 0
+        assert sc_call(mut st, mut cpu, 87, page + poff, 0, 0) == 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 257, lysis.syscall.lerr(100), page + poff, 0, 0, 0, 0) == lysis.syscall.lerr(2)
+    }
+}
+
+test "syscall mmap write read munmap and brk" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        let p = lysis.syscall.dispatch(mut st, mut cpu, 9, 0, 8192, 3, 0x22, lysis.syscall.lerr(1), 0)
+        assert p != 0 && p != lysis.syscall.lerr(12)
+        lysis.ffi.raw_write_u64(p + 16, 0x1122_3344_5566_7788)
+        assert lysis.ffi.raw_read_u64(p + 16) == 0x1122_3344_5566_7788
+        assert lysis.syscall.dispatch(mut st, mut cpu, 10, p, 8192, 3, 0, 0, 0) == 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 11, p, 8192, 0, 0, 0, 0) == 0
+        let b0 = lysis.syscall.dispatch(mut st, mut cpu, 12, 0, 0, 0, 0, 0, 0)
+        assert b0 > 0
+        let b1 = lysis.syscall.dispatch(mut st, mut cpu, 12, b0 + 4096, 0, 0, 0, 0, 0)
+        assert b1 == b0 + 4096
+    }
+}
+
+test "syscall uname clock_gettime getrandom nanosleep arch_prctl" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let page = sc_page()
+        assert page != 0
+        defer lysis.ffi.Libc.munmap(page, 4096)
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        assert sc_call(mut st, mut cpu, 63, page, 0, 0) == 0
+        assert lysis.ffi.raw_read_cstr(page, 64) == "Linux"
+        assert lysis.ffi.raw_read_cstr(page + 260, 64) == "x86_64"
+        assert sc_call(mut st, mut cpu, 228, 0, page + 512, 0) == 0
+        assert lysis.ffi.raw_read_u64(page + 512) > 0
+        assert sc_call(mut st, mut cpu, 318, page + 600, 16, 0) == 16
+        let nonce = lysis.ffi.raw_read_u64(page + 600) | lysis.ffi.raw_read_u64(page + 608)
+        assert nonce != 0 || lysis.ffi.raw_read_u64(page + 600) != 0 || lysis.ffi.raw_read_u64(page + 608) != 0
+        lysis.ffi.raw_write_u64(page + 640, 0)
+        lysis.ffi.raw_write_u64(page + 648, 1000000)
+        assert sc_call(mut st, mut cpu, 35, page + 640, 0, 0) == 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 158, 0x1002, 0xDEAD_BEEF, 0, 0, 0, 0) == 0
+        assert cpu.fs_base() == 0xDEAD_BEEF
+        assert lysis.syscall.dispatch(mut st, mut cpu, 158, 0x1003, page + 700, 0, 0, 0, 0) == 0
+        assert lysis.ffi.raw_read_u64(page + 700) == 0xDEAD_BEEF
+    }
+}
+
+test "syscall futex signal state affinity prlimit ioctl" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let page = sc_page()
+        assert page != 0
+        defer lysis.ffi.Libc.munmap(page, 4096)
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        lysis.ffi.raw_write_u32(page, 7)
+        let bad = lysis.syscall.dispatch(mut st, mut cpu, 202, page, 0, 8, 0, 0, 0)
+        assert bad == lysis.syscall.lerr(11)
+        // rt_sigaction: install handler into page+64, then query old into page+128.
+        lysis.ffi.raw_write_u64(page + 64, 0x401000)
+        lysis.ffi.raw_write_u64(page + 72, 0)
+        lysis.ffi.raw_write_u64(page + 80, 0x4)
+        lysis.ffi.raw_write_u64(page + 88, 0x402000)
+        assert lysis.syscall.dispatch(mut st, mut cpu, 13, 10, page + 64, 0, 8, 0, 0) == 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 13, 10, 0, page + 128, 8, 0, 0) == 0
+        assert lysis.ffi.raw_read_u64(page + 128) == 0x401000
+        assert lysis.ffi.raw_read_u64(page + 152) == 0x402000
+        assert lysis.syscall.dispatch(mut st, mut cpu, 14, 2, page + 160, page + 176, 8, 0, 0) == 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 131, 0, page + 192, 0, 0, 0, 0) == 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 204, 0, 8, page + 256, 0, 0, 0) == 8
+        assert lysis.ffi.raw_read_u8(page + 256) != 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 302, 0, 3, 0, page + 320, 0, 0) == 0
+        assert lysis.ffi.raw_read_u64(page + 320) > 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 16, 1, 0x5401, page + 384, 0, 0, 0) != 0
+        assert lysis.syscall.dispatch(mut st, mut cpu, 334, 0, 0, 0, 0, 0, 0) == lysis.syscall.lerr(38)
+    }
+}
+
+test "syscall exit_group sets exit state" {
+    provide { lysis.syscall.Host, lysis.ffi.Libc, std.Unsafe } {
+        let st = lysis.syscall.SyscallState.new()
+        let cpu = lysis.runtime.Cpu.new()
+        assert !st.is_exited()
+        assert lysis.syscall.dispatch(mut st, mut cpu, 231, 42, 0, 0, 0, 0, 0) == 0
+        assert st.is_exited()
+        assert st.exit_code == 42
+    }
+}
