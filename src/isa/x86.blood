@@ -128,6 +128,8 @@ pub enum Operand {
     // W1-2 additions (appended at end for EVEX registers)
     Zmm(u64)
     K(u8)
+    // W1-3 addition: MMX register operand (mm0..mm7)
+    Mm(u8)
 }
 
 /// x86 condition code (the low nibble of Jcc/CMOVcc/SETcc opcodes).
