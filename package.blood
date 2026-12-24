@@ -157,7 +157,7 @@ Package {
             "lysis_guest_thread_start",
             "lysis_mem_*",
             "lysis_host_*",
-            // Gate 3 graphics host glue (src/ffi/gfx_metal.m)
+            // Gate 3 graphics host glue (src/ffi/gfx_metal.c)
             "lysis_gfx_*",
             "lysis_win_SleepConditionVariableSRW",
             "lysis_win_SuspendThread",
@@ -221,7 +221,7 @@ Package {
             "lysis_win_setlocale",
             "lysis_win_rand_s",
         ]
-        common: Link { c_sources: ["src/ffi/host_platform.c", "src/ffi/win_mem.c", "src/ffi/dyn_glue.c", "src/ffi/gfx_metal.m"], frameworks: ["AppKit", "QuartzCore", "Metal", "CoreGraphics"] }
+        common: Link { c_sources: ["src/ffi/host_platform.c", "src/ffi/win_mem.c", "src/ffi/dyn_glue.c", "src/ffi/gfx_metal.c"] }
     }
     // W1-17 addition: verify.spec model checking and let/verify.property for tests.
     test_deps: [Dep { name: "verify", source: .Blood }]
