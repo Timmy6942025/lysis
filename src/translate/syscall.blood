@@ -49,8 +49,10 @@ priv fn emit_dyn_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: 
     if arm == 0 { return false }
     let x19 = armr(19)
     let x28 = armr(28)
-    for i in 0..16 {
-        lysis.emit.arm64.str_x(mut b, armr(i), x28, i * 8)
+    let i: u64 = 0
+    while i < 16 {
+        lysis.emit.arm64.stp_x(mut b, armr(i), armr(i + 1), x28, (i * 8).to_i64())
+        i += 2
     }
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     lysis.emit.arm64.mov_reg_x(mut b, armr(20), armr(30))
@@ -60,8 +62,10 @@ priv fn emit_dyn_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: 
     lysis.emit.arm64.blr(mut b, armr(16))
     lysis.emit.arm64.mov_reg_x(mut b, armr(30), armr(20))
     lysis.translate.sse.emit_v_prologue(mut b)
-    for i in 0..16 {
-        lysis.emit.arm64.ldr_x(mut b, armr(i), x28, i * 8)
+    let i: u64 = 0
+    while i < 16 {
+        lysis.emit.arm64.ldp_x(mut b, armr(i), armr(i + 1), x28, (i * 8).to_i64())
+        i += 2
     }
     lysis.emit.arm64.mov_imm_x(mut b, armr(1), insn.rip + insn.len.to_u64())
     lysis.emit.arm64.ldr_x(mut b, armr(11), x28, lysis.runtime.OFF_RFLAGS)
@@ -81,8 +85,10 @@ priv fn emit_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysi
     let x28 = armr(28)
     let x19 = armr(19)
     // Spill the live guest register file so the kernel call cannot clobber it.
-    for i in 0..16 {
-        lysis.emit.arm64.str_x(mut b, armr(i), x28, i * 8)
+    let i: u64 = 0
+    while i < 16 {
+        lysis.emit.arm64.stp_x(mut b, armr(i), armr(i + 1), x28, (i * 8).to_i64())
+        i += 2
     }
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     if nr == 0 || nr == 1 {

@@ -277,8 +277,10 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
     let x4 = rx(4)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), fall)
     lysis.emit.arm64.str_x_pre(mut b, rx(16), x4, -8)
-    for i in 0..16 {
-        lysis.emit.arm64.str_x(mut b, rx(i), x28, i * 8)
+    let i: u64 = 0
+    while i < 16 {
+        lysis.emit.arm64.stp_x(mut b, rx(i), rx(i + 1), x28, (i * 8).to_i64())
+        i += 2
     }
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     lysis.emit.arm64.mov_reg_x(mut b, x20, rx(30))
@@ -288,8 +290,10 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
     lysis.emit.arm64.blr(mut b, rx(16))
     lysis.emit.arm64.mov_reg_x(mut b, rx(30), x20)
     lysis.translate.sse.emit_v_prologue(mut b)
-    for i in 0..16 {
-        lysis.emit.arm64.ldr_x(mut b, rx(i), x28, i * 8)
+    let i: u64 = 0
+    while i < 16 {
+        lysis.emit.arm64.ldp_x(mut b, rx(i), rx(i + 1), x28, (i * 8).to_i64())
+        i += 2
     }
     lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
     lysis.emit.arm64.msr_nzcv(mut b, x19)
