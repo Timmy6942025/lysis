@@ -78,10 +78,11 @@ static int bench_main(void) {
   }
   u64 t0 = 0;
   float total = 0.0f;
-  const int warm = 8;
+  volatile int warm = 8;
   for (int r = 0; r < warm + DOT_REPS; r++) {
     if (r == warm) t0 = avx2_now_ns();
-    total += run_once();
+    float v = run_once();
+    if (r >= warm) total += v;
   }
   u64 t1 = avx2_now_ns();
   u32 bits = 0;

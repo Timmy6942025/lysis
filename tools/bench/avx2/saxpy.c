@@ -53,7 +53,7 @@ static int bench_main(void) {
     Y[i] = (float)((seed >> 8) & 0xFFFF) * 0.001f;
   }
   u64 t0 = 0;
-  const int warm = 8;
+  volatile int warm = 8;
   for (int r = 0; r < warm + SAXPY_REPS; r++) {
     if (r == warm) t0 = avx2_now_ns();
     run_once(A);

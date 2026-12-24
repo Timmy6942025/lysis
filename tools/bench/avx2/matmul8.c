@@ -63,7 +63,7 @@ static int bench_main(void) {
     C[i] = 0.0f;
   }
   u64 t0 = 0;
-  const int warm = 1024;
+  volatile int warm = 1024;
   for (int r = 0; r < warm + MM_REPS; r++) {
     if (r == warm) t0 = avx2_now_ns();
     run_once();

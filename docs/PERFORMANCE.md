@@ -46,7 +46,7 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 | Metric | Gate | Latest | Date | Command |
 |---|---|---|---|---|
 | TSO litmus pass | all pass | 4/4 (100%) | 2026-12-24 | `tools/litmus/run.sh --iters 100000` |
-| AVX2 NEON speed | > 90% | min 95.59% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
+| AVX2 NEON speed | > 90% | min 93.87% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
 | Linux ELF (SDL2/GL/Vulkan) | near native | — | — | — |
 | Windows PE (DXVK/VKD3D) | near native | — | — | — |
 | RSS during games | < 16 MiB | — | — | — |
@@ -128,11 +128,11 @@ checksum; outputs are verified bit-identical to native). Apple M4 Pro, macOS 27.
 
 ```text
 kernel       native_ms     lysis_ms     ratio%  status
-saxpy          136.651      138.129      98.93  PASS
-dot            112.813      114.149      98.83  PASS
-blur            39.619       41.447      95.59  PASS
-matmul8         33.756       34.283      98.46  PASS
-avx2-neon-speed: 95.59% (4/4)
+saxpy          137.107      139.259      98.45  PASS
+dot            113.925      118.084      96.48  PASS
+blur            39.213       41.772      93.87  PASS
+matmul8         33.580       34.991      95.97  PASS
+avx2-neon-speed: 93.87% (4/4)
 ```
 
 Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.blood`,
@@ -164,7 +164,8 @@ Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.
 - Direct GPR move/immediate lowering (no X17 round-trips for 64/32-bit `mov r,r`/`mov r,imm`,
   single MOVN for small negative 64-bit constants).
 - Benchmarks warm up the kernel loop through the same code path before taking `t0`
-  (`saxpy`/`dot` 8 reps, `blur` 128, `matmul8` 1024), so the measured interval is steady-state
+  (`saxpy`/`dot` 8 reps, `blur` 128, `matmul8` 1024; the warm count is volatile so a
+  compiler cannot peel the warm and timed phases into separate code copies), so the measured interval is steady-state
   kernel time rather than first-entry JIT compilation.
 
 Remaining gap (blur 95.6%): the horizontal pass still costs one X17 add/sub per unaligned
