@@ -86,7 +86,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
             }
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
-        } else if off > 0 && buf.remaining() < 1536 {
+        } else if off > 0 && buf.remaining() < 2048 {
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else {
@@ -103,6 +103,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
                         st.fl_pending = false
                     } else if insn.op == .Jcc && !lysis.translate.int.can_fast_jcc(insn.cc, st) {
                         lysis.translate.int.flush_pending_lazy(mut buf, mut st)
+                    } else if insn.op == .Setcc && lysis.translate.int.can_fast_cc(insn.cc, st) {
                     } else {
                         lysis.translate.int.flush_pending(mut buf, mut st)
                     }
