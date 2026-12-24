@@ -19,6 +19,24 @@ pub const FAULT_BAD_TARGET: u8 = 4
 pub const FAULT_CODE_FULL: u8 = 5
 pub const FAULT_SLOTS_FULL: u8 = 6
 
+/// W2-9: blocks executed between forced returns to the runtime loop. Each chained block
+/// exit decrements the counter (no flags touched); at zero it returns to the runtime so
+/// step limits, hotness accounting and Tier-2 promotion still fire.
+pub const CHAIN_BUDGET: u64 = 1024
+/// W2-9: capacity of the pending chain-edge table (3 u64 words per entry).
+pub const PENDING_CAP: u64 = 1024
+/// W2-9: Tier-2 compiled region layout (prologue: mov x28,x0 + 16 ldr + ldr nzcv + msr).
+pub const T2_BODY_OFF: u64 = 76
+
+/// W2-9 end-kind codes stored in metadata for deferred chain patching.
+pub const END_OTHER: u32 = 0
+pub const END_JUMP: u32 = 1
+pub const END_BRANCH: u32 = 2
+pub const END_CALL: u32 = 3
+pub const END_RET: u32 = 4
+pub const END_INDIRECT: u32 = 5
+pub const END_HALT: u32 = 6
+
 @derive(Copy)
 pub struct Slot {
     rip: u64
@@ -69,14 +87,21 @@ pub struct Runtime {
     pub hot_blocks: u64
     pub evictions: u64
     pub chain_hits: u64
+    // W2-9: shared stub addresses inside the reserved prefix of the code cache.
+    pub exit_stub_pc: u64
+    pub ret_stub_pc: u64
+    pub ibtc_stub_pc: u64
+    // W2-9: pending chain edges waiting for their target block to be translated.
+    pub pending: Region
 }
 
-pub fn Runtime.open() -> Option<Runtime> needs { lysis.ffi.Libc } {
+pub fn Runtime.open() -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
     Runtime.open_with(CACHE_DEFAULT_CODE_BYTES, META_DEFAULT_SLOTS, IBTC_DEFAULT_ENTRIES)
 }
 
-pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) -> Option<Runtime> needs { lysis.ffi.Libc } {
-    let .Some(cache) = Cache.open(CacheConfig { code_bytes: code_bytes }) else { return .None }
+pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
+    let .Some(cache0) = Cache.open(CacheConfig { code_bytes: code_bytes }) else { return .None }
+    let cache = cache0
     let .Some(meta) = Meta.open(meta_slots) else {
         Cache.close(cache)
         return .None
@@ -86,18 +111,363 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
         Meta.close(meta)
         return .None
     }
-    .Some(Runtime {
-        cache: cache
-        meta: meta
-        ibtc: ibtc
-        blocks: 0
-        hot_blocks: 0
-        evictions: 0
-        chain_hits: 0
-    })
+    let .Some(pending) = alloc_data(PENDING_CAP * 24) else {
+        Ibtc.close(ibtc)
+        Meta.close(meta)
+        Cache.close(cache)
+        return .None
+    }
+    match install_stubs(mut cache, ibtc) {
+        .Some(stubs) => .Some(Runtime {
+            cache: cache
+            meta: meta
+            ibtc: ibtc
+            blocks: 0
+            hot_blocks: 0
+            evictions: 0
+            chain_hits: 0
+            exit_stub_pc: stubs.exit_pc
+            ret_stub_pc: stubs.ret_pc
+            ibtc_stub_pc: stubs.ibtc_pc
+            pending: pending
+        })
+        .None => {
+            free_region(pending)
+            Ibtc.close(ibtc)
+            Meta.close(meta)
+            Cache.close(cache)
+            .None
+        }
+    }
+}
+
+@derive(Copy)
+priv struct StubAddrs {
+    exit_pc: u64
+    ret_pc: u64
+    ibtc_pc: u64
+}
+
+/// Shared exit stub: sync guest GPRs/V regs/NZCV/RIP to the Cpu, pop the block frame and
+/// return to the runtime (X0 = next guest RIP).
+priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
+    let x28 = lysis.isa.arm64.r(28)
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(i), x28, i * 8)
+    }
+    lysis.translate.sse.emit_v_epilogue(mut b)
+    lysis.emit.arm64.mrs_nzcv(mut b, lysis.isa.arm64.r(17))
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(17), x28, OFF_NZCV)
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(16), x28, OFF_RIP)
+    lysis.emit.arm64.mov_reg_x(mut b, lysis.isa.arm64.r(0), lysis.isa.arm64.r(16))
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, x28, lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Shared frame-return stub: pop the block frame and return to the runtime. Used as the
+/// final `ret` of a Tier-2 region whose own epilogue already synced the guest state.
+priv fn emit_ret_stub(mut b: lysis.emit.CodeBuf) {
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(28), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Shared inline IBTC probe for guest ret / indirect jumps and calls: X16 = guest RIP,
+/// X28 = Cpu pointer, guest state live in X0..X15. On a hit it branches straight to the
+/// target block body; on a miss it falls back to the exit stub. Clobbers X17/X19/X20
+/// (saved in the host frame).
+priv fn emit_ibtc_stub(mut b: lysis.emit.CodeBuf, ibtc: Ibtc, stub_off: u64) {
+    let x16 = lysis.isa.arm64.r(16)
+    let x17 = lysis.isa.arm64.r(17)
+    let x19 = lysis.isa.arm64.r(19)
+    let x20 = lysis.isa.arm64.r(20)
+    let x28 = lysis.isa.arm64.r(28)
+    lysis.emit.arm64.mrs_nzcv(mut b, x19)
+    lysis.emit.arm64.str_x(mut b, x19, x28, OFF_TMP_NZCV)
+    lysis.emit.arm64.mov_imm_x(mut b, x19, ibtc.data.base)
+    lysis.emit.arm64.lsr_imm_x(mut b, x17, x16, 12)
+    lysis.emit.arm64.eor_reg_x(mut b, x17, x16, x17)
+    lysis.emit.arm64.mov_imm_x(mut b, x20, ibtc.entries - 1)
+    lysis.emit.arm64.and_reg_x(mut b, x17, x17, x20)
+    lysis.emit.arm64.lsl_imm_x(mut b, x17, x17, 4)
+    lysis.emit.arm64.add_reg_x(mut b, x17, x19, x17)
+    lysis.emit.arm64.ldr_x(mut b, x20, x17, 0)
+    lysis.emit.arm64.cmp_reg_x(mut b, x20, x16)
+    let ne_at = lysis.emit.CodeBuf.len(b)
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
+    lysis.emit.arm64.ldr_x(mut b, x20, x17, 8)
+    lysis.emit.arm64.cbz_x_here(mut b, x20, 16)
+    lysis.emit.arm64.ldr_x(mut b, x19, x28, OFF_TMP_NZCV)
+    lysis.emit.arm64.msr_nzcv(mut b, x19)
+    lysis.emit.arm64.br(mut b, x20)
+    let miss = lysis.emit.CodeBuf.len(b)
+    lysis.emit.arm64.b_cond_patch(mut b, ne_at, lysis.isa.arm64.Cond.Ne, miss)
+    lysis.emit.arm64.ldr_x(mut b, x19, x28, OFF_TMP_NZCV)
+    lysis.emit.arm64.msr_nzcv(mut b, x19)
+    let pos = lysis.emit.CodeBuf.len(b)
+    lysis.emit.arm64.b_here(mut b, -(stub_off.to_i64() + pos.to_i64()))
+}
+
+priv fn install_stubs(mut cache: Cache, ibtc: Ibtc) -> Option<StubAddrs> needs { lysis.ffi.Libc, std.Unsafe } {
+    let eb = lysis.emit.CodeBuf.new()
+    emit_exit_stub(mut eb)
+    let exit_len = lysis.emit.CodeBuf.len(eb)
+    let fb = lysis.emit.CodeBuf.new()
+    emit_ret_stub(mut fb)
+    let ret_len = lysis.emit.CodeBuf.len(fb)
+    let ib = lysis.emit.CodeBuf.new()
+    emit_ibtc_stub(mut ib, ibtc, exit_len + ret_len)
+    let total = exit_len + ret_len + lysis.emit.CodeBuf.len(ib)
+    if total > cache.mem.len {
+        return .None
+    }
+    Cache.write_block(cache, 0, eb)
+    Cache.write_block(cache, exit_len, fb)
+    Cache.write_block(cache, exit_len + ret_len, ib)
+    if !Cache.reserve_prefix(mut cache, total) {
+        return .None
+    }
+    .Some(StubAddrs { exit_pc: cache.mem.base, ret_pc: cache.mem.base + exit_len, ibtc_pc: cache.mem.base + exit_len + ret_len })
+}
+
+priv fn end_code(e: lysis.ir.EndKind) -> u32 {
+    match e {
+        .Jump(_) => END_JUMP
+        .Branch(_, _) => END_BRANCH
+        .Call(_, _) => END_CALL
+        .Ret => END_RET
+        .IndirectJump => END_INDIRECT
+        .IndirectCall => END_INDIRECT
+        .Halt => END_HALT
+        .Fallthrough => END_OTHER
+    }
+}
+
+/// W2-9: target block body host address for guest RIP `rip` (0 when not translated).
+priv fn block_body(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
+    match rt.meta.find_slot(rip) {
+        .Some(s) => {
+            let hp = rt.meta.host_pc(s)
+            if hp == 0 { 0 } else { hp + rt.meta.body_off(s) }
+        }
+        .None => 0
+    }
+}
+
+priv fn patch_slot_to(rt: Runtime, slot: u64, off: u64, target_pc: u64) -> bool needs { lysis.ffi.Libc, std.Unsafe } {
+    if off == 0 || target_pc == 0 {
+        return false
+    }
+    let hp = rt.meta.host_pc(slot)
+    if hp == 0 {
+        return false
+    }
+    Cache.patch_b(rt.cache, hp - rt.cache.mem.base + off, target_pc)
+}
+
+priv fn patch_for_rip(rt: Runtime, slot: u64, off: u64, rip: u64) -> bool needs { lysis.ffi.Libc, std.Unsafe } {
+    patch_slot_to(rt, slot, off, block_body(rt, rip))
+}
+
+/// W2-9: remember an edge that could not be patched yet (target not translated).
+priv fn pending_add(rt: Runtime, target_rip: u64, slot: u64, off: u64) needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < PENDING_CAP {
+        let base = i * 24
+        let r = read_u64(rt.pending, base)
+        if r == 0 {
+            write_u64(rt.pending, base, target_rip)
+            write_u64(rt.pending, base + 8, slot)
+            write_u64(rt.pending, base + 16, off)
+            return
+        }
+        if r == target_rip && read_u64(rt.pending, base + 8) == slot && read_u64(rt.pending, base + 16) == off {
+            return
+        }
+        i += 1
+    }
+}
+
+/// W2-9: drop every pending edge (used when the code ring wraps and metadata is cleared).
+priv fn pending_clear(rt: Runtime) needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < PENDING_CAP {
+        write_u64(rt.pending, i * 24, 0)
+        i += 1
+    }
+}
+
+/// W2-9: patch every pending edge whose target is the just-installed `rip`.
+priv fn pending_flush(mut rt: Runtime, rip: u64) needs { lysis.ffi.Libc, std.Unsafe } {
+    let body = block_body(rt, rip)
+    if body == 0 {
+        return
+    }
+    let i: u64 = 0
+    while i < PENDING_CAP {
+        let base = i * 24
+        if read_u64(rt.pending, base) == rip {
+            let s = read_u64(rt.pending, base + 8)
+            let off = read_u64(rt.pending, base + 16)
+            let _ = patch_slot_to(rt, s, off, body)
+            write_u64(rt.pending, base, 0)
+        }
+        i += 1
+    }
+}
+
+/// W2-9: record patch metadata for a freshly installed block and wire every edge whose
+/// target is already translated (self loops, backward branches, calls into known blocks);
+/// edges to not-yet-translated targets go on the pending list.
+priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis.ffi.Libc, std.Unsafe } {
+    let ek = end_code(blk.end)
+    let tgt: u64 = match blk.end {
+        .Jump(t) => t
+        .Branch(t, _) => t
+        .Call(t, _) => t
+        _ => 0
+    }
+    let fall: u64 = match blk.end {
+        .Branch(_, f) => f
+        .Call(_, f) => f
+        _ => 0
+    }
+    rt.meta.set_patch(slot, blk.body_at.to_u64(), blk.exit_at.to_u64(), blk.taken_at.to_u64(), ek, tgt, fall)
+    let exit_off = blk.exit_at.to_u64()
+    let taken_off = blk.taken_at.to_u64()
+    if ek == END_RET || ek == END_INDIRECT {
+        let _ = patch_slot_to(rt, slot, exit_off, rt.ibtc_stub_pc)
+    } else if ek == END_JUMP || ek == END_CALL {
+        if exit_off != 0 && tgt != 0 && !patch_for_rip(rt, slot, exit_off, tgt) {
+            pending_add(rt, tgt, slot, exit_off)
+        }
+    } else if ek == END_BRANCH {
+        if taken_off != 0 && tgt != 0 && !patch_for_rip(rt, slot, taken_off, tgt) {
+            pending_add(rt, tgt, slot, taken_off)
+        }
+        if exit_off != 0 && fall != 0 && !patch_for_rip(rt, slot, exit_off, fall) {
+            pending_add(rt, fall, slot, exit_off)
+        }
+    } else if ek == END_OTHER && blk.fall_rip != 0 {
+        if exit_off != 0 && !patch_for_rip(rt, slot, exit_off, blk.fall_rip) {
+            pending_add(rt, blk.fall_rip, slot, exit_off)
+        }
+    }
+    pending_flush(mut rt, blk.guest_rip)
+}
+
+/// W2-9: Tier-2 promotion. Compile the hot loop region at `rip` and redirect the block's
+/// body entry to it (runtime entries keep the Tier-1 prologue frame; chained entries land
+/// on the same body). The compiled region's final `ret` is redirected to the shared exit
+/// stub so it returns to the runtime with the frame popped. Returns bytes added (0 = none).
+priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf) -> u64
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    // Prefer compiling from the loop header when this block ends on a backward edge.
+    let cslot = slot
+    let crisp = rip
+    let ek = rt.meta.end_kind(slot)
+    let tgt = rt.meta.tgt(slot)
+    if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < rip {
+        match rt.meta.find_slot(tgt) {
+            .Some(hs) => {
+                if rt.meta.host_pc(hs) != 0 {
+                    cslot = hs
+                    crisp = tgt
+                }
+            }
+            .None => {}
+        }
+    }
+    // Window past the hot address (bounded to 512 bytes), then try growing region lengths
+    // so the CFG covers a whole loop without dragging in unrelated blocks past it.
+    let raw: [u8; 512] = [0; 512]
+    let got: u64 = 0
+    let src: [u8] = raw[0..0]
+    if has_code {
+        if crisp < base_rip || crisp >= base_rip + code.len() {
+            return 0
+        }
+        src = code[crisp - base_rip..code.len()]
+        got = std.num.min(src.len(), 512u64)
+    } else {
+        let page_left = 4096 - (crisp & 4095)
+        let n = std.num.min(page_left, 512u64)
+        if n < 4 {
+            return 0
+        }
+        got = read_bytes_upto(crisp, mut raw, n)
+        src = raw[0..got]
+    }
+    if got < 4 {
+        return 0
+    }
+    // Pass 1: find a length whose CFG has a loop (preferred).
+    let pick: u64 = 0
+    let pick_loop = false
+    let pick_any: u64 = 0
+    let sizes: [u64; 3] = [128, 256, 512]
+    let si: u64 = 0
+    while si < 3 && pick == 0 {
+        let l = std.num.min(sizes[si], got)
+        if l >= 4 {
+            let sub = src[0..l]
+            let info = lysis.opt.codegen.compile(sub, crisp, mut buf)
+            if info.ok && info.code_len >= 4 {
+                if info.has_loop {
+                    pick = l
+                    pick_loop = true
+                } else if pick_any == 0 {
+                    pick_any = l
+                }
+            }
+        }
+        si += 1
+    }
+    if pick == 0 {
+        pick = pick_any
+    }
+    if pick == 0 {
+        return 0
+    }
+    let final_sub = src[0..pick]
+    let finfo = lysis.opt.codegen.compile(final_sub, crisp, mut buf)
+    if !finfo.ok || finfo.code_len < 4 {
+        return 0
+    }
+    install_tier2(mut rt, cslot, finfo.code_len, buf)
+}
+
+priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.CodeBuf) -> u64
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    if Cache.would_wrap(rt.cache, clen) {
+        return 0
+    }
+    let old_host = rt.meta.host_pc(slot)
+    let body_off = rt.meta.body_off(slot)
+    if old_host == 0 || body_off == 0 {
+        return 0
+    }
+    match rt.cache.alloc_block(clen, slot) {
+        .Some(al) => {
+            Cache.write_block(rt.cache, al.code_off, buf)
+            // Keep guest X0 (RAX): turn the epilogue's `mov x0, x16` into a skip-over nop so
+            // chained exits through the IBTC stub preserve live guest state in X0..X15.
+            let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - 8, al.host_pc + clen - 4)
+            let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - 4, rt.ibtc_stub_pc)
+            Cache.patch_b_force(rt.cache, (old_host - rt.cache.mem.base) + body_off, al.host_pc + T2_BODY_OFF)
+            clen
+        }
+        .None => 0
+    }
 }
 
 pub fn Runtime.close(rt: Runtime) needs { lysis.ffi.Libc } {
+    free_region(rt.pending)
     Ibtc.close(rt.ibtc)
     Meta.close(rt.meta)
     Cache.close(rt.cache)
@@ -205,7 +575,7 @@ priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool,
     }
 }
 
-priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, mut cpu: Cpu, max_steps: u64) -> RunResult
+priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, mut cpu: Cpu, max_steps: u64, allow_tier2: bool) -> RunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
     let stack: Region = Region { base: 0, len: 0 }
     let have_stack = false
@@ -271,6 +641,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                                 let gen = rt.cache.wrap()
                                 let _ = rt.meta.clear_generation(gen.to_u32())
                                 rt.ibtc.clear()
+                                pending_clear(rt)
                                 evictions += 1
                             }
                             match rt.meta.reserve(rip, clen.to_u32()) {
@@ -279,7 +650,8 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                                         .Some(al) => {
                                             Cache.write_block(rt.cache, al.code_off, buf)
                                             rt.meta.set_host(s, al.host_pc)
-                                            rt.ibtc.put(rip, al.host_pc)
+                                            rt.ibtc.put(rip, al.host_pc + blk.body_at.to_u64())
+                                            arm_block(mut rt, s, blk)
                                             slot = s
                                             host = al.host_pc
                                             have = true
@@ -310,55 +682,40 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 }
             }
             if running && have {
+                cpu.words[W_CHAIN_BUDGET] = CHAIN_BUDGET
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
-                steps += 1
+                let rem = cpu.words[W_CHAIN_BUDGET]
+                let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
+                steps += elapsed
                 cpu.set_rip(next)
-                let h = rt.meta.bump_hotness(slot)
-                if h == HOT_THRESHOLD + 1 {
+                let h_old = rt.meta.hotness(slot)
+                let h_new = rt.meta.bump_hotness_n(slot, elapsed)
+                if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
                     hot_blocks += 1
+                    if allow_tier2 {
+                        let t2len = maybe_tier2(mut rt, slot, rip, code, base_rip, has_code, mut buf)
+                        if t2len != 0 {
+                            code_bytes += t2len
+                            blocks += 1
+                        }
+                    }
                 }
                 chain_ok = false
                 if next != HALT_RIP {
-                    let succ = rt.meta.successor_get(slot, next)
-                    if succ.host_pc != 0 {
-                        chain_ok = true
-                        chain_rip = next
-                        chain_host = succ.host_pc
-                        chain_slot = succ.slot
-                    } else {
-                        match rt.ibtc.lookup(next) {
-                            .Some(ih) => {
-                                match rt.meta.find_slot(next) {
-                                    .Some(s2) => {
-                                        if rt.meta.host_pc(s2) != 0 {
-                                            rt.meta.successor_set(slot, next, ih, s2)
-                                            chain_ok = true
-                                            chain_rip = next
-                                            chain_host = ih
-                                            chain_slot = s2
-                                        }
-                                    }
-                                    .None => {}
-                                }
-                            }
-                            .None => {
-                                match rt.meta.find_slot(next) {
-                                    .Some(s2) => {
-                                        let h2 = rt.meta.host_pc(s2)
-                                        if h2 != 0 {
-                                            rt.ibtc.put(next, h2)
-                                            rt.meta.successor_set(slot, next, h2, s2)
-                                            chain_ok = true
-                                            chain_rip = next
-                                            chain_host = h2
-                                            chain_slot = s2
-                                        }
-                                    }
-                                    .None => {}
-                                }
+                    match rt.meta.find_slot(next) {
+                        .Some(s2) => {
+                            let h2 = rt.meta.host_pc(s2)
+                            if h2 != 0 {
+                                rt.meta.successor_set(slot, next, h2, s2)
+                                chain_ok = true
+                                chain_rip = next
+                                chain_host = h2
+                                chain_slot = s2
                             }
                         }
+                        .None => {}
                     }
+                    let _ = rt.ibtc.lookup(next)
                 }
             }
         }
@@ -390,7 +747,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
 pub fn run_snippet_in(mut rt: Runtime, code: [u8], base_rip: u64, mut cpu: Cpu, max_steps: u64) -> RunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
     cpu.set_rip(base_rip)
-    run_kernel(mut rt, code, base_rip, true, mut cpu, max_steps)
+    run_kernel(mut rt, code, base_rip, true, mut cpu, max_steps, false)
 }
 
 /// Run from the current `cpu.rip()`, fetching guest bytes directly from host memory
@@ -398,7 +755,7 @@ pub fn run_snippet_in(mut rt: Runtime, code: [u8], base_rip: u64, mut cpu: Cpu, 
 pub fn run_in(mut rt: Runtime, mut cpu: Cpu, max_steps: u64) -> RunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
     let none: [u8] = [0]
-    run_kernel(mut rt, none, 0, false, mut cpu, max_steps)
+    run_kernel(mut rt, none, 0, false, mut cpu, max_steps, false)
 }
 
 /// Run from `cpu.rip()` with an ephemeral default runtime.
@@ -531,6 +888,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                                 let gen = rt.cache.wrap()
                                 let _ = rt.meta.clear_generation(gen.to_u32())
                                 rt.ibtc.clear()
+                                pending_clear(rt)
                                 evictions += 1
                             }
                             match rt.meta.reserve(rip, clen.to_u32()) {
@@ -542,7 +900,8 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                                             }
                                             Cache.write_block(rt.cache, al.code_off, buf)
                                             rt.meta.set_host(s, al.host_pc)
-                                            rt.ibtc.put(rip, al.host_pc)
+                                            rt.ibtc.put(rip, al.host_pc + blk.body_at.to_u64())
+                                            arm_block(mut rt, s, blk)
                                             slot = s
                                             host = al.host_pc
                                             have = true
@@ -582,8 +941,11 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                 if trace {
                     trace_line(true, "CALL rip=$rip host_off=${host - rt.cache.mem.base}\n")
                 }
+                cpu.words[W_CHAIN_BUDGET] = CHAIN_BUDGET
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
-                steps += 1
+                let rem = cpu.words[W_CHAIN_BUDGET]
+                let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
+                steps += elapsed
                 cpu.set_rip(next)
                 if cpu.syscall_pending() != 0 {
                     cpu.set_syscall_pending(0)
@@ -592,52 +954,32 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                         running = false
                     }
                 }
-                let h = rt.meta.bump_hotness(slot)
-                if h == HOT_THRESHOLD + 1 {
+                let h_old = rt.meta.hotness(slot)
+                let h_new = rt.meta.bump_hotness_n(slot, elapsed)
+                if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
                     hot_blocks += 1
+                    let t2len = maybe_tier2(mut rt, slot, rip, code_empty(), 0, false, mut buf)
+                    if t2len != 0 {
+                        code_bytes += t2len
+                        blocks += 1
+                    }
                 }
                 chain_ok = false
                 if next != HALT_RIP && running {
-                    let succ = rt.meta.successor_get(slot, next)
-                    if succ.host_pc != 0 {
-                        chain_ok = true
-                        chain_rip = next
-                        chain_host = succ.host_pc
-                        chain_slot = succ.slot
-                    } else {
-                        match rt.ibtc.lookup(next) {
-                            .Some(ih) => {
-                                match rt.meta.find_slot(next) {
-                                    .Some(s2) => {
-                                        if rt.meta.host_pc(s2) != 0 {
-                                            rt.meta.successor_set(slot, next, ih, s2)
-                                            chain_ok = true
-                                            chain_rip = next
-                                            chain_host = ih
-                                            chain_slot = s2
-                                        }
-                                    }
-                                    .None => {}
-                                }
-                            }
-                            .None => {
-                                match rt.meta.find_slot(next) {
-                                    .Some(s2) => {
-                                        let h2 = rt.meta.host_pc(s2)
-                                        if h2 != 0 {
-                                            rt.ibtc.put(next, h2)
-                                            rt.meta.successor_set(slot, next, h2, s2)
-                                            chain_ok = true
-                                            chain_rip = next
-                                            chain_host = h2
-                                            chain_slot = s2
-                                        }
-                                    }
-                                    .None => {}
-                                }
+                    match rt.meta.find_slot(next) {
+                        .Some(s2) => {
+                            let h2 = rt.meta.host_pc(s2)
+                            if h2 != 0 {
+                                rt.meta.successor_set(slot, next, h2, s2)
+                                chain_ok = true
+                                chain_rip = next
+                                chain_host = h2
+                                chain_slot = s2
                             }
                         }
+                        .None => {}
                     }
+                    let _ = rt.ibtc.lookup(next)
                 }
             }
         }

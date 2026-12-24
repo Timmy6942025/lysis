@@ -29,6 +29,12 @@ pub struct TrState {
     pub cond_at: u64
     pub cond: lysis.isa.arm64.Cond
     pub cond_target: u64
+    // W2-9 additions: taken-path chain slot and budget slow-path slots (0 = unused).
+    pub taken_at: u64
+    pub slow_a: u64
+    pub slow_b: u64
+    pub chain_fall: bool
+    pub fall_rip: u64
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -50,9 +56,16 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
         cond_at: 0
         cond: lysis.isa.arm64.Cond.Eq
         cond_target: 0
+        taken_at: 0
+        slow_a: 0
+        slow_b: 0
+        chain_fall: false
+        fall_rip: 0
     }
     emit_prologue(mut buf)
     lysis.translate.sse.emit_v_prologue(mut buf)
+    // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
+    let body_at = buf.len()
     let off: u64 = 0
     let count: u64 = 0
     while !st.terminated {
@@ -123,20 +136,45 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     if st.has_cond {
         lysis.emit.arm64.b_cond_patch(mut buf, st.cond_at, st.cond, st.cond_target)
     }
+    // W2-9: budget slow paths and the taken-path chain slot fall back to the epilogue.
+    if st.slow_a != 0 {
+        lysis.emit.arm64.b_patch(mut buf, st.slow_a, epi)
+    }
+    if st.slow_b != 0 {
+        lysis.emit.arm64.b_patch(mut buf, st.slow_b, epi)
+    }
+    if st.taken_at != 0 {
+        lysis.emit.arm64.b_patch(mut buf, st.taken_at, epi)
+    }
     BlockResult.Ok(lysis.ir.Block {
         guest_rip: rip
         code_len: buf.len().to_u32()
         insn_count: count.to_u16()
         end: st.end
+        body_at: body_at.to_u32()
+        exit_at: if st.has_exit { st.exit_at.to_u32() } else { 0 }
+        taken_at: st.taken_at.to_u32()
+        fall_rip: if st.chain_fall { st.fall_rip } else { 0 }
     })
 }
 
 priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u64) {
+    // W2-9: chainable split block (budget check + exit slot + epilogue slow slot).
+    let x17 = rx(17)
+    let x28 = rx(28)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), next_rip)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
     st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.slow_a = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.has_exit = true
     st.end = .Fallthrough
+    st.chain_fall = true
+    st.fall_rip = next_rip
     st.terminated = true
 }
 

@@ -54,7 +54,34 @@ priv fn emit_exit(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, en
     st.terminated = true
 }
 
+/// W2-9: chainable exit. X16 already holds the next guest RIP. Decrements the chain
+/// budget counter (no flags touched) and emits `cbz -> slow` over two `B` slots:
+/// `exit_at` (the runtime patches it to the target block's body) and the slow slot
+/// (mod.blood patches it to the block epilogue so budget exhaustion returns to runtime).
+priv fn emit_chain_exit(
+    mut b: lysis.emit.CodeBuf,
+    mut st: lysis.translate.TrState,
+    end: lysis.ir.EndKind,
+) {
+    let x17 = rx(17)
+    let x28 = rx(28)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.slow_a = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.has_exit = true
+    st.end = end
+    st.terminated = true
+}
+
 /// Emit the standard conditional exit used by Jcc: condition already in NZCV.
+/// W2-9: both paths carry a chainable exit slot (`exit_at` for the fallthrough,
+/// `taken_at` for the taken branch); the conditional branch always targets the
+/// in-block taken label so both paths run the budget check.
 priv fn emit_cond_exit(
     mut b: lysis.emit.CodeBuf,
     mut st: lysis.translate.TrState,
@@ -63,13 +90,31 @@ priv fn emit_cond_exit(
     fall: u64,
 ) {
     let x16 = rx(16)
+    let x17 = rx(17)
+    let x28 = rx(28)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
     st.exit_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
-    st.cond_target = b.len()
+    st.slow_a = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    let taken = b.len()
+    lysis.emit.arm64.b_cond_patch(mut b, st.cond_at, cond, taken)
     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
+    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
+    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    st.taken_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.slow_b = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.cond_target = taken
     st.has_cond = true
     st.has_exit = true
     st.cond = cond
@@ -215,17 +260,17 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                 .Rel(rel) => {
                     let target = rel_target(insn, rel)
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
-                    emit_exit(mut b, mut st, lysis.ir.EndKind.Jump(target))
+                    emit_chain_exit(mut b, mut st, lysis.ir.EndKind.Jump(target))
                     true
                 }
                 .Reg(rs) => {
                     lysis.emit.arm64.mov_reg_x(mut b, x16, greg(rs))
-                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
+                    emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
                     true
                 }
                 .Mem(m) => {
                     lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
-                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
+                    emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
                     true
                 }
                 _ => false,
@@ -251,21 +296,21 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
-                    emit_exit(mut b, mut st, lysis.ir.EndKind.Call(target, fall))
+                    emit_chain_exit(mut b, mut st, lysis.ir.EndKind.Call(target, fall))
                     true
                 }
                 .Reg(rs) => {
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
                     lysis.emit.arm64.mov_reg_x(mut b, x16, greg(rs))
-                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
+                    emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
                     true
                 }
                 .Mem(m) => {
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
                     lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
-                    emit_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
+                    emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
                     true
                 }
                 _ => false,
@@ -282,7 +327,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                     lysis.emit.arm64.add_reg_x(mut b, x4, x4, x17)
                 }
             }
-            emit_exit(mut b, mut st, lysis.ir.EndKind.Ret)
+            emit_chain_exit(mut b, mut st, lysis.ir.EndKind.Ret)
             true
         }
         .Jrcxz => {

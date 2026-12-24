@@ -106,11 +106,11 @@ test "ibtc hit miss and collision overwrite" {
             .None => assert false
         }
         assert b.hits == 1
-        let idx = lysis.runtime.hash_rip(0x1000) & 63
+        let idx = (0x1000 ^ (0x1000 >> 12)) & 63
         let r: u64 = 1
         let other: u64 = 0
         while r < 4096 {
-            if r != 0x1000 && (lysis.runtime.hash_rip(r) & 63) == idx {
+            if r != 0x1000 && ((r ^ (r >> 12)) & 63) == idx {
                 other = r
                 break
             }
@@ -201,7 +201,7 @@ test "runtime has no heap allocation and bounded regions" {
         let meta_len = rt.meta.data.len
         let ibtc_len = rt.ibtc.data.len
         assert code_len == 16 * 1024 * 1024
-        assert meta_len == 65536 * 13 * 4
+        assert meta_len == 65536 * lysis.runtime.META_COLUMNS * 4
         assert ibtc_len == 4096 * 16
         let round: u64 = 0
         while round < 4 {

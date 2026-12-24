@@ -38,6 +38,8 @@ pub struct Cache {
     pub wraps: u64
     pub bytes_reserved: u64
     pub allocations: u64
+    // W2-9: bytes at the start of the ring reserved for runtime stubs (never wrapped).
+    pub reserve: u64
 }
 
 pub fn Cache.open(config: CacheConfig) -> Option<Cache> needs { lysis.ffi.Libc } {
@@ -51,6 +53,7 @@ pub fn Cache.open(config: CacheConfig) -> Option<Cache> needs { lysis.ffi.Libc }
         wraps: 0
         bytes_reserved: 0
         allocations: 1
+        reserve: 0
     })
 }
 
@@ -93,8 +96,43 @@ pub fn Cache.would_wrap(c: Cache, code_len: u64) -> bool {
 pub fn Cache.wrap(mut c: Cache) -> u64 {
     c.generation += 1
     c.wraps += 1
-    c.write_off = 0
+    c.write_off = c.reserve
     c.generation
+}
+
+/// W2-9: reserve the first `bytes` of the ring for runtime stubs; blocks bump-allocate
+/// above them and wrap back to `bytes` so stubs survive eviction.
+pub fn Cache.reserve_prefix(mut c: Cache, bytes: u64) -> bool {
+    let size = align_up(bytes)
+    if size > c.mem.len || c.write_off != 0 {
+        return false
+    }
+    c.reserve = size
+    c.write_off = size
+    true
+}
+
+/// W2-9: write an unconditional `B` at `at_off` regardless of the current word.
+pub fn Cache.patch_b_force(c: Cache, at_off: u64, target_pc: u64) -> bool needs { lysis.ffi.Libc, std.Unsafe } {
+    let from = c.mem.base + at_off
+    if target_pc >= from {
+        let delta = target_pc - from
+        if delta > 0x07FF_FFFC {
+            return false
+        }
+        let imm26 = (delta >> 2).to_u32()
+        patch_code_u32(c.mem, at_off, 0x1400_0000u32 | imm26)
+        true
+    } else {
+        let delta = from - target_pc
+        if delta > 0x0800_0000 || delta < 4 {
+            return false
+        }
+        let imm26 = (delta >> 2).to_u32()
+        let enc = (0x0400_0000u32 - imm26) & 0x03FF_FFFFu32
+        patch_code_u32(c.mem, at_off, 0x1400_0000u32 | enc)
+        true
+    }
 }
 
 /// Bump-allocate `code_len` bytes for metadata slot `slot`. Wraps the ring (bumping the

@@ -186,3 +186,12 @@ pub fn Cpu.set_flags(mut c: Cpu, kind: u64, result: u64, lhs: u64, rhs: u64) {
 pub fn Cpu.x87_top(c: Cpu) -> u64 {
     c.words[W_X87_TOP] & 7
 }
+
+// W2-9 additions: per-chain block budget counter (decremented by chained block exits;
+// the exit path returns to the runtime when it reaches 0 so step limits and hotness still fire).
+pub const W_CHAIN_BUDGET: u64 = 105
+pub const OFF_CHAIN_BUDGET: u64 = 840
+
+// W2-9 additions: scratch NZCV spill used by the shared inline IBTC probe stub.
+pub const W_TMP_NZCV: u64 = 104
+pub const OFF_TMP_NZCV: u64 = 832

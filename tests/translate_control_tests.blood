@@ -16,6 +16,11 @@ priv fn tc_state() -> lysis.translate.TrState {
         cond_at: 0
         cond: lysis.isa.arm64.Cond.Eq
         cond_target: 0
+        taken_at: 0
+        slow_a: 0
+        slow_b: 0
+        chain_fall: false
+        fall_rip: 0
     }
 }
 
@@ -111,7 +116,8 @@ test "control: jmp rel records Jump(target) and a patchable exit slot" {
     assert st.terminated
     assert st.has_exit
     assert !st.has_cond
-    assert st.exit_at + 4 == buf.len()
+    assert st.exit_at + 8 == buf.len()
+    assert st.slow_a == st.exit_at + 4
     match st.end {
         .Jump(t) => assert t == 0x100C
         _ => assert false
