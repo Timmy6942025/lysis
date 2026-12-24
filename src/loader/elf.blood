@@ -60,6 +60,17 @@ pub const AT_EXECFN: u64 = 31
 pub const STACK_BYTES: u64 = 8 * 1024 * 1024
 pub const HWCAP_X86_64: u64 = 0x078b_fbff
 
+const DT_NULL: u64 = 0
+const DT_RELA: u64 = 7
+const DT_RELASZ: u64 = 8
+const DT_RELAENT: u64 = 9
+const DT_RELRSZ: u64 = 35
+const DT_RELR: u64 = 36
+const DT_RELRENT: u64 = 37
+
+const R_X86_64_64: u64 = 1
+const R_X86_64_RELATIVE: u64 = 8
+
 @derive(Copy)
 pub struct ElfHeader {
     pub e_type: u16
@@ -359,6 +370,83 @@ priv fn map_pie(bytes: [u8], phdrs: [Phdr]) -> Result<u64, LoadError>
     .Err(.MapFailed)
 }
 
+/// Apply the self-relocations a static PIE (ET_DYN) leaves in its PT_DYNAMIC:
+/// DT_RELA R_X86_64_RELATIVE / R_X86_64_64 records and DT_RELR packed relative relocs.
+priv fn apply_relocations(phdrs: [Phdr], bias: u64)
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    let dyn_va: u64 = 0
+    let dyn_sz: u64 = 0
+    let have = false
+    for p in phdrs {
+        if p.p_type == PT_DYNAMIC && !have && p.p_filesz >= 16 {
+            dyn_va = bias + p.p_vaddr
+            dyn_sz = p.p_filesz
+            have = true
+        }
+    }
+    if !have { return }
+    let rela: u64 = 0
+    let relasz: u64 = 0
+    let relaent: u64 = 24
+    let relr: u64 = 0
+    let relrsz: u64 = 0
+    let relrent: u64 = 8
+    let off: u64 = 0
+    let done = false
+    while off + 16 <= dyn_sz && !done {
+        let tag = lysis.ffi.raw_read_u64(dyn_va + off)
+        let val = lysis.ffi.raw_read_u64(dyn_va + off + 8)
+        if tag == DT_NULL { done = true }
+        else if tag == DT_RELA { rela = bias + val }
+        else if tag == DT_RELASZ { relasz = val }
+        else if tag == DT_RELAENT { relaent = val }
+        else if tag == DT_RELR { relr = bias + val }
+        else if tag == DT_RELRSZ { relrsz = val }
+        else if tag == DT_RELRENT { relrent = val }
+        off += 16
+    }
+    let _ = relrent
+    if rela != 0 && relasz >= 24 {
+        let stride: u64 = if relaent < 24 { 24 } else { relaent }
+        let i: u64 = 0
+        while i + 24 <= relasz {
+            let e = rela + i
+            let r_offset = lysis.ffi.raw_read_u64(e)
+            let r_info = lysis.ffi.raw_read_u64(e + 8)
+            let r_addend = lysis.ffi.raw_read_u64(e + 16)
+            let rtype = r_info & 0xFFFF_FFFF
+            if rtype == R_X86_64_RELATIVE || rtype == R_X86_64_64 {
+                lysis.ffi.raw_write_u64(bias + r_offset, bias + r_addend)
+            }
+            i += stride
+        }
+    }
+    if relr != 0 && relrsz >= 8 {
+        let i: u64 = 0
+        let where: u64 = 0
+        while i + 8 <= relrsz {
+            let entry = lysis.ffi.raw_read_u64(relr + i)
+            if (entry & 1) == 0 {
+                where = entry
+                let addr = bias + where
+                lysis.ffi.raw_write_u64(addr, lysis.ffi.raw_read_u64(addr) + bias)
+                where += 8
+            } else {
+                let bit: u64 = 1
+                while bit < 63 {
+                    if ((entry >> bit) & 1) != 0 {
+                        let addr = bias + where + (bit - 1) * 8
+                        lysis.ffi.raw_write_u64(addr, lysis.ffi.raw_read_u64(addr) + bias)
+                    }
+                    bit += 1
+                }
+                where += 63 * 8
+            }
+            i += 8
+        }
+    }
+}
+
 @overflow(wrap)
 priv fn push_stack_str(cursor: u64, s: str) -> u64 needs { std.Unsafe } {
     let n = s.len()
@@ -468,7 +556,9 @@ pub fn load_elf_bytes(bytes: [u8], path: str, args: Vec<str>) -> LoadedImage nee
             }
         }
     } else {
-        map_pie(bytes, phdrs)?
+        let b = map_pie(bytes, phdrs)?
+        apply_relocations(phdrs, b)
+        b
     }
     let main_entry = bias + h.e_entry
     if !validate_entry(phdrs, h.e_entry) { fail .BadEntry }

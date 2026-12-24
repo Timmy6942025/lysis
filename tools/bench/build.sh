@@ -29,8 +29,8 @@ for b in $BENCHES; do
     exit 2
   fi
   "$CC" --target=x86_64-linux-gnu -O2 -nostdlib -ffreestanding \
-    -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fno-pic \
-    -static -fuse-ld=lld -DLYSIS_FREESTANDING -w \
+    -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fPIE \
+    -Wl,-pie -static -fuse-ld=lld -DLYSIS_FREESTANDING -w \
     "$src" -o "$OUT/$b.x86_64.elf"
   "$CC" -O2 -arch arm64 -w "$src" -o "$OUT/$b.arm64"
   chmod +x "$OUT/$b.x86_64.elf" "$OUT/$b.arm64"

@@ -547,3 +547,55 @@ pub struct LoadedImage { base: u64, entry: u64, phdr: u64, phnum: u16, path: str
 returns a `LoadedImage` plus the built initial stack pointer (`build_initial_stack(...) -> u64`
 returns the new RSP). The runtime then constructs `Cpu` from §4.2 and calls
 `exec.run(cpu, entry)`.
+
+---
+
+## 11. Position-independent builds and the low-vaddr ET_EXEC limitation
+
+macOS arm64 keeps a `__PAGEZERO` guard region covering the first 4 GiB of the address space:
+`mach_vm_map` returns `KERN_NO_SPACE` and `mmap(MAP_FIXED)` fails `ENOMEM` for any guest
+address below `0x1_0000_0000`. A default `clang --target=x86_64-linux-gnu -static` link is an
+`ET_EXEC` image based at `0x200000`, so the loader cannot map it where it was linked. It
+relocates the image to a high base (`map_exec_bias`, candidates `0x8_0000_0000`,
+`0x1000_0000_0000`, `0x5555_5554_0000`, `0x7F00_0000_0000`) and reports the `bias`, and
+`relocate_exec_pointers` rebases aligned qwords in writable segments that point back into
+the image. That only fixes **data** pointers: absolute addresses embedded in **code**
+(e.g. `movl $0x202580, %ecx` from non-PIC codegen) still target the low address and cannot
+hold a >4 GiB biased address in a 32-bit immediate. The x86-64 translator does not rewrite
+those 64-bit/32-bit absolute immediates (`mov r64, imm64`, `C7 /0` disp/immediates); doing so
+is a translate-seam change, so the loader's answer is to require PIC/PIE builds.
+
+### Building the corpus and benchmarks as static PIE
+
+`tools/cross/cross_build.sh` and `tools/bench/build.sh` now link every x86-64 ELF with
+`-fPIE -Wl,-pie -static` (clang `--target=x86_64-linux-gnu -nostdlib -ffreestanding -fuse-ld=lld`),
+which produces an `ET_DYN` static PIE with all code addressing RIP-relative. Rebuild with
+`tools/oracle/run_diff.sh --kernels --build` (or `tools/bench/run.sh --rebuild`). The qemu
+oracle confirms the rebuilt corpus still matches `tests/differential/expected/*.{out,rc}`.
+
+### ET_DYN mapping and self-relocation (`pick_pie_base` / `map_pie`)
+
+`load_elf_bytes` maps `ET_DYN` at the first free candidate base (`0x5555_5554_0000`, ...) via
+`map_pie`, adding `bias` to `e_entry`, `AT_PHDR`, `AT_ENTRY`, `AT_BASE`, TLS, and the mapped
+bounds. Static PIE linked with `-nostdlib` carries `PT_DYNAMIC` with `DT_RELA`
+`R_X86_64_RELATIVE` records (and potentially `DT_RELR`), e.g. a `const` function-pointer
+table. Two layers handle them:
+
+1. **Loader (`apply_relocations`)** parses `PT_DYNAMIC`, reads `DT_RELA`/`DT_RELASZ`/`DT_RELAENT`
+   and `DT_RELR`/`DT_RELRSZ`, and applies `R_X86_64_RELATIVE`/`R_X86_64_64` as
+   `*(bias + r_offset) = bias + r_addend` plus the DT_RELR bitmap expansion. This makes
+   relocated static PIE work on hosts (and under the translator) without any guest crt.
+2. **Guest startup (`tools/cross/rt.h`, `rt_pie_relocate`)** parses the ELF program headers
+   from `__ehdr_start` (read with a RIP-relative `lea`; the GOT entry for `_DYNAMIC` is
+   itself one of the relocations) and applies the same RELA entries before `rt_main`. Because
+   the assignment is idempotent, running it after the loader's pass is harmless on lysis and
+   it makes the same ELF correct on real Linux (qemu oracle).
+
+If an ELF still needs dynamic relocations that are not `RELATIVE`/`64` (e.g. symbol-based
+ones) the loader leaves them untouched; those require a dynamic symbol resolver.
+
+### Step limit
+
+`lysis run` accepts `--max-steps N`; with no flag (or `0`) the dispatch cap is 50 billion
+blocks instead of 200 million, so long-running guests such as `bench/fib` (`fib(40)`, ~2.6B
+block dispatches) can finish. `--trace` still works and shares the same cap.
