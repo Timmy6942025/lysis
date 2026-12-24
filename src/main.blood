@@ -25,7 +25,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         return 1
     }
     let cmd = argv[0]
-    if cmd == "run" {
+    if cmd == "run" || cmd == "run-pe" {
         let trace = false
         let max_steps: u64 = 0
         let path_idx: u64 = 1
@@ -45,7 +45,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             }
         }
         if argv.len() <= path_idx {
-            say("usage: lysis run [--trace] [--max-steps N] <x86-64-elf> [args...]\n")
+            say("usage: lysis run [--trace] [--max-steps N] <x86-64-elf|pe32+> [args...]\n")
             return 2
         }
         let cap: u64 = if max_steps == 0 { 50000000000 } else { max_steps }
@@ -55,6 +55,52 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         while i < argv.len() {
             prog_args.push(argv[i].clone())
             i += 1
+        }
+        let is_pe = cmd == "run-pe" || lysis.win32.is_pe_file(path)
+        if is_pe {
+            let pe_loaded = false
+            let pe_exit: i32 = 1
+            let pe_exited = false
+            let pe_steps: u64 = 0
+            let pe_blocks: u64 = 0
+            let pe_api_calls: u64 = 0
+            let pe_base: u64 = 0
+            let pe_size: u64 = 0
+            let pe_resolved: u64 = 0
+            let pe_unresolved: u64 = 0
+            let pe_fault: u8 = 0
+            let pe_fault_rip: u64 = 0
+            provide { std.Unsafe } {
+                provide { std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, lysis.ffi.WinMem, lysis.ffi.HostMem } {
+                    let o = lysis.win32.run_pe_file(path, cap, trace)
+                    pe_loaded = o.loaded
+                    pe_exit = o.run.exit_code.to_i32()
+                    pe_exited = o.run.exited
+                    pe_steps = o.run.steps
+                    pe_blocks = o.run.blocks
+                    pe_api_calls = o.run.api_calls
+                    pe_base = o.image_base
+                    pe_size = o.image_size
+                    pe_resolved = o.resolved
+                    pe_unresolved = o.unresolved
+                    pe_fault = o.run.fault
+                    pe_fault_rip = o.run.fault_rip
+                }
+            }
+            if !pe_loaded {
+                say("lysis: cannot load PE: $path\n")
+                return 1
+            }
+            if trace {
+                say("pe: base=${pe_base} size=${pe_size} resolved=${pe_resolved} unresolved=${pe_unresolved} steps=${pe_steps} blocks=${pe_blocks} api_calls=${pe_api_calls} fault=${pe_fault} fault_rip=${pe_fault_rip}\n")
+            }
+            if pe_exited {
+                return pe_exit.to_u8()
+            }
+            if pe_unresolved > 0 {
+                say("lysis: PE stopped with ${pe_unresolved} unresolved imports (fault=${pe_fault} rip=${pe_fault_rip})\n")
+            }
+            return 1
         }
         let exit_code: i32 = 1
         let exited = false
