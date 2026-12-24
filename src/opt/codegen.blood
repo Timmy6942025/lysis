@@ -408,11 +408,11 @@ priv fn copy_safe_keep(n: lysis.ir.Insn) -> bool {
 /// Forward dataflow over internal CFG edges for the two vector copy base
 /// registers X16/X17: the entry state is valid on every incoming path, or 0
 /// for a slot that must be rebuilt.
-priv fn copy_cache_plan(cfg: lysis.opt.ir.Cfg) -> [u64; 64] {
+priv fn copy_cache_plan(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
     let TOP: u64 = 0xFFFF_FFFF_FFFF_FFFF
-    let in_key: [u64; 64] = [TOP; 64]
+    let in_key: [u64; 96] = [TOP; 96]
     in_key[0] = 0
-    let out_key: [u64; 64] = [0; 64]
+    let out_key: [u64; 96] = [0; 96]
     let changed = true
     while changed {
         changed = false
@@ -468,8 +468,8 @@ priv fn copy_cache_plan(cfg: lysis.opt.ir.Cfg) -> [u64; 64] {
             out_key[b] = cur16 | (cur17 << 32)
             b += 1
         }
-        let agg: [u64; 64] = [TOP; 64]
-        let hasp: [bool; 64] = [false; 64]
+        let agg: [u64; 96] = [TOP; 96]
+        let hasp: [bool; 96] = [false; 96]
         let b: u64 = 0
         while b < cfg.nblocks {
             let cnt = cfg.blocks[b].count
@@ -526,7 +526,7 @@ priv fn copy_cache_plan(cfg: lysis.opt.ir.Cfg) -> [u64; 64] {
             b += 1
         }
     }
-    let r: [u64; 64] = [0; 64]
+    let r: [u64; 96] = [0; 96]
     let b: u64 = 0
     while b < cfg.nblocks {
         if in_key[b] != TOP { r[b] = in_key[b] } else { r[b] = 0 }
@@ -2439,7 +2439,7 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
     let lp_n: u64 = 0
     let boff: [u64; 16] = [0; 16]
 let cpool = build_pool(cfg, 6)
-    let boff: [u64; 64] = [0; 64]
+    let boff: [u64; 96] = [0; 96]
     let pon: u64 = 0
     let pat_at: [u64; 128] = [0; 128]
     let pat_blk: [u64; 128] = [0; 128]
@@ -3040,7 +3040,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     }
     if self_blk == 999 { fast_self = false }
     let cpool = build_pool(cfg, if any_call { if fast_depth { 5 } else { 6 } } else { 9 })
-    let boff: [u64; 64] = [0; 64]
+    let boff: [u64; 96] = [0; 96]
     let pon: u64 = 0
     let pat_at: [u64; 128] = [0; 128]
     let pat_blk: [u64; 128] = [0; 128]
@@ -3048,12 +3048,12 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let epon: u64 = 0
     let epi_patch: [u64; 128] = [0; 128]
     let aon: u64 = 0
-    let adr_at: [u64; 64] = [0; 64]
-    let adr_blk: [u64; 64] = [0; 64]
+    let adr_at: [u64; 96] = [0; 96]
+    let adr_blk: [u64; 96] = [0; 96]
     let lit_n: u64 = 0
-    let lit_at: [u64; 64] = [0; 64]
-    let lit_val: [u64; 64] = [0; 64]
-    let lit_rd: [u64; 64] = [0; 64]
+    let lit_at: [u64; 96] = [0; 96]
+    let lit_val: [u64; 96] = [0; 96]
+    let lit_rd: [u64; 96] = [0; 96]
     let x28 = rx(28)
     let x17 = rx(17)
     let x16 = rx(16)
@@ -3108,9 +3108,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         hi += 1
     }
     let in_cache = copy_cache_plan(cfg)
-    let ord: [u64; 64] = [0; 64]
-    let seen: [bool; 64] = [false; 64]
-    let stack: [u64; 64] = [0; 64]
+    let ord: [u64; 96] = [0; 96]
+    let seen: [bool; 96] = [false; 96]
+    let stack: [u64; 96] = [0; 96]
     let sp: u64 = 1
     stack[0] = 0
     let on: u64 = 0
@@ -3524,7 +3524,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
 }
 
 
-priv fn emit_lit_x(mut buf: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, val: u64, mut ats: [u64; 64], mut vals: [u64; 64], mut rds: [u64; 64], n: u64) -> u64 {
+priv fn emit_lit_x(mut buf: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, val: u64, mut ats: [u64; 96], mut vals: [u64; 96], mut rds: [u64; 96], n: u64) -> u64 {
     ats[n] = buf.len()
     vals[n] = val
     let rv: u64 = rd
