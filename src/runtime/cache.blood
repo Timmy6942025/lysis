@@ -1,0 +1,156 @@
+/// Fixed-size ring-buffer JIT code cache: bump allocation, generational wrap, in-place
+/// branch patching. One MAP_JIT mapping per cache, no heap growth.
+namespace lysis.runtime
+
+/// Default code ring size (16 MiB; tune with `CacheConfig.code_bytes`).
+pub const CACHE_DEFAULT_CODE_BYTES: u64 = 16 * 1024 * 1024
+pub const CACHE_MIN_CODE_BYTES: u64 = 4096
+/// A block is 16-byte aligned so its start is also a valid ARM64 instruction boundary.
+pub const CACHE_BLOCK_ALIGN: u64 = 16
+
+@derive(Copy)
+pub struct CacheConfig {
+    pub code_bytes: u64
+}
+
+pub fn CacheConfig.default() -> CacheConfig {
+    CacheConfig { code_bytes: CACHE_DEFAULT_CODE_BYTES }
+}
+
+/// Result of bump-allocating a block in the ring: host address to call and metadata slot.
+@derive(Copy)
+pub struct BlockAlloc {
+    pub host_pc: u64
+    pub code_off: u64
+    pub code_len: u64
+    pub slot: u64
+    pub generation: u64
+}
+
+/// The ring-buffer code cache. `region` is one MAP_JIT mapping; `write_off` is the bump
+/// pointer; `generation` advances each time the ring wraps and all metadata is invalidated.
+@derive(Copy)
+pub struct Cache {
+    pub mem: Region
+    pub write_off: u64
+    pub generation: u64
+    pub blocks: u64
+    pub wraps: u64
+    pub bytes_reserved: u64
+    pub allocations: u64
+}
+
+pub fn Cache.open(config: CacheConfig) -> Option<Cache> needs { lysis.ffi.Libc } {
+    let want = if config.code_bytes < CACHE_MIN_CODE_BYTES { CACHE_MIN_CODE_BYTES } else { config.code_bytes }
+    let .Some(mapped) = alloc_code(want) else { return .None }
+    .Some(Cache {
+        mem: mapped
+        write_off: 0
+        generation: 1
+        blocks: 0
+        wraps: 0
+        bytes_reserved: 0
+        allocations: 1
+    })
+}
+
+pub fn Cache.open_default() -> Option<Cache> needs { lysis.ffi.Libc } {
+    Cache.open(CacheConfig.default())
+}
+
+pub fn Cache.close(c: Cache) needs { lysis.ffi.Libc } {
+    free_region(c.mem)
+}
+
+pub fn Cache.len(c: Cache) -> u64 {
+    c.mem.len
+}
+
+pub fn Cache.used(c: Cache) -> u64 {
+    c.write_off
+}
+
+pub fn Cache.free_bytes(c: Cache) -> u64 {
+    c.mem.len - c.write_off
+}
+
+priv fn align_up(n: u64) -> u64 {
+    ((n + CACHE_BLOCK_ALIGN - 1) / CACHE_BLOCK_ALIGN) * CACHE_BLOCK_ALIGN
+}
+
+/// True when a block of `code_len` bytes does not fit in the remaining ring space.
+pub fn Cache.would_wrap(c: Cache, code_len: u64) -> bool {
+    let size = align_up(code_len)
+    if size > c.mem.len {
+        true
+    } else {
+        c.write_off + size > c.mem.len
+    }
+}
+
+/// Bump the generation and reset the bump pointer. The caller must also clear the
+/// metadata/IBTC entries for the evicted generation.
+pub fn Cache.wrap(mut c: Cache) -> u64 {
+    c.generation += 1
+    c.wraps += 1
+    c.write_off = 0
+    c.generation
+}
+
+/// Bump-allocate `code_len` bytes for metadata slot `slot`. Wraps the ring (bumping the
+/// generation and resetting the write pointer) when the block does not fit. Returns None
+/// when the block is larger than the whole ring.
+pub fn Cache.alloc_block(mut c: Cache, code_len: u64, slot: u64) -> Option<BlockAlloc> {
+    if code_len == 0 || code_len > c.mem.len {
+        return .None
+    }
+    let size = align_up(code_len)
+    if c.write_off + size > c.mem.len {
+        let _ = c.wrap()
+    }
+    let off = c.write_off
+    c.write_off = off + size
+    c.blocks += 1
+    c.bytes_reserved += size
+    .Some(BlockAlloc {
+        host_pc: c.mem.base + off
+        code_off: off
+        code_len: code_len
+        slot: slot
+        generation: c.generation
+    })
+}
+
+/// Copy a translated block into the ring at `off`.
+pub fn Cache.write_block(c: Cache, off: u64, b: lysis.emit.CodeBuf) needs { lysis.ffi.Libc, std.Unsafe } {
+    write_code_buf(c.mem, off, b)
+}
+
+/// Patch the ARM64 `B` instruction at byte offset `at_off` so it branches to `target_pc`
+/// (a host address inside this cache's region, within ±128 MiB). Returns false if the
+/// existing word is not an unconditional `B` (opcode top 6 bits `000101`).
+pub fn Cache.patch_b(c: Cache, at_off: u64, target_pc: u64) -> bool needs { lysis.ffi.Libc, std.Unsafe } {
+    let old = read_u32(c.mem, at_off)
+    if (old >> 26) != 0x05u32 {
+        return false
+    }
+    let from = c.mem.base + at_off
+    if target_pc >= from {
+        let delta = target_pc - from
+        if delta > 0x07FF_FFFC {
+            return false
+        }
+        let imm26 = (delta >> 2).to_u32()
+        patch_code_u32(c.mem, at_off, 0x1400_0000u32 | imm26)
+        true
+    } else {
+        let delta = from - target_pc
+        if delta > 0x0800_0000 || delta < 4 {
+            return false
+        }
+        let imm26 = (delta >> 2).to_u32()
+        let enc = (0x0400_0000u32 - imm26) & 0x03FF_FFFFu32
+        patch_code_u32(c.mem, at_off, 0x1400_0000u32 | enc)
+        true
+    }
+}

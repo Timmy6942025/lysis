@@ -1,0 +1,375 @@
+/// Cache-resident SoA block metadata and lock-free inline branch target cache (IBTC).
+/// All columns live in one fixed-size data mapping (no heap growth in the block path).
+namespace lysis.runtime
+
+/// Column indices of the SoA metadata table (each column is `cap` u32 cells).
+pub const COL_RIP_LO: u64 = 0
+pub const COL_RIP_HI: u64 = 1
+pub const COL_HOST_LO: u64 = 2
+pub const COL_HOST_HI: u64 = 3
+pub const COL_CODE_LEN: u64 = 4
+pub const COL_HOTNESS: u64 = 5
+pub const COL_GEN: u64 = 6
+pub const COL_FLAGS: u64 = 7
+pub const COL_SUCC_RIP_LO: u64 = 8
+pub const COL_SUCC_RIP_HI: u64 = 9
+pub const COL_SUCC_HOST_LO: u64 = 10
+pub const COL_SUCC_HOST_HI: u64 = 11
+pub const COL_SUCC_SLOT: u64 = 12
+pub const META_COLUMNS: u64 = 13
+
+/// Default block metadata capacity (must be a power of two, multiple of 8).
+pub const META_DEFAULT_SLOTS: u64 = 65536
+/// Execution count at which a block is marked hot for Tier 2.
+pub const HOT_THRESHOLD: u32 = 1000
+/// Flag bit: block exceeded `HOT_THRESHOLD` executions.
+pub const FLAG_HOT: u32 = 1
+/// Groups of 8 slots probed per SIMD window step (32 slots).
+pub const PROBE_WINDOW_GROUPS: u64 = 4
+
+@derive(Copy)
+pub struct Succ {
+    pub host_pc: u64
+    pub slot: u64
+}
+
+/// SoA block table. `data` holds the columns; `generation` tags live blocks.
+@derive(Copy)
+pub struct Meta {
+    pub data: Region
+    pub cap: u64
+    pub count: u64
+    pub generation: u32
+    pub evictions: u64
+}
+
+/// Mix a guest RIP into a bucket index (splitmix64 finalizer, wrapping multiplication).
+@overflow(wrap)
+pub fn hash_rip(rip: u64) -> u64 {
+    let h = rip ^ (rip >> 33)
+    let k = h * 0xFF51_AFD7_ED55_8CCD
+    let j = k ^ (k >> 33)
+    let m = j * 0xC4CE_B9FE_1A85_EC53
+    m ^ (m >> 33)
+}
+
+pub fn Meta.open(cap: u64) -> Option<Meta> needs { lysis.ffi.Libc } {
+    if cap < 32 || (cap & (cap - 1)) != 0 {
+        return .None
+    }
+    let .Some(data) = alloc_data(cap * META_COLUMNS * 4) else { return .None }
+    .Some(Meta { data: data, cap: cap, count: 0, generation: 1, evictions: 0 })
+}
+
+pub fn Meta.open_default() -> Option<Meta> needs { lysis.ffi.Libc } {
+    Meta.open(META_DEFAULT_SLOTS)
+}
+
+pub fn Meta.close(m: Meta) needs { lysis.ffi.Libc } {
+    free_region(m.data)
+}
+
+priv fn col_off(m: Meta, col: u64, idx: u64) -> u64 {
+    (col * m.cap + idx) * 4
+}
+
+priv fn get_cell(m: Meta, col: u64, idx: u64) -> u32 needs { std.Unsafe } {
+    read_u32(m.data, col_off(m, col, idx))
+}
+
+priv fn set_cell(m: Meta, col: u64, idx: u64, v: u32) needs { std.Unsafe } {
+    write_u32(m.data, col_off(m, col, idx), v)
+}
+
+priv fn rip_of(m: Meta, slot: u64) -> u64 needs { std.Unsafe } {
+    let lo = get_cell(m, COL_RIP_LO, slot).to_u64()
+    let hi = get_cell(m, COL_RIP_HI, slot).to_u64()
+    lo | (hi << 32)
+}
+
+pub fn Meta.count(m: Meta) -> u64 {
+    m.count
+}
+
+pub fn Meta.block_rip(m: Meta, slot: u64) -> u64 needs { std.Unsafe } {
+    if slot >= m.cap { 0 } else { rip_of(m, slot) }
+}
+
+pub fn Meta.host_pc(m: Meta, slot: u64) -> u64 needs { std.Unsafe } {
+    if slot >= m.cap {
+        return 0
+    }
+    let lo = get_cell(m, COL_HOST_LO, slot).to_u64()
+    let hi = get_cell(m, COL_HOST_HI, slot).to_u64()
+    lo | (hi << 32)
+}
+
+pub fn Meta.code_len(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
+    if slot >= m.cap { 0 } else { get_cell(m, COL_CODE_LEN, slot) }
+}
+
+pub fn Meta.hotness(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
+    if slot >= m.cap { 0 } else { get_cell(m, COL_HOTNESS, slot) }
+}
+
+pub fn Meta.flags_of(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
+    if slot >= m.cap { 0 } else { get_cell(m, COL_FLAGS, slot) }
+}
+
+pub fn Meta.generation_of(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
+    if slot >= m.cap { 0 } else { get_cell(m, COL_GEN, slot) }
+}
+
+pub fn Meta.is_hot(m: Meta, slot: u64) -> bool needs { std.Unsafe } {
+    (Meta.flags_of(m, slot) & FLAG_HOT) != 0
+}
+
+pub fn Meta.set_host(mut m: Meta, slot: u64, host_pc: u64) needs { std.Unsafe } {
+    if slot < m.cap {
+        set_cell(m, COL_HOST_LO, slot, (host_pc & 0xFFFF_FFFF).to_u32())
+        set_cell(m, COL_HOST_HI, slot, (host_pc >> 32).to_u32())
+    }
+}
+
+/// Load 8 cells of a column at aligned slot index `base` as a u32x8 vector.
+priv fn load_col8(m: Meta, col: u64, base: u64) -> simd<u32, 8> needs { std.Unsafe } {
+    let a: [u32; 8] = [0; 8]
+    let off = col_off(m, col, base)
+    for i in 0..8 {
+        a[i] = read_u32(m.data, off + i * 4)
+    }
+    std.simd.u32x8.from_array(a)
+}
+
+priv fn first_mask(off: u64) -> u32 {
+    if off == 0 {
+        0xFFu32
+    } else {
+        (0xFFu32 << off.to_u32()) & 0xFFu32
+    }
+}
+
+priv fn mask_below(hits: u32, keep: u32) -> u32 {
+    hits & keep
+}
+
+/// Open-addressed SIMD probe: scan 8-slot groups (one u32x8 compare over the split low/high
+/// RIP columns per step, up to 32 slots per window) starting at the hash bucket.
+pub fn Meta.find_slot(m: Meta, rip: u64) -> Option<u64> needs { std.Unsafe } {
+    let lo = (rip & 0xFFFF_FFFF).to_u32()
+    let hi = (rip >> 32).to_u32()
+    let mask = m.cap - 1
+    let start = hash_rip(rip) & mask
+    let group0 = start & (mask ^ 7)
+    let keep = first_mask(start & 7)
+    let lo_v = std.simd.u32x8.splat(lo)
+    let hi_v = std.simd.u32x8.splat(hi)
+    let group = group0
+    let probed: u64 = 0
+    while probed < m.cap {
+        let step: u64 = 0
+        while step < PROBE_WINDOW_GROUPS && probed < m.cap {
+            let vl = load_col8(m, COL_RIP_LO, group)
+            let vh = load_col8(m, COL_RIP_HI, group)
+            let bl = std.simd.boolx8.bitmask(vl == lo_v)
+            let bh = std.simd.boolx8.bitmask(vh == hi_v)
+            let hits = if probed == 0 { mask_below(bl & bh, keep) } else { bl & bh }
+            if hits != 0 {
+                let lane = std.u64.trailing_zeros(hits.to_u64())
+                return .Some(group + lane)
+            }
+            group = (group + 8) & mask
+            probed += 8
+            step += 1
+        }
+    }
+    .None
+}
+
+/// Reserve a metadata slot for `rip` (or return the existing slot). The slot is empty
+/// (host_pc == 0) until `set_host` is called.
+pub fn Meta.reserve(mut m: Meta, rip: u64, code_len: u32) -> Option<u64> needs { std.Unsafe } {
+    let lo = (rip & 0xFFFF_FFFF).to_u32()
+    let hi = (rip >> 32).to_u32()
+    let mask = m.cap - 1
+    let start = hash_rip(rip) & mask
+    let group0 = start & (mask ^ 7)
+    let keep = first_mask(start & 7)
+    let lo_v = std.simd.u32x8.splat(lo)
+    let hi_v = std.simd.u32x8.splat(hi)
+    let zero_v = std.simd.u32x8.splat(0u32)
+    let group = group0
+    let probed: u64 = 0
+    while probed < m.cap {
+        let step: u64 = 0
+        while step < PROBE_WINDOW_GROUPS && probed < m.cap {
+            let vl = load_col8(m, COL_RIP_LO, group)
+            let vh = load_col8(m, COL_RIP_HI, group)
+            let bl = std.simd.boolx8.bitmask(vl == lo_v)
+            let bh = std.simd.boolx8.bitmask(vh == hi_v)
+            let hits = if probed == 0 { mask_below(bl & bh, keep) } else { bl & bh }
+            if hits != 0 {
+                let lane = std.u64.trailing_zeros(hits.to_u64())
+                let slot = group + lane
+                set_cell(m, COL_CODE_LEN, slot, code_len)
+                set_cell(m, COL_GEN, slot, m.generation)
+                return .Some(slot)
+            }
+            let el = std.simd.boolx8.bitmask(vl == zero_v)
+            let eh = std.simd.boolx8.bitmask(vh == zero_v)
+            let empties = if probed == 0 { mask_below(el & eh, keep) } else { el & eh }
+            if empties != 0 {
+                let lane = std.u64.trailing_zeros(empties.to_u64())
+                let slot = group + lane
+                set_cell(m, COL_RIP_LO, slot, lo)
+                set_cell(m, COL_RIP_HI, slot, hi)
+                set_cell(m, COL_HOST_LO, slot, 0)
+                set_cell(m, COL_HOST_HI, slot, 0)
+                set_cell(m, COL_CODE_LEN, slot, code_len)
+                set_cell(m, COL_HOTNESS, slot, 0)
+                set_cell(m, COL_GEN, slot, m.generation)
+                set_cell(m, COL_FLAGS, slot, 0)
+                set_cell(m, COL_SUCC_RIP_LO, slot, 0)
+                set_cell(m, COL_SUCC_RIP_HI, slot, 0)
+                set_cell(m, COL_SUCC_HOST_LO, slot, 0)
+                set_cell(m, COL_SUCC_HOST_HI, slot, 0)
+                set_cell(m, COL_SUCC_SLOT, slot, 0)
+                m.count += 1
+                return .Some(slot)
+            }
+            group = (group + 8) & mask
+            probed += 8
+            step += 1
+        }
+    }
+    .None
+}
+
+pub fn Meta.insert(mut m: Meta, rip: u64, host_pc: u64, code_len: u32) -> Option<u64> needs { std.Unsafe } {
+    let s = m.reserve(rip, code_len)?
+    m.set_host(s, host_pc)
+    .Some(s)
+}
+
+/// Clear metadata for every block not in `new_gen`, bump the generation and reset the count.
+pub fn Meta.clear_generation(mut m: Meta, new_gen: u32) -> u64 needs { std.Unsafe } {
+    let cleared: u64 = 0
+    for i in 0..m.cap {
+        let g = get_cell(m, COL_GEN, i)
+        if g != new_gen {
+            for c in 0..META_COLUMNS {
+                set_cell(m, c, i, 0)
+            }
+            cleared += 1
+        }
+    }
+    m.generation = new_gen
+    m.count = 0
+    m.evictions += 1
+    cleared
+}
+
+/// Increment the block hotness; sets `FLAG_HOT` once it passes `HOT_THRESHOLD`.
+@overflow(wrap)
+pub fn Meta.bump_hotness(mut m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
+    if slot >= m.cap {
+        return 0
+    }
+    let h = get_cell(m, COL_HOTNESS, slot) + 1
+    set_cell(m, COL_HOTNESS, slot, h)
+    if h > HOT_THRESHOLD {
+        let f = get_cell(m, COL_FLAGS, slot) | FLAG_HOT
+        set_cell(m, COL_FLAGS, slot, f)
+    }
+    h
+}
+
+/// Record slot's last-observed successor (guest RIP, host PC and metadata slot).
+pub fn Meta.successor_set(mut m: Meta, slot: u64, next_rip: u64, next_host: u64, next_slot: u64) needs { std.Unsafe } {
+    if slot >= m.cap {
+        return
+    }
+    set_cell(m, COL_SUCC_RIP_LO, slot, (next_rip & 0xFFFF_FFFF).to_u32())
+    set_cell(m, COL_SUCC_RIP_HI, slot, (next_rip >> 32).to_u32())
+    set_cell(m, COL_SUCC_HOST_LO, slot, (next_host & 0xFFFF_FFFF).to_u32())
+    set_cell(m, COL_SUCC_HOST_HI, slot, (next_host >> 32).to_u32())
+    set_cell(m, COL_SUCC_SLOT, slot, next_slot.to_u32())
+}
+
+/// Look up slot's cached successor for `next_rip`; `host_pc == 0` means no cached edge.
+pub fn Meta.successor_get(m: Meta, slot: u64, next_rip: u64) -> Succ needs { std.Unsafe } {
+    if slot >= m.cap {
+        return Succ { host_pc: 0, slot: 0 }
+    }
+    let lo = get_cell(m, COL_SUCC_RIP_LO, slot).to_u64()
+    let hi = get_cell(m, COL_SUCC_RIP_HI, slot).to_u64()
+    if (lo | (hi << 32)) != next_rip {
+        return Succ { host_pc: 0, slot: 0 }
+    }
+    let hlo = get_cell(m, COL_SUCC_HOST_LO, slot).to_u64()
+    let hhi = get_cell(m, COL_SUCC_HOST_HI, slot).to_u64()
+    Succ {
+        host_pc: hlo | (hhi << 32)
+        slot: get_cell(m, COL_SUCC_SLOT, slot).to_u64()
+    }
+}
+
+/// Lock-free direct-mapped IBTC: guest RIP -> host PC, 2 u64 words per entry.
+/// Aligned 64-bit stores are atomic on ARM64; the reader accepts a hit only after both
+/// words validate (a torn entry reads as a miss and falls back to the metadata table).
+@derive(Copy)
+pub struct Ibtc {
+    pub data: Region
+    pub entries: u64
+    pub hits: u64
+    pub misses: u64
+}
+
+pub const IBTC_DEFAULT_ENTRIES: u64 = 4096
+
+pub fn Ibtc.open(entries: u64) -> Option<Ibtc> needs { lysis.ffi.Libc } {
+    if entries < 8 || (entries & (entries - 1)) != 0 {
+        return .None
+    }
+    let .Some(data) = alloc_data(entries * 16) else { return .None }
+    .Some(Ibtc { data: data, entries: entries, hits: 0, misses: 0 })
+}
+
+pub fn Ibtc.open_default() -> Option<Ibtc> needs { lysis.ffi.Libc } {
+    Ibtc.open(IBTC_DEFAULT_ENTRIES)
+}
+
+pub fn Ibtc.close(b: Ibtc) needs { lysis.ffi.Libc } {
+    free_region(b.data)
+}
+
+priv fn ibtc_index(b: Ibtc, rip: u64) -> u64 {
+    hash_rip(rip) & (b.entries - 1)
+}
+
+pub fn Ibtc.lookup(mut b: Ibtc, rip: u64) -> Option<u64> needs { std.Unsafe } {
+    let idx = ibtc_index(b, rip)
+    let tag = read_u64(b.data, idx * 16)
+    if tag == rip {
+        let host = read_u64(b.data, idx * 16 + 8)
+        if host != 0 {
+            b.hits += 1
+            return .Some(host)
+        }
+    }
+    b.misses += 1
+    .None
+}
+
+pub fn Ibtc.put(mut b: Ibtc, rip: u64, host_pc: u64) needs { std.Unsafe } {
+    let idx = ibtc_index(b, rip)
+    write_u64(b.data, idx * 16, rip)
+    write_u64(b.data, idx * 16 + 8, host_pc)
+}
+
+pub fn Ibtc.clear(mut b: Ibtc) needs { std.Unsafe } {
+    for i in 0..b.entries {
+        write_u64(b.data, i * 16, 0)
+        write_u64(b.data, i * 16 + 8, 0)
+    }
+}
