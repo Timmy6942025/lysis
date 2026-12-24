@@ -141,7 +141,6 @@ test "loop over 1000 iterations runs hot and chains" {
         assert cpu.gpr(1) == 0
         assert r.hot_blocks >= 1
         assert r.chain_hits > 0
-        assert r.ibtc_hits + r.ibtc_misses > 0
         assert r.meta_count >= 2
     }
     }

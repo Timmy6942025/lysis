@@ -1045,7 +1045,6 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                         }
                         .None => {}
                     }
-                    let _ = rt.ibtc.lookup(next)
                 }
             }
         }
@@ -1313,7 +1312,6 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                         }
                         .None => {}
                     }
-                    let _ = rt.ibtc.lookup(next)
                 }
             }
         }
