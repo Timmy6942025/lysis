@@ -36,6 +36,14 @@ pub fn CodeBuf.byte_at(b: CodeBuf, i: u64) -> u8 {
     b.bytes[i]
 }
 
+pub fn CodeBuf.set_byte(mut b: CodeBuf, i: u64, v: u8) {
+    b.bytes[i] = v
+}
+
+pub fn CodeBuf.set_len(mut b: CodeBuf, n: u64) {
+    b.len = n
+}
+
 @overflow(wrap)
 pub fn CodeBuf.emit8(mut b: CodeBuf, v: u8) {
     if b.len < BUF_CAP {

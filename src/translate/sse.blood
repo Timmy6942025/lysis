@@ -1183,6 +1183,86 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
     }
 }
 
+priv fn pair_mov_op(op: lysis.ir.OpKind) -> bool {
+    match op {
+        .Movaps | .Movups | .Movapd | .Movupd | .Movdqa | .Movdqu | .Lddqu | .Movntdq
+        | .Movntps | .Movntdqa => true,
+        _ => false
+    }
+}
+
+priv fn pair_mem_same_base(m1: lysis.isa.x86.MemOperand, m2: lysis.isa.x86.MemOperand) -> bool {
+    if m1.rip_rel || m2.rip_rel { return false }
+    if m1.has_base != m2.has_base || m1.has_index != m2.has_index { return false }
+    if m1.scale != m2.scale || m1.seg != m2.seg { return false }
+    if m1.has_base && m1.base != m2.base { return false }
+    if m1.has_index && m1.index != m2.index { return false }
+    if m1.disp < 0 || m1.disp > 1008 || (m1.disp % 16) != 0 { return false }
+    m2.disp == m1.disp + 16
+}
+
+/// Emit two adjacent 128-bit vector moves sharing base+index as an LDP/STP pair.
+pub fn emit_mov16_pair(mut b: lysis.emit.CodeBuf, n1: lysis.ir.Insn, n2: lysis.ir.Insn, hint: u64, eaf: u64) -> bool {
+    let _ = hint
+    let _ = eaf
+    if !pair_mov_op(n1.op) || !pair_mov_op(n2.op) { return false }
+    if insn_is256(n1) || insn_is256(n2) || insn_is_vex(n1) || insn_is_vex(n2) { return false }
+    match n1.ops[0] {
+        .Xmm(r1) => {
+            let d1: u64 = r1
+            match n1.ops[1] {
+                .Mem(m1) => {
+                    match n2.ops[0] {
+                        .Xmm(r2) => {
+                            let d2: u64 = r2
+                            if d1 == d2 { return false }
+                            match n2.ops[1] {
+                                .Mem(m2) => {
+                                    if !pair_mem_same_base(m1, m2) { return false }
+                                    let ea = simple_ea(mut b, n1, m1, 0)
+                                    if ea.ok && ldp_off_ok(ea.off) {
+                                        e_ldp_q(mut b, d1, d2, ea.rn, ea.off)
+                                        true
+                                    } else { false }
+                                }
+                                _ => false
+                            }
+                        }
+                        _ => false
+                    }
+                }
+                _ => false
+            }
+        }
+        .Mem(m1) => {
+            match n1.ops[1] {
+                .Xmm(r1) => {
+                    let s1: u64 = r1
+                    match n2.ops[0] {
+                        .Mem(m2) => {
+                            match n2.ops[1] {
+                                .Xmm(r2) => {
+                                    let s2: u64 = r2
+                                    if s1 == s2 || !pair_mem_same_base(m1, m2) { return false }
+                                    let ea = simple_ea(mut b, n1, m1, 0)
+                                    if ea.ok && ldp_off_ok(ea.off) {
+                                        e_stp_q(mut b, s1, s2, ea.rn, ea.off)
+                                        true
+                                    } else { false }
+                                }
+                                _ => false
+                            }
+                        }
+                        _ => false
+                    }
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
 priv fn reg_index(op: lysis.isa.x86.Operand) -> Option<u64> {
     match op {
         .Xmm(r) => { let v: u64 = r; .Some(v) }

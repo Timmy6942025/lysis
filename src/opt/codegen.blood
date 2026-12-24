@@ -719,11 +719,18 @@ priv fn emit_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
                     true
                 }
                 .Imm(v) => {
-                    lysis.emit.arm64.mov_imm_w(mut b, x17, (v.to_u64() & mask).to_u32())
+                    let iv = (v.to_u64() & mask)
                     let rb = if allow_zx && (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
-                    if op is .Cmp && simple {
-                        lysis.emit.arm64.subs_reg_w(mut b, x16, rb, x17)
-                    } else if !small_bin(mut b, op, w, rb, x17, dead, is_cmp, simple) { return false }
+                    if op is .Cmp && simple && iv <= 4095 {
+                        lysis.emit.arm64.subs_imm_w(mut b, x16, rb, iv)
+                    } else if op is .Test && simple && lysis.emit.arm64.tst_imm_w(mut b, rb, iv.to_u32()) {
+                        return true
+                    } else {
+                        lysis.emit.arm64.mov_imm_w(mut b, x17, iv.to_u32())
+                        if op is .Cmp && simple {
+                            lysis.emit.arm64.subs_reg_w(mut b, x16, rb, x17)
+                        } else if !small_bin(mut b, op, w, rb, x17, dead, is_cmp, simple) { return false }
+                    }
                     if !is_cmp { write_xreg(mut b, rd, x16, w) }
                     true
                 }
@@ -836,6 +843,24 @@ priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
                             if !dead {
                                 if w64 { lysis.emit.arm64.adds_imm_x(mut b, zr, a, iv) } else { lysis.emit.arm64.adds_imm_w(mut b, zr, a, iv) }
                             }
+                        }
+                        true
+                    } else if !w64 && !mut_lhs && (op is .And || op is .Or || op is .Xor) {
+                        let cv = v.to_u64() & 0xFFFF_FFFF
+                        let mut_ok = false
+                        if op is .And {
+                            if dead { mut_ok = lysis.emit.arm64.and_imm_w(mut b, d, a, cv.to_u32()) }
+                            else { mut_ok = lysis.emit.arm64.ands_imm_w(mut b, d, a, cv.to_u32()) }
+                        } else if op is .Or {
+                            mut_ok = lysis.emit.arm64.orr_imm_w(mut b, d, a, cv.to_u32())
+                        } else {
+                            mut_ok = lysis.emit.arm64.eor_imm_w(mut b, d, a, cv.to_u32())
+                        }
+                        if !mut_ok {
+                            lysis.emit.arm64.mov_imm_w(mut b, x17, cv.to_u32())
+                            if !alu_rr(mut b, op, w64, d, x17, dead) { return false }
+                        } else if !dead && (op is .Or || op is .Xor) {
+                            lysis.emit.arm64.tst_reg_w(mut b, d, d)
                         }
                         true
                     } else {
@@ -1951,32 +1976,49 @@ let cpool = build_pool(cfg, 6)
         let ii: u64 = 0
         while ii < body_end {
             let ins = cfg.blocks[bi].insns[ii].insn
-            let k = lysis.translate.sse.ea_cache_key(ins)
-            let al = lysis.translate.sse.ea_disp_aligned(ins)
-            let eaf: u64 = if k == 0 { 0 } else if ec_k1 == k { 1 } else if ec_k2 == k && al { 2 } else { 0 }
-            if !emit_ir_ea(mut buf, cfg.blocks[bi].insns[ii], vhint, eaf) {
-                return CompileInfo.fail(rip)
-            }
-            if pfold.active == bi + 1 {
-                let pk = 0
-                while pk < pfold.nb {
-                    if pfold.last_ii[pk] == ii {
-                        lysis.emit.arm64.add_imm_x(mut buf, rx(pfold.ptr_reg[pk]), rx(pfold.ptr_reg[pk]), pfold.step)
+            let fused_pair = false
+            if ii + 1 < body_end && pfold.active != bi + 1 {
+                let ir1 = cfg.blocks[bi].insns[ii]
+                let ir2 = cfg.blocks[bi].insns[ii + 1]
+                if !ir1.removed && !ir1.hoisted && !ir2.removed && !ir2.hoisted
+                    && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
+                    if lysis.translate.sse.emit_mov16_pair(mut buf, ins, ir2.insn, vhint, 0) {
+                        fused_pair = true
                     }
-                    pk += 1
                 }
             }
-            if k == 0 {
+            if fused_pair {
                 ec_k1 = 0
                 ec_k2 = 0
-            } else if eaf == 2 {
-            } else if al {
-                ec_k1 = k
+                ii += 2
             } else {
-                ec_k1 = k
-                ec_k2 = 0
+                let k = lysis.translate.sse.ea_cache_key(ins)
+                let al = lysis.translate.sse.ea_disp_aligned(ins)
+                let eaf: u64 = if k == 0 { 0 } else if ec_k1 == k { 1 } else if ec_k2 == k && al { 2 } else { 0 }
+                if !emit_ir_ea(mut buf, cfg.blocks[bi].insns[ii], vhint, eaf) {
+                    return CompileInfo.fail(rip)
+                }
+                if pfold.active == bi + 1 {
+                    let pk = 0
+                    while pk < pfold.nb {
+                        if pfold.last_ii[pk] == ii {
+                            lysis.emit.arm64.add_imm_x(mut buf, rx(pfold.ptr_reg[pk]), rx(pfold.ptr_reg[pk]), pfold.step)
+                        }
+                        pk += 1
+                    }
+                }
+                if k == 0 {
+                    ec_k1 = 0
+                    ec_k2 = 0
+                } else if eaf == 2 {
+                } else if al {
+                    ec_k1 = k
+                } else {
+                    ec_k1 = k
+                    ec_k2 = 0
+                }
+                ii += 1
             }
-            ii += 1
         }
         // Terminator: inspect the final decoded instruction.
         let term = last
@@ -2403,10 +2445,25 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let body_end = if has_term { cnt - 1 } else { cnt }
         let ii: u64 = 0
         while ii < body_end {
-            if !emit_ir_cp(mut buf, cfg.blocks[bi].insns[ii], cpool) {
-                return CompileInfo.fail2(rip, 3, cfg.blocks[bi].insns[ii].insn.rip)
+            let ir1 = cfg.blocks[bi].insns[ii]
+            let fused_pair = false
+            if ii + 1 < body_end {
+                let ir2 = cfg.blocks[bi].insns[ii + 1]
+                if !ir1.removed && !ir1.hoisted && !ir2.removed && !ir2.hoisted
+                    && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
+                    if lysis.translate.sse.emit_mov16_pair(mut buf, ir1.insn, ir2.insn, 16448, 0) {
+                        fused_pair = true
+                    }
+                }
             }
-            ii += 1
+            if fused_pair {
+                ii += 2
+            } else {
+                if !emit_ir_cp(mut buf, ir1, cpool) {
+                    return CompileInfo.fail2(rip, 3, ir1.insn.rip)
+                }
+                ii += 1
+            }
         }
         let term = last
         let handled = true
