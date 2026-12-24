@@ -65,6 +65,8 @@ typedef void (*FnPSSetShader)(void *, void *, void **, unsigned);
 typedef void (*FnVSSetCB)(void *, unsigned, unsigned, void **);
 typedef void (*FnDraw)(void *, unsigned, unsigned);
 typedef void (*FnOMSetRT)(void *, unsigned, void **, void *);
+typedef void (*FnRSSetViewports)(void *, unsigned, const void *);
+typedef void (*FnRSSetScissorRects)(void *, unsigned, const void *);
 
 static void *vfn(void *obj, unsigned idx) { return ((void ***)obj)[0][idx]; }
 
@@ -175,6 +177,10 @@ void mainCRTStartup(void) {
     if (gr != 0 || !cb) ExitProcess(1);
 
     unsigned int stride = sizeof(TriVertex), offset = 0;
+    float viewport[6] = { 0.0f, 0.0f, 960.0f, 540.0f, 0.0f, 1.0f };
+    int scissor[4] = { 0, 0, 960, 540 };
+    ((FnRSSetViewports)vfn(ctx, 44))(ctx, 1, viewport);
+    ((FnRSSetScissorRects)vfn(ctx, 45))(ctx, 1, scissor);
     float color[4] = { 0.25f, 0.5f, 0.75f, 1.0f };
     const int frames = 120;
     unsigned last_center = 0, last_corner = 0;

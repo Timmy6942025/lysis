@@ -66,6 +66,9 @@ priv fn tc_run_insn(insn: lysis.ir.Insn, mut cpu: lysis.runtime.Cpu) -> lysis.ru
     if st.has_cond {
         lysis.emit.arm64.b_cond_patch(mut buf, st.cond_at, st.cond, st.cond_target)
     }
+    if st.taken_at != 0 {
+        lysis.emit.arm64.b_patch(mut buf, st.taken_at, epi)
+    }
     lysis.runtime.write_code_buf(regv, 0, buf)
     let next = lysis.runtime.call_block(regv, 0, mut cpu)
     cpu.set_rip(next)
@@ -153,6 +156,30 @@ test "control: parity jcc routes through flags.eval_cond and branches on Ne" {
     assert st.terminated
     assert st.has_cond
     assert st.cond == lysis.isa.arm64.Cond.Ne
+}
+
+test "control: parity jcc preserves NZCV across the exit" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // jp not taken (PF=0): the exit must keep the x86 NZCV, not the cmp result.
+            let insn = tc_rel_insn(.Jcc, 4, .P, 2, 0x1000, false)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_rflags(0x202)
+            cpu.set_nzcv(0x2000_0000)
+            let r = tc_run_insn(insn, mut cpu)
+            assert r.ok
+            assert cpu.rip() == 0x1002
+            assert cpu.nzcv() == 0x2000_0000
+            // jp taken (PF=1): the taken path also preserves NZCV.
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_rflags(0x206)
+            cpu2.set_nzcv(0x8000_0000)
+            let r2 = tc_run_insn(insn, mut cpu2)
+            assert r2.ok
+            assert cpu2.rip() == 0x1006
+            assert cpu2.nzcv() == 0x8000_0000
+        }
+    }
 }
 
 test "control: call rel records Call(target, return_to)" {

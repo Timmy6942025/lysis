@@ -102,6 +102,7 @@ priv fn emit_cond_exit(
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
+    lysis.emit.arm64.msr_nzcv(mut b, rx(20))
     if st.win_abi {
         lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
         lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
@@ -117,6 +118,7 @@ priv fn emit_cond_exit(
     lysis.emit.arm64.b_here(mut b, 0)
     let taken = b.len()
     lysis.emit.arm64.b_cond_patch(mut b, st.cond_at, cond, taken)
+    lysis.emit.arm64.msr_nzcv(mut b, rx(20))
     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
     if st.win_abi {
         lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
@@ -255,8 +257,10 @@ priv fn ret_imm(n: lysis.ir.Insn) -> u64 {
 }
 
 /// Map a Jcc condition to an ARM64 condition. NZCV-expressible conditions map directly;
-/// parity conditions materialize through the flags seam into X17 and branch on X17 != 0.
+/// parity conditions materialize through the flags seam into X19 and branch on X19 != 0.
+/// The x86 NZCV is saved in X20 so the exit restores it after the condition test.
 priv fn jcc_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode) -> lysis.isa.arm64.Cond {
+    lysis.emit.arm64.mrs_nzcv(mut b, rx(20))
     lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
     lysis.translate.flags.eval_cond(mut b, cc, rx(19))
     lysis.emit.arm64.cmp_imm_w(mut b, rx(19), 0)
