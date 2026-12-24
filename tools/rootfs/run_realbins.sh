@@ -49,6 +49,21 @@ run_case dirname_root dirname /a
 run_case_in tr_delete_l "$TMP/in.txt" tr -d l
 run_case seq_single seq 4
 run_case_in cat_stdin "$TMP/in.txt" cat
+run_case_in wc_m "$TMP/in.txt" wc -m
+run_case head_n_two head -n 2 "$TMP/in.txt"
+run_case basename_trailing basename /a/b/
+run_case dirname_root_slash dirname /
+run_case seq_sep_slash seq -s/ 1 3
+run_case_in tr_squeeze_l "$TMP/in.txt" tr -s l
+run_case head_c0 head -c 0 "$TMP/in.txt"
+run_case tail_c0 tail -c 0 "$TMP/in.txt"
+run_case_in md5sum_b_stdin "$TMP/in.txt" md5sum -b
+run_case cat_same_twice cat "$TMP/in.txt" "$TMP/in.txt"
+run_case printf_two printf '%s=%d;' a 1
+run_case printf_zero printf '%05d' 42
+run_case echo_dashn_multi echo a b c
+run_case uname_o uname -o
+run_case basename_two basename /a/b/c
 run_case echo_basic echo hello real
 run_case echo_n echo -n hi
 run_case printf_basic printf '%s %d\n' hello 42
