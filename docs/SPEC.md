@@ -150,7 +150,7 @@ is `N * 8`. Emitted code accesses fields with `LDR`/`STR` at these offsets (cons
 | 90 | 720 | lazy flags lhs | |
 | 91 | 728 | lazy flags rhs | |
 | 92 | 736 | x87 TOP (low 3 bits) | `Cpu.x87_top` |
-| 93..95 | 744..767 | reserved | — |
+| 93..95 | 744..767 | reserved scratch for the flags seam (W1-7); never touched by the spine block ABI | — |
 
 `Cpu.new()` returns the zeroed state. `size_of<Cpu>() == 768`.
 
@@ -235,10 +235,12 @@ pub fn translate_block(code: [u8], rip: u64, buf: mut lysis.emit.CodeBuf) -> Blo
 The block is called as `fn(target: u64, state: *mut u64) -> next_rip: u64` via
 `lysis.ffi.Jit.call_indirect`; AAPCS64 passes `state` in `X0` (`X1` is the slice length).
 
-- **Prologue**: `X28 = X0`; load `X0..X15` from `[X28, #i*8]`; `LDR X17, [X28, #OFF_NZCV]`,
-  `MSR NZCV, X17`.
+- **Prologue**: save the caller's callee-saved `X28` on the host stack (`STR X28, [SP, #-16]!`,
+  preserving 16-byte alignment); `X28 = X0`; load `X0..X15` from `[X28, #i*8]`; `LDR X17,
+  [X28, #OFF_NZCV]`, `MSR NZCV, X17`.
 - **Epilogue**: store `X0..X15` to `Cpu`; `MRS X17, NZCV` + store to `[X28, #OFF_NZCV]`; store
-  next RIP to `[X28, #OFF_RIP]` **and** to `X0`; `RET` to the runtime caller.
+  next RIP to `[X28, #OFF_RIP]` **and** to `X0`; restore the caller's `X28` (`LDR X28, [SP],
+  #16`); `RET` to the runtime caller. `X29`/`X30` are never touched.
 - Every terminator sets `X16` = next guest RIP and branches to the single shared epilogue.
   `next_rip == 0` is the halt sentinel (`lysis.runtime.HALT_RIP`).
 - Guest `ret`: `LDR X16, [X4], #8` (pop guest return address). Guest `call rel`: `STR X16,

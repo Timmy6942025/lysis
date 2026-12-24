@@ -91,6 +91,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), lysis.runtime.OFF_RIP)
     lysis.emit.arm64.mov_reg_x(mut buf, rx(0), rx(16))
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(28), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ret_default(mut buf)
     if st.has_exit {
         lysis.emit.arm64.b_patch(mut buf, st.exit_at, epi)
@@ -111,6 +112,7 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
     let x16 = rx(16)
     let x17 = rx(17)
     let x28 = rx(28)
+    lysis.emit.arm64.str_x_pre(mut b, x28, lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.mov_reg_x(mut b, x28, x0)
     for i in 0..16 {
         lysis.emit.arm64.ldr_x(mut b, rx(i), x28, i * 8)
