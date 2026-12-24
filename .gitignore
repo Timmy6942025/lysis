@@ -21,3 +21,8 @@ target/
 
 # local scratch
 /tmp/
+
+# W0-2/W1-18 runner build outputs
+/tests/differential/build/
+/tools/oracle/build/
+/bench/out/
