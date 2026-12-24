@@ -481,9 +481,13 @@ pub fn run_pe_file(path: str, max_steps: u64, trace: bool) -> PeRunOutcome
     let dlls: [DllEntry; 4] = [DllEntry { base: 0, size: 0, entry: 0 }; 4]
     let dcount: u64 = 0
     let k: u64 = 0
+    // DXVK's d3d11/d3d9/d3d10core DLLs import DXGI, so load dxvk_dxgi.dll whenever any D3D
+    // routed DLL is referenced (even if the EXE only names d3d11.dll).
+    let any_d3d = bytes_has_ci(exe_bytes.view_of(), "d3d11.dll") || bytes_has_ci(exe_bytes.view_of(), "d3d9.dll") || bytes_has_ci(exe_bytes.view_of(), "d3d10core.dll")
     while k < 4 {
         let alias_want = dll_alias_name(k)
-        if !bytes_has_ci(exe_bytes.view_of(), alias_want) {
+        let wanted = if k == 0 { bytes_has_ci(exe_bytes.view_of(), alias_want) || any_d3d } else { bytes_has_ci(exe_bytes.view_of(), alias_want) }
+        if !wanted {
             k += 1
             continue
         }
