@@ -1057,3 +1057,47 @@ test "sse: packuswb saturates signed words to unsigned bytes" {
         }
     }
 }
+
+test "sse2: cvtsi2sd with REX.W converts 64-bit GPR" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0x1_0000_0000)
+            set_xmm(mut cpu, 0, 0, 0)
+            let n = mk(.Cvtsi2sd, [xmm(0), regop(.Rax), xmm(0), xmm(0)], 2)
+            n.prefix.rex = 0x48
+            assert run_insn(n, mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0x41F0000000000000
+        }
+    }
+}
+
+test "sse2: cmpsd nle (cmpsd imm 6) produces correct mask" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let cpu = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu, 0, 0x4000000000000000, 0x1234)
+            set_xmm(mut cpu, 1, 0x3FF0000000000000, 0)
+            assert run_insn(mk(.Cmpsd, [xmm(0), xmm(1), immo(6), immo(0)], 3), mut cpu)
+            assert get_xmm_lo(cpu, 0) == 0xFFFFFFFFFFFFFFFF
+            assert get_xmm_hi(cpu, 0) == 0x1234
+
+            let cpu2 = lysis.runtime.Cpu.new()
+            set_xmm(mut cpu2, 0, 0x3FF0000000000000, 0)
+            set_xmm(mut cpu2, 1, 0x4000000000000000, 0)
+            assert run_insn(mk(.Cmpsd, [xmm(0), xmm(1), immo(6), immo(0)], 3), mut cpu2)
+            assert get_xmm_lo(cpu2, 0) == 0
+        }
+    }
+}
+
+test "sse2: DXVK d3d11 double block executes without SIGILL" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8; 52] = [0xF2,0x48,0x0F,0x2C,0xC0,0x66,0x0F,0xEF,0xC9,0x66,0x0F,0x55,0xD0,0xF2,0x48,0x0F,0x2A,0xC8,0x66,0x0F,0x28,0xE1,0xF2,0x0F,0xC2,0xE0,0x06,0x66,0x0F,0x54,0xE3,0xF2,0x0F,0x5C,0xCC,0x66,0x0F,0x28,0xC1,0x66,0x0F,0x56,0xC2,0xF2,0x0F,0x58,0xC3,0x66,0x0F,0x2F,0xC1,0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            let r = lysis.runtime.run_snippet(code, 0x1000, mut cpu, 200)
+            assert r.ok
+        }
+    }
+}

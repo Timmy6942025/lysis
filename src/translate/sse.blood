@@ -1653,7 +1653,7 @@ priv fn handle_comi(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool) -> b
 priv fn handle_cvtsi2f(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, dbl: bool) -> bool {
     let ex = operand_ex(n, false)
     let s0 = pick_scratch(ex, 31)
-    let sf64 = n.prefix.w || n.prefix.op_size == 8
+    let sf64 = (n.prefix.rex & 8) != 0 || n.prefix.w || n.prefix.op_size == 8
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
@@ -1700,7 +1700,7 @@ priv fn handle_cvtsi2f(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool
 priv fn handle_cvtf2si(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool, trunc: bool) -> bool {
     let ex = operand_ex(n, false)
     let s0 = pick_scratch(ex, 31)
-    let sf64 = n.prefix.w || n.prefix.op_size == 8
+    let sf64 = (n.prefix.rex & 8) != 0 || n.prefix.w || n.prefix.op_size == 8
     spill_v(mut b, s0, OFF_VSCRATCH0)
     let src = src_reg(mut b, n, n.ops[1], false, 0, s0, if dbl { 1 } else { 2 }, 0)
     // Move source low lane into s0 then convert to GPR x16.
@@ -3789,10 +3789,10 @@ priv fn cmp_pred_vec(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bo
         e_vfop(mut b, true, false, false, dbl, 28, s1, a, a)
         e_vfop(mut b, true, false, false, dbl, 28, s0, bb, bb)
         e_vlogic(mut b, true, 0, s0, s0, s1)
-        e_v2misc(mut b, true, true, if dbl { 3 } else { 2 }, 22, s0, s0) // MVN
+        e_v2misc(mut b, true, true, 0, 22, s0, s0) // MVN
     }
     if pred >= 4 {
-        e_v2misc(mut b, true, true, if dbl { 3 } else { 2 }, 22, s0, s0)
+        e_v2misc(mut b, true, true, 0, 22, s0, s0)
     }
     e_vmov(mut b, d, s0)
 }
