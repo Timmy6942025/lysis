@@ -454,3 +454,48 @@ identical to the native PPM).
   entry points directly (libvulkan.so.1 exports core + WSI symbols).
 - OpenGL on this host is Apple's Metal-backed 2.1 implementation; EGL/GLES are mapped only if
   the dylibs are installed.
+
+### 11.4 Third-party validation — QuakeSpasm 0.97.1 (SDL2 + OpenGL)
+
+`tools/gfx/linux/quakespasm/build.sh` downloads QuakeSpasm 0.97.1 source, Mesa GL headers
+and the freely distributable Quake 1.06 shareware data, then cross-builds a PIE x86-64
+Linux binary (`qrun/quakespasm-pie`) against the Ubuntu rootfs and generated SDL2/GL stub
+libraries.
+
+Runtime support added to `src/ffi/dyn_glue.c` for older/third-party glibc binaries:
+
+| import / behaviour | glue |
+|---|---|
+| `stat`/`lstat`/`__xstat`/`__lxstat` | host `stat` converted to the Linux x86-64 `struct stat` layout |
+| `opendir`/`readdir`/`closedir` | host `DIR` + Linux `struct dirent` layout (`d_name` at offset 19) |
+| `vsnprintf`/`vsprintf`/`vfprintf`/`vprintf` | guest SysV `va_list` walker (`gp_offset`/`fp_offset`/overflow area) + same formatter as `printf` |
+| `setjmp`/`_setjmp`/`longjmp` | guest `jmp_buf` holding the 16 GPRs + return RIP/RSP; `longjmp` rewrites the stub return slot so the stub `ret` lands on the saved RIP |
+| `SDL_SetEventFilter`/`SDL_GetEventFilter` | no-op (host SDL cannot call guest x86-64 callbacks) |
+| `SDL_GL_GetProcAddress` | returns the guest import stub for names the binary force-imports (`glprocs_refs.c`), since host GL returns ARM64 pointers |
+
+Special-import indices 56–60 are the Vulkan wide-arg entries and 63 is the loader's
+init-continuation stub in `src/loader/elf.blood`; the new special codes skip those slots
+(`SP_FTELL` is 64, not 63). A collision there previously made every `ftell` call dispatch
+into the init-continuation entry.
+
+What works under `lysis run ./quakespasm-pie -basedir . -nosound +timedemo demo1`:
+SDL2 initialisation, window + OpenGL 2.1 (Metal) context, pak0/quakespasm.pak loading
+(all 339 pak directory entries), console/GL drawing (`glTexCoord2f`/`glVertex2f`/`glEnd`/
+`SDL_GL_SwapWindow`), default.cfg execution, cvar registration, demo start ("the
+Necropolis", "Using protocol 15"), and reaching the demo play loop (2.9M guest steps).
+
+Limitations still blocking the timedemo print and screenshot, all outside this seam:
+
+1. The official prebuilt `quakespasm-sdl2` release is a dynamic **ET_EXEC** at 0x400000;
+   macOS cannot map below 4 GiB, the loader maps it with a bias and does not relocate
+   absolute code references, so it faults at 0x405060. It also imports libvorbisfile /
+   libvorbis / libogg / libmad, which are not present on the host. The PIE rebuild avoids
+   both.
+2. QuakeSpasm's own `Q_strcmp` compiled as a pointer-walking loop returns 0 for unequal
+   strings under the current translator (a cvar lookup for `fov` matched `fraglimit`, and
+   `SCR_Init` then aborted with `Bad fov: 0`). Rebuilding that function as `strcmp()`
+   (host libc via the dyn thunk) gets past cvar registration into the timedemo loop, but
+   the run then ends early (host SIGSEGV in the 0x3e3 range or a quiet `HALT_RIP`) before
+   `CL_FinishTimeDemo` prints frames/fps. A standalone reproducer of the same loop passes,
+   so the trigger is build/context specific; both need the translator seam
+   (`src/translate/*`) and a minimal reproducer.

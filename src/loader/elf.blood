@@ -721,11 +721,11 @@ const DENT_STRIDE: u64 = 32
 const DENT_ARM: u64 = 8
 const DENT_STUB: u64 = 16
 const DENT_KIND: u64 = 24
-const DYN_FIRST_GENERIC: u64 = 64
+const DYN_FIRST_GENERIC: u64 = 128
 const DYN_MAX_ENTRIES: u64 = 1000
 const DYN_STUB_BYTES: u64 = 16
 const DYN_CTX_BYTES: u64 = 65536
-const DYN_STUB_BYTES_TOTAL: u64 = 16384
+const DYN_STUB_BYTES_TOTAL: u64 = 32768
 const DYN_ARM_BYTES: u64 = 1024 * 1024
 
 pub fn dyn_ctx_get() -> u64 needs { lysis.syscall.Host } {

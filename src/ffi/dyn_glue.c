@@ -25,9 +25,15 @@
 #include <wchar.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <math.h>
+#include <sys/stat.h>
+#include <dirent.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
+
+static int dyn_trace_on(void);
+
 
 static uint64_t g_ctx = 0;
 uint64_t lysis_dyn_get_ctx(void) { return g_ctx; }
@@ -353,7 +359,7 @@ int sched_setaffinity(int pid, size_t sz, const void *mask) { (void)pid;(void)sz
 int freecon(char *con) { (void)con; return 0; }
 ssize_t __readlink_chk(const char *path, char *buf, size_t len, size_t dl) { (void)dl; return readlink(path, buf, len); }
 
-uint64_t lysis_dyn_dlsym(const char *name) {
+static uint64_t dlsym_impl(const char *name) {
   if (!name) return 0;
   if (!strcmp(name, "lysis_dyn_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_rss_kib;
   if (!strcmp(name, "lysis_dyn_peak_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_peak_rss_kib;
@@ -463,6 +469,23 @@ uint64_t lysis_dyn_dlsym(const char *name) {
   return (uint64_t)(uintptr_t)p;
 }
 
+static const char *g_idx_names[1000];
+static int g_idx_next = 128;
+
+static int dyn_trace_on(void) {
+  static int v = -1;
+  if (v < 0) v = getenv("LYSIS_DYN_TRACE") ? 1 : 0;
+  return v;
+}
+
+uint64_t lysis_dyn_dlsym(const char *name) {
+  if (!name) return 0;
+  if (dyn_trace_on()) fprintf(stderr, "[dyn sym] %s\n", name);
+  uint64_t r = dlsym_impl(name);
+  if (r && g_idx_next < 1000) g_idx_names[g_idx_next++] = name;
+  return r;
+}
+
 // Special-import codes shared with src/loader/elf.blood.
 enum {
   SP_NONE = 0,
@@ -509,9 +532,34 @@ enum {
   // glReadPixels takes 7 arguments (6 regs + 1 stack); the generic thunk only carries
   // register args, so the glue reads the stack arg from the saved guest RSP.
   SP_GL_READ_PIXELS = 40,
+  // Older glibc (and third-party binaries) import compat libc entry points.
+  SP_XSTAT = 41,
+  SP_LXSTAT = 42,
+  SP_SSCANF = 43,
+  SP_FSCANF = 44,
+  SP_SINCOS = 45,
+  SP_H_ERRNO_LOC = 46,
+  SP_FOPEN = 47,
+  SP_VSNPRINTF = 48,
+  SP_VSPRINTF = 49,
+  SP_VFPRINTF = 50,
+  SP_STAT = 51,
+  SP_LSTAT = 52,
+  SP_OPENDIR = 53,
+  SP_READDIR = 54,
+  SP_CLOSEDIR = 55,
   // Vulkan entry points with more than 6 integer/pointer args: the glue reads the
   // overflow args from the saved guest RSP (SysV stack layout).
-  SP_VK_WIDE_BASE = 48
+  SP_VK_WIDE_BASE = 56,
+  SP_FREAD = 61,
+  SP_FSEEK = 62,
+  SP_FTELL = 64,
+  SP_VPRINTF = 65,
+  SP_SDL_SET_EVENT_FILTER = 66,
+  SP_SDL_GET_EVENT_FILTER = 67,
+  SP_SETJMP = 68,
+  SP_LONGJMP = 69,
+  SP_SDL_GL_GET_PROC_ADDRESS = 70
 };
 
 uint64_t lysis_dyn_special(const char *n) {
@@ -558,6 +606,30 @@ uint64_t lysis_dyn_special(const char *n) {
   if (!strcmp(n, "clock_gettime")) return SP_CLOCK_GETTIME;
   if (!strcmp(n, "clock_getres")) return SP_CLOCK_GETRES;
   if (!strcmp(n, "glReadPixels")) return SP_GL_READ_PIXELS;
+  if (!strcmp(n, "__xstat") || !strcmp(n, "__fxstat") || !strcmp(n, "__xstat64")) return SP_XSTAT;
+  if (!strcmp(n, "__lxstat") || !strcmp(n, "__lxstat64")) return SP_LXSTAT;
+  if (!strcmp(n, "stat") || !strcmp(n, "stat64")) return SP_STAT;
+  if (!strcmp(n, "lstat") || !strcmp(n, "lstat64")) return SP_LSTAT;
+  if (!strcmp(n, "opendir")) return SP_OPENDIR;
+  if (!strcmp(n, "readdir")) return SP_READDIR;
+  if (!strcmp(n, "closedir")) return SP_CLOSEDIR;
+  if (!strcmp(n, "__isoc99_sscanf") || !strcmp(n, "sscanf")) return SP_SSCANF;
+  if (!strcmp(n, "__isoc99_fscanf") || !strcmp(n, "fscanf")) return SP_FSCANF;
+  if (!strcmp(n, "sincos")) return SP_SINCOS;
+  if (!strcmp(n, "__h_errno_location")) return SP_H_ERRNO_LOC;
+  if (!strcmp(n, "fopen") || !strcmp(n, "fopen64")) return SP_FOPEN;
+  if (!strcmp(n, "fread")) return SP_FREAD;
+  if (!strcmp(n, "fseek")) return SP_FSEEK;
+  if (!strcmp(n, "ftell")) return SP_FTELL;
+  if (!strcmp(n, "vsnprintf")) return SP_VSNPRINTF;
+  if (!strcmp(n, "vsprintf")) return SP_VSPRINTF;
+  if (!strcmp(n, "vfprintf")) return SP_VFPRINTF;
+  if (!strcmp(n, "vprintf")) return SP_VPRINTF;
+  if (!strcmp(n, "SDL_SetEventFilter")) return SP_SDL_SET_EVENT_FILTER;
+  if (!strcmp(n, "SDL_GetEventFilter")) return SP_SDL_GET_EVENT_FILTER;
+  if (!strcmp(n, "setjmp") || !strcmp(n, "_setjmp") || !strcmp(n, "__sigsetjmp")) return SP_SETJMP;
+  if (!strcmp(n, "longjmp") || !strcmp(n, "_longjmp") || !strcmp(n, "siglongjmp")) return SP_LONGJMP;
+  if (!strcmp(n, "SDL_GL_GetProcAddress")) return SP_SDL_GL_GET_PROC_ADDRESS;
   for (int i = 0; i < 4; i++)
     if (!strcmp(n, g_vk_wide_names[i])) return SP_VK_WIDE_BASE + (uint64_t)i;
   return 0;
@@ -698,6 +770,188 @@ static int fmt_core(uint64_t *w, int int_i, int fp_i, const char *fmt, char *out
     }
     case 'n': {
       (void)get_int_arg(w, int_i++);
+      n = 0;
+      break;
+    }
+    default: {
+      spec[si] = conv;
+      spec[si + 1] = 0;
+      n = snprintf(buf, sizeof buf, "%%%s", spec + 1);
+      break;
+    }
+    }
+    if (n < 0) n = 0;
+    if (n > (int)sizeof buf) n = (int)sizeof buf;
+    for (int k = 0; k < n; k++) {
+      if (len + 1 < cap) out[len] = buf[k];
+      len++;
+    }
+  }
+  if (cap) out[len < cap ? len : cap - 1] = 0;
+  return (int)len;
+}
+
+typedef struct {
+  uint64_t gp_off, fp_off, overflow, regsave;
+} GuestVa;
+
+static uint64_t va_gp(GuestVa *v) {
+  if (v->gp_off <= 40 && v->regsave) {
+    uint64_t r = *(uint64_t *)(uintptr_t)(v->regsave + v->gp_off);
+    v->gp_off += 8;
+    return r;
+  }
+  uint64_t r = *(uint64_t *)(uintptr_t)v->overflow;
+  v->overflow += 8;
+  return r;
+}
+
+static uint64_t va_fp(GuestVa *v) {
+  if (v->fp_off <= 160 && v->regsave) {
+    uint64_t r = *(uint64_t *)(uintptr_t)(v->regsave + v->fp_off);
+    v->fp_off += 16;
+    return r;
+  }
+  uint64_t r = *(uint64_t *)(uintptr_t)v->overflow;
+  v->overflow += 8;
+  return r;
+}
+
+static void va_load(GuestVa *v, uint64_t ap) {
+  v->gp_off = *(uint32_t *)(uintptr_t)ap;
+  v->fp_off = *(uint32_t *)(uintptr_t)(ap + 4);
+  v->overflow = *(uint64_t *)(uintptr_t)(ap + 8);
+  v->regsave = *(uint64_t *)(uintptr_t)(ap + 16);
+}
+
+static void va_store(GuestVa *v, uint64_t ap) {
+  *(uint32_t *)(uintptr_t)ap = (uint32_t)v->gp_off;
+  *(uint32_t *)(uintptr_t)(ap + 4) = (uint32_t)v->fp_off;
+  *(uint64_t *)(uintptr_t)(ap + 8) = v->overflow;
+}
+
+static int fmt_va_core(GuestVa *va, const char *fmt, char *out, size_t cap) {
+  size_t len = 0;
+  const char *p = fmt;
+  while (*p) {
+    char c = *p++;
+    if (c != '%') {
+      if (len + 1 < cap) out[len] = c;
+      len++;
+      continue;
+    }
+    if (*p == '%') {
+      p++;
+      if (len + 1 < cap) out[len] = '%';
+      len++;
+      continue;
+    }
+    char spec[80];
+    int si = 0;
+    spec[si++] = '%';
+    while (*p && strchr("-+ #0'", *p)) {
+      if (si < 48) spec[si++] = *p;
+      p++;
+    }
+    if (*p == '*') {
+      p++;
+      int wv = (int)(int64_t)va_gp(va);
+      si += snprintf(spec + si, 16, "%d", wv);
+    } else {
+      while (*p >= '0' && *p <= '9') {
+        if (si < 56) spec[si++] = *p;
+        p++;
+      }
+    }
+    if (*p == '.') {
+      if (si < 60) spec[si++] = *p;
+      p++;
+      if (*p == '*') {
+        p++;
+        int pv = (int)(int64_t)va_gp(va);
+        si += snprintf(spec + si, 16, "%d", pv);
+      } else {
+        while (*p >= '0' && *p <= '9') {
+          if (si < 60) spec[si++] = *p;
+          p++;
+        }
+      }
+    }
+    int is_long = 0;
+    while (*p && strchr("hljztLq", *p)) {
+      if (*p == 'l' || *p == 'j' || *p == 'z' || *p == 't' || *p == 'q') is_long = 1;
+      p++;
+    }
+    char conv = *p ? *p++ : ' ';
+    char buf[512];
+    int n = 0;
+    switch (conv) {
+    case 'd':
+    case 'i': {
+      uint64_t raw = va_gp(va);
+      int64_t v = is_long ? (int64_t)raw : (int64_t)(int32_t)raw;
+      spec[si] = 'l';
+      spec[si + 1] = 'l';
+      spec[si + 2] = conv;
+      spec[si + 3] = 0;
+      n = snprintf(buf, sizeof buf, spec, (long long)v);
+      break;
+    }
+    case 'u':
+    case 'x':
+    case 'X':
+    case 'o': {
+      uint64_t raw = va_gp(va);
+      uint64_t v = is_long ? raw : (uint64_t)(uint32_t)raw;
+      spec[si] = 'l';
+      spec[si + 1] = 'l';
+      spec[si + 2] = conv;
+      spec[si + 3] = 0;
+      n = snprintf(buf, sizeof buf, spec, (unsigned long long)v);
+      break;
+    }
+    case 'c': {
+      int v = (int)va_gp(va);
+      spec[si] = conv;
+      spec[si + 1] = 0;
+      n = snprintf(buf, sizeof buf, spec, v);
+      break;
+    }
+    case 's': {
+      const char *s = (const char *)(uintptr_t)va_gp(va);
+      if (!s) s = "(null)";
+      spec[si] = conv;
+      spec[si + 1] = 0;
+      n = snprintf(buf, sizeof buf, spec, s);
+      break;
+    }
+    case 'p': {
+      void *v = (void *)(uintptr_t)va_gp(va);
+      spec[si] = 'p';
+      spec[si + 1] = 0;
+      n = snprintf(buf, sizeof buf, spec, v);
+      break;
+    }
+    case 'f':
+    case 'F':
+    case 'e':
+    case 'E':
+    case 'g':
+    case 'G':
+    case 'a':
+    case 'A': {
+      union {
+        uint64_t u;
+        double d;
+      } u;
+      u.u = va_fp(va);
+      spec[si] = conv;
+      spec[si + 1] = 0;
+      n = snprintf(buf, sizeof buf, spec, u.d);
+      break;
+    }
+    case 'n': {
+      (void)va_gp(va);
       n = 0;
       break;
     }
@@ -1111,6 +1365,262 @@ uint64_t lysis_dyn_gl_read_pixels_c(uint64_t *w) {
   return 0;
 }
 
+// -- Compat libc entry points used by older/third-party Linux binaries -------------
+typedef struct {
+  uint64_t st_dev, st_ino, st_nlink;
+  uint32_t st_mode, st_uid, st_gid, pad0;
+  uint64_t st_rdev, st_size, st_blksize, st_blocks;
+  int64_t atime_sec, atime_nsec, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec;
+  int64_t unused[3];
+} LinuxStat64C;
+
+static void fill_linux_stat(uint64_t dst, const struct stat *st) {
+  LinuxStat64C out;
+  memset(&out, 0, sizeof out);
+  out.st_dev = (uint64_t)st->st_dev;
+  out.st_ino = (uint64_t)st->st_ino;
+  out.st_nlink = (uint64_t)st->st_nlink;
+  out.st_mode = (uint32_t)st->st_mode;
+  out.st_uid = (uint32_t)st->st_uid;
+  out.st_gid = (uint32_t)st->st_gid;
+  out.st_rdev = (uint64_t)st->st_rdev;
+  out.st_size = (uint64_t)st->st_size;
+  out.st_blksize = (uint64_t)st->st_blksize;
+  out.st_blocks = (uint64_t)st->st_blocks;
+  out.atime_sec = (int64_t)st->st_atime;
+  out.atime_nsec = (int64_t)st->st_atimespec.tv_nsec;
+  out.mtime_sec = (int64_t)st->st_mtime;
+  out.mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+  out.ctime_sec = (int64_t)st->st_ctime;
+  out.ctime_nsec = (int64_t)st->st_ctimespec.tv_nsec;
+  memcpy((void *)(uintptr_t)dst, &out, sizeof out);
+}
+
+static __thread int t_herrno;
+
+uint64_t lysis_dyn_h_errno_loc_c(uint64_t *w) {
+  (void)w;
+  return (uint64_t)(uintptr_t)&t_herrno;
+}
+
+static uint64_t xstat_common(uint64_t *w, int follow) {
+  const char *path = (const char *)(uintptr_t)w[6];
+  uint64_t buf = w[2];
+  struct stat st;
+  int r = follow ? stat(path, &st) : lstat(path, &st);
+  if (dyn_trace_on()) fprintf(stderr, "[xstat] %s -> %d size=%lld mode=%o\n", path ? path : "(null)", r, (long long)st.st_size, (unsigned)st.st_mode);
+  if (r != 0) {
+    t_errno = errno;
+    return (uint64_t)(int64_t)-1;
+  }
+  if (buf) fill_linux_stat(buf, &st);
+  return 0;
+}
+
+uint64_t lysis_dyn_xstat_c(uint64_t *w) { return xstat_common(w, 1); }
+uint64_t lysis_dyn_lxstat_c(uint64_t *w) { return xstat_common(w, 0); }
+
+static uint64_t stat_common(uint64_t *w, int follow) {
+  const char *path = (const char *)(uintptr_t)w[7];
+  uint64_t buf = w[6];
+  struct stat st;
+  int r = follow ? stat(path, &st) : lstat(path, &st);
+  if (dyn_trace_on()) fprintf(stderr, "[stat] %s -> %d size=%lld mode=%o\n", path ? path : "(null)", r, (long long)st.st_size, (unsigned)st.st_mode);
+  if (r != 0) {
+    t_errno = errno;
+    return (uint64_t)(int64_t)-1;
+  }
+  if (buf) fill_linux_stat(buf, &st);
+  return 0;
+}
+
+uint64_t lysis_dyn_stat_c(uint64_t *w) { return stat_common(w, 1); }
+uint64_t lysis_dyn_lstat_c(uint64_t *w) { return stat_common(w, 0); }
+
+uint64_t lysis_dyn_sincos_c(uint64_t *w) {
+  union {
+    uint64_t u;
+    double d;
+  } x;
+  x.u = w[24];
+  uint64_t sp = w[7], cp = w[6];
+  if (sp) *(double *)(uintptr_t)sp = sin(x.d);
+  if (cp) *(double *)(uintptr_t)cp = cos(x.d);
+  return 0;
+}
+
+static int scan_is_ws(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+// Mini scanf built from the guest register file (variadic args cannot be forwarded to
+// Apple's va_list). Supports %d/i/u/o/x/X, %f/e/g/a, %s, %c, %[..], %p, %n, %% and
+// suppression/width/length modifiers.
+static int scan_core(const char *in, const char *fmt, uint64_t *w, int int_i, int fp_i, size_t *consumed) {
+  const char *s = in;
+  int assigned = 0;
+  while (*fmt) {
+    unsigned char fc = (unsigned char)*fmt;
+    if (scan_is_ws((char)fc)) {
+      while (scan_is_ws(*fmt)) fmt++;
+      while (scan_is_ws(*s)) s++;
+      continue;
+    }
+    if (fc != '%') {
+      if (*s != (char)fc) break;
+      s++;
+      fmt++;
+      continue;
+    }
+    fmt++;
+    if (*fmt == '%') {
+      if (*s != '%') break;
+      s++;
+      fmt++;
+      continue;
+    }
+    int suppress = 0, width = 0, len = 0;
+    if (*fmt == '*') { suppress = 1; fmt++; }
+    while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+    if (*fmt == 'h') { len = 1; fmt++; if (*fmt == 'h') { len = 2; fmt++; } }
+    else if (*fmt == 'l') { len = 3; fmt++; if (*fmt == 'l') { len = 4; fmt++; } }
+    else if (*fmt == 'L') { len = 5; fmt++; }
+    char conv = *fmt ? *fmt++ : 0;
+    char set[256];
+    int negate = 0;
+    if (conv == '[') {
+      memset(set, 0, sizeof set);
+      if (*fmt == '^') { negate = 1; fmt++; }
+      if (*fmt == ']') { set[(unsigned char)']'] = 1; fmt++; }
+      while (*fmt && *fmt != ']') {
+        if (fmt[1] == '-' && fmt[2] && fmt[2] != ']') {
+          int a = (unsigned char)fmt[0], b = (unsigned char)fmt[2];
+          if (a <= b) for (int c = a; c <= b; c++) set[c] = 1;
+          fmt += 3;
+        } else {
+          set[(unsigned char)*fmt] = 1;
+          fmt++;
+        }
+      }
+      if (*fmt == ']') fmt++;
+    }
+    if (conv == 'n') {
+      if (!suppress) {
+        uint64_t p = get_int_arg(w, int_i++);
+        if (p) {
+          int64_t d = (int64_t)(s - in);
+          if (len == 1) *(int16_t *)(uintptr_t)p = (int16_t)d;
+          else if (len == 2) *(int8_t *)(uintptr_t)p = (int8_t)d;
+          else if (len == 3 || len == 4) *(int64_t *)(uintptr_t)p = d;
+          else *(int32_t *)(uintptr_t)p = (int32_t)d;
+        }
+      }
+      continue;
+    }
+    if (conv != 'c' && conv != '[')
+      while (scan_is_ws(*s)) s++;
+    if (!*s) break;
+    int maxn = width > 0 ? width : 1024;
+    if (conv == 'c' || conv == '[') {
+      int n = 0;
+      if (conv == 'c') {
+        if (width == 0) width = 1;
+        while (n < width && *s) { n++; s++; }
+      } else {
+        while (n < maxn && *s && ((set[(unsigned char)*s] != 0) != negate)) { n++; s++; }
+      }
+      if (n == 0) break;
+      if (!suppress) {
+        char *dst = (char *)(uintptr_t)get_int_arg(w, int_i++);
+        if (dst) memcpy(dst, s - n, (size_t)n);
+        assigned++;
+        if (conv == '[') dst[n] = 0;
+      }
+      continue;
+    }
+    if (conv == 's') {
+      int n = 0;
+      while (n < maxn && *s && !scan_is_ws(*s)) { n++; s++; }
+      if (n == 0) break;
+      if (!suppress) {
+        char *dst = (char *)(uintptr_t)get_int_arg(w, int_i++);
+        if (dst) {
+          memcpy(dst, s - n, (size_t)n);
+          dst[n] = 0;
+        }
+        assigned++;
+      }
+      continue;
+    }
+    char tmp[1032];
+    int n = 0;
+    while (n < maxn && *s) { tmp[n++] = *s; s++; }
+    tmp[n] = 0;
+    char *end = tmp;
+    if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'o' || conv == 'x' || conv == 'X' || conv == 'p') {
+      int base = 10;
+      if (conv == 'i') base = 0;
+      else if (conv == 'o') base = 8;
+      else if (conv == 'x' || conv == 'X' || conv == 'p') base = 16;
+      errno = 0;
+      unsigned long long v = strtoull(tmp, &end, base);
+      if (end == tmp) break;
+      s -= (tmp + n) - end;
+      if (!suppress) {
+        uint64_t p = get_int_arg(w, int_i++);
+        if (p) {
+          if (len == 1) *(int16_t *)(uintptr_t)p = (int16_t)v;
+          else if (len == 2) *(int8_t *)(uintptr_t)p = (int8_t)v;
+          else if (len == 3 || len == 4) *(int64_t *)(uintptr_t)p = (int64_t)v;
+          else *(int32_t *)(uintptr_t)p = (int32_t)v;
+        }
+        assigned++;
+      }
+    } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A') {
+      errno = 0;
+      double d = strtod(tmp, &end);
+      if (end == tmp) break;
+      s -= (tmp + n) - end;
+      if (!suppress) {
+        uint64_t p = get_fp_arg(w, fp_i++);
+        if (p) {
+          if (len == 0) *(float *)(uintptr_t)p = (float)d;
+          else *(double *)(uintptr_t)p = d;
+        }
+        assigned++;
+      }
+    } else {
+      break;
+    }
+  }
+  if (consumed) *consumed = (size_t)(s - in);
+  return assigned;
+}
+
+uint64_t lysis_dyn_sscanf_c(uint64_t *w) {
+  const char *str = (const char *)(uintptr_t)w[7];
+  const char *fmt = (const char *)(uintptr_t)w[6];
+  if (!str || !fmt) return (uint64_t)(int64_t)-1;
+  size_t consumed = 0;
+  int r = scan_core(str, fmt, w, 2, 0, &consumed);
+  return (uint64_t)(int64_t)r;
+}
+
+uint64_t lysis_dyn_fscanf_c(uint64_t *w) {
+  FILE *f = guest_stream(w[7]);
+  const char *fmt = (const char *)(uintptr_t)w[6];
+  if (!f || !fmt) return (uint64_t)(int64_t)-1;
+  long pos = ftell(f);
+  static char buf[65536];
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  buf[n] = 0;
+  size_t consumed = 0;
+  int r = scan_core(buf, fmt, w, 2, 0, &consumed);
+  if (pos >= 0) fseek(f, pos + (long)consumed, SEEK_SET);
+  return (uint64_t)(int64_t)r;
+}
+
+
 static uint64_t call_wide_vk(const char *name, uint64_t *w) {
   uint64_t fn = vk_fn(name);
   if (!fn) return 0;
@@ -1128,6 +1638,207 @@ VK_WIDE_WRAP(1)
 VK_WIDE_WRAP(2)
 VK_WIDE_WRAP(3)
 VK_WIDE_WRAP(4)
+
+static uint64_t vsnprintf_common(uint64_t *w, int which) {
+  uint64_t buf = 0, cap = 0, fmt = 0, ap = 0, stream = 0;
+  if (which == 0) { // vsnprintf(buf, cap, fmt, ap)
+    buf = w[7]; cap = w[6]; fmt = w[2]; ap = w[1];
+  } else if (which == 1) { // vsprintf(buf, fmt, ap)
+    buf = w[7]; cap = (uint64_t)1 << 40; fmt = w[6]; ap = w[2];
+  } else { // vfprintf(stream, fmt, ap)
+    stream = w[7]; fmt = w[6]; ap = w[2];
+  }
+  if (!fmt || !ap) return 0;
+  GuestVa va;
+  va_load(&va, ap);
+  int n = fmt_va_core(&va, (const char *)fmt, g_fmtbuf, sizeof g_fmtbuf);
+  va_store(&va, ap);
+  size_t m = (size_t)n < sizeof g_fmtbuf ? (size_t)n : sizeof g_fmtbuf - 1;
+  if (which == 2) {
+    FILE *f = guest_stream(stream);
+    if (f) fwrite(g_fmtbuf, 1, m, f);
+  } else if (buf && cap > 0) {
+    size_t c = m < (size_t)cap - 1 ? m : (size_t)cap - 1;
+    memcpy((void *)(uintptr_t)buf, g_fmtbuf, c);
+    ((char *)(uintptr_t)buf)[c] = 0;
+  }
+  return (uint64_t)n;
+}
+
+uint64_t lysis_dyn_vprintf_c(uint64_t *w) {
+  const char *fmt = (const char *)(uintptr_t)w[7];
+  uint64_t ap = w[6];
+  if (!fmt || !ap) return 0;
+  GuestVa va;
+  va_load(&va, ap);
+  int n = fmt_va_core(&va, fmt, g_fmtbuf, sizeof g_fmtbuf);
+  va_store(&va, ap);
+  size_t m = (size_t)n < sizeof g_fmtbuf ? (size_t)n : sizeof g_fmtbuf - 1;
+  fwrite(g_fmtbuf, 1, m, stdout);
+  return (uint64_t)n;
+}
+
+uint64_t lysis_dyn_vsnprintf_c(uint64_t *w) { return vsnprintf_common(w, 0); }
+uint64_t lysis_dyn_vsprintf_c(uint64_t *w) { return vsnprintf_common(w, 1); }
+uint64_t lysis_dyn_vfprintf_c(uint64_t *w) { return vsnprintf_common(w, 2); }
+
+
+// Linux x86-64 dirent layout differs from macOS (d_name at 19 vs 21); translate.
+typedef struct {
+  uint64_t d_ino;
+  int64_t d_off;
+  uint16_t d_reclen;
+  uint8_t d_type;
+  char d_name[256];
+} LinuxDirent64C;
+
+uint64_t lysis_dyn_opendir_c(uint64_t *w) {
+  const char *path = (const char *)(uintptr_t)w[7];
+  DIR *d = opendir(path);
+  if (dyn_trace_on()) fprintf(stderr, "[opendir] %s -> %p\n", path ? path : "(null)", (void *)d);
+  return (uint64_t)(uintptr_t)d;
+}
+
+uint64_t lysis_dyn_readdir_c(uint64_t *w) {
+  DIR *d = (DIR *)(uintptr_t)w[7];
+  if (!d) return 0;
+  struct dirent *e = readdir(d);
+  if (dyn_trace_on()) fprintf(stderr, "[readdir] d=%p e=%p name=%s\n", (void *)d, (void *)e, e ? e->d_name : "-");
+  if (!e) return 0;
+  static LinuxDirent64C out;
+  memset(&out, 0, sizeof out);
+  out.d_ino = (uint64_t)e->d_ino;
+  out.d_off = 0;
+  out.d_reclen = sizeof out;
+  out.d_type = (uint8_t)e->d_type;
+  {
+    size_t nl = strlen(e->d_name);
+    if (nl > sizeof out.d_name - 1) nl = sizeof out.d_name - 1;
+    memcpy(out.d_name, e->d_name, nl);
+    out.d_name[nl] = 0;
+  }
+  if (dyn_trace_on()) fprintf(stderr, "[readdir] %s\n", out.d_name);
+  return (uint64_t)(uintptr_t)&out;
+}
+
+uint64_t lysis_dyn_fread_c(uint64_t *w) {
+  void *ptr = (void *)(uintptr_t)w[7];
+  size_t size = (size_t)w[6], nmemb = (size_t)w[2];
+  FILE *f = guest_stream(w[1]);
+  size_t r = (f && ptr) ? fread(ptr, size, nmemb, f) : 0;
+  if (dyn_trace_on()) fprintf(stderr, "[fread] size=%zu nmemb=%zu -> %zu\n", size, nmemb, r);
+  return (uint64_t)r;
+}
+
+uint64_t lysis_dyn_fseek_c(uint64_t *w) {
+  FILE *f = guest_stream(w[7]);
+  long off = (long)w[6];
+  int wh = (int)w[2];
+  int r = f ? fseek(f, off, wh) : -1;
+  if (dyn_trace_on()) fprintf(stderr, "[fseek] off=%ld wh=%d -> %d\n", off, wh, r);
+  return (uint64_t)(int64_t)r;
+}
+
+uint64_t lysis_dyn_ftell_c(uint64_t *w) {
+  FILE *f = guest_stream(w[7]);
+  long r = f ? ftell(f) : -1;
+  if (dyn_trace_on()) fprintf(stderr, "[ftell] -> %ld\n", r);
+  return (uint64_t)(int64_t)r;
+}
+
+uint64_t lysis_dyn_fopen_c(uint64_t *w) {
+  const char *path = (const char *)(uintptr_t)w[7];
+  const char *mode = (const char *)(uintptr_t)w[6];
+  FILE *f = fopen(path, mode ? mode : "rb");
+  if (dyn_trace_on()) fprintf(stderr, "[fopen] %s %s -> %p\n", path ? path : "(null)", mode ? mode : "?", (void *)f);
+  return (uint64_t)(uintptr_t)f;
+}
+
+uint64_t lysis_dyn_closedir_c(uint64_t *w) {
+  DIR *d = (DIR *)(uintptr_t)w[7];
+  return (uint64_t)(d ? closedir(d) : 0);
+}
+
+// Host SDL cannot call guest x86-64 callbacks natively; the SDL2 event filter is a no-op.
+uint64_t lysis_dyn_sdl_set_event_filter_c(uint64_t *w) {
+  (void)w;
+  return 0;
+}
+
+uint64_t lysis_dyn_sdl_get_event_filter_c(uint64_t *w) {
+  if (w[7]) *(uint64_t *)(uintptr_t)w[7] = 0;
+  if (w[6]) *(uint64_t *)(uintptr_t)w[6] = 0;
+  return 0;
+}
+
+
+// Guest SysV jmp_buf: save the 16 GPRs, guest RSP after the return address, and the
+// return RIP. longjmp rewrites the current stub's return slot so the stub's `ret`
+// transfers to the saved RIP with the saved RSP.
+#define JMP_MAGIC 0x4C59534A4D500001ull
+typedef struct {
+  uint64_t magic;
+  uint64_t rsp;
+  uint64_t rip;
+  uint64_t gpr[16];
+} GuestJmp;
+
+uint64_t lysis_dyn_setjmp_c(uint64_t *w) {
+  uint64_t env = w[7];
+  uint64_t rsp = w[4];
+  if (!env) return 0;
+  GuestJmp j;
+  j.magic = JMP_MAGIC;
+  j.rsp = rsp + 8;
+  j.rip = *(uint64_t *)(uintptr_t)rsp;
+  for (int i = 0; i < 16; i++) j.gpr[i] = w[i];
+  memcpy((void *)(uintptr_t)env, &j, sizeof j);
+  if (dyn_trace_on()) fprintf(stderr, "[setjmp] env=%llx rip=%llx rsp=%llx\n", (unsigned long long)env, (unsigned long long)j.rip, (unsigned long long)j.rsp);
+  return 0;
+}
+
+uint64_t lysis_dyn_longjmp_c(uint64_t *w) {
+  uint64_t env = w[7];
+  int val = (int)w[6];
+  if (!env) return 0;
+  GuestJmp j;
+  memcpy(&j, (const void *)(uintptr_t)env, sizeof j);
+  if (dyn_trace_on()) fprintf(stderr, "[longjmp] env=%llx magic=%llx rip=%llx rsp=%llx val=%d\n", (unsigned long long)env, (unsigned long long)j.magic, (unsigned long long)j.rip, (unsigned long long)j.rsp, val);
+  if (j.magic != JMP_MAGIC) return 0;
+  uint64_t cur_rsp = w[4];
+  for (int i = 0; i < 16; i++) w[i] = j.gpr[i];
+  w[0] = (uint64_t)(val ? val : 1);
+  *(uint64_t *)(uintptr_t)cur_rsp = j.rip;
+  w[4] = j.rsp - 8;
+  return w[0];
+}
+
+
+// SDL_GL_GetProcAddress returns host (ARM64) pointers, which guest x86-64 code cannot call.
+// The guest binary force-imports the extension entry points it looks up (glprocs_refs.c), so
+// return the address of the already-created guest import stub for that name instead.
+uint64_t lysis_dyn_sdl_gl_get_proc_c(uint64_t *w) {
+  const char *name = (const char *)(uintptr_t)w[7];
+  if (!name) return 0;
+  void *h = guest_lib_handle("libGL.so.1");
+  if (!h || !dlsym(h, name)) return 0;
+  for (int i = 128; i < g_idx_next && i < 1000; i++) {
+    if (g_idx_names[i] && !strcmp(g_idx_names[i], name)) {
+      uint64_t ctx = g_ctx;
+      if (!ctx) return 0;
+      uint64_t stub_base = *(uint64_t *)(uintptr_t)(ctx + 40);
+      uint64_t sa = stub_base + (uint64_t)i * 16;
+      if (dyn_trace_on()) {
+        uint32_t imm = 0;
+        memcpy(&imm, (void *)(uintptr_t)(sa + 1), 4);
+        fprintf(stderr, "[glproc] %s idx=%d stub=%llx imm=%x expect=%x\n", name, i, (unsigned long long)sa, imm, 0x4C590000u + (uint32_t)i);
+      }
+      return sa;
+    }
+  }
+  return 0;
+}
+
 
 uint64_t lysis_dyn_helper(uint64_t code) {
   if (code >= SP_VK_WIDE_BASE && code < SP_VK_WIDE_BASE + VK_WIDE_N) {
@@ -1174,6 +1885,30 @@ uint64_t lysis_dyn_helper(uint64_t code) {
   case SP_STDOUT: return (uint64_t)(uintptr_t)g_fake_stdout;
   case SP_STDERR: return (uint64_t)(uintptr_t)g_fake_stderr;
   case SP_STDIN: return (uint64_t)(uintptr_t)g_fake_stdin;
+  case SP_XSTAT: return (uint64_t)(uintptr_t)lysis_dyn_xstat_c;
+  case SP_LXSTAT: return (uint64_t)(uintptr_t)lysis_dyn_lxstat_c;
+  case SP_SSCANF: return (uint64_t)(uintptr_t)lysis_dyn_sscanf_c;
+  case SP_FSCANF: return (uint64_t)(uintptr_t)lysis_dyn_fscanf_c;
+  case SP_SINCOS: return (uint64_t)(uintptr_t)lysis_dyn_sincos_c;
+  case SP_H_ERRNO_LOC: return (uint64_t)(uintptr_t)lysis_dyn_h_errno_loc_c;
+  case SP_STAT: return (uint64_t)(uintptr_t)lysis_dyn_stat_c;
+  case SP_LSTAT: return (uint64_t)(uintptr_t)lysis_dyn_lstat_c;
+  case SP_OPENDIR: return (uint64_t)(uintptr_t)lysis_dyn_opendir_c;
+  case SP_READDIR: return (uint64_t)(uintptr_t)lysis_dyn_readdir_c;
+  case SP_CLOSEDIR: return (uint64_t)(uintptr_t)lysis_dyn_closedir_c;
+  case SP_FOPEN: return (uint64_t)(uintptr_t)lysis_dyn_fopen_c;
+  case SP_FREAD: return (uint64_t)(uintptr_t)lysis_dyn_fread_c;
+  case SP_FSEEK: return (uint64_t)(uintptr_t)lysis_dyn_fseek_c;
+  case SP_FTELL: return (uint64_t)(uintptr_t)lysis_dyn_ftell_c;
+  case SP_VSNPRINTF: return (uint64_t)(uintptr_t)lysis_dyn_vsnprintf_c;
+  case SP_VSPRINTF: return (uint64_t)(uintptr_t)lysis_dyn_vsprintf_c;
+  case SP_VFPRINTF: return (uint64_t)(uintptr_t)lysis_dyn_vfprintf_c;
+  case SP_VPRINTF: return (uint64_t)(uintptr_t)lysis_dyn_vprintf_c;
+  case SP_SDL_SET_EVENT_FILTER: return (uint64_t)(uintptr_t)lysis_dyn_sdl_set_event_filter_c;
+  case SP_SDL_GET_EVENT_FILTER: return (uint64_t)(uintptr_t)lysis_dyn_sdl_get_event_filter_c;
+  case SP_SETJMP: return (uint64_t)(uintptr_t)lysis_dyn_setjmp_c;
+  case SP_LONGJMP: return (uint64_t)(uintptr_t)lysis_dyn_longjmp_c;
+  case SP_SDL_GL_GET_PROC_ADDRESS: return (uint64_t)(uintptr_t)lysis_dyn_sdl_gl_get_proc_c;
   default: return 0;
   }
 }
@@ -1239,4 +1974,32 @@ lysis_ldiv_t lysis_host_ldiv(long a, long b) {
   r.quot = a / b;
   r.rem = a % b;
   return r;
+}
+
+static const char *special_name_of(uint64_t code) {
+  switch (code) {
+  case SP_PRINTF: return "printf";
+  case SP_FPRINTF: return "fprintf";
+  case SP_SNPRINTF: return "snprintf";
+  case SP_SPRINTF: return "sprintf";
+  case SP_EXIT: return "exit";
+  case SP_PTHREAD_CREATE: return "pthread_create";
+  case SP_PTHREAD_JOIN: return "pthread_join";
+  case SP_FFLUSH: return "fflush";
+  case SP_FPUTS: return "fputs";
+  case SP_FPUTC: return "fputc";
+  case SP_FWRITE: return "fwrite";
+  case SP_VK_CREATE_INSTANCE: return "vkCreateInstance";
+  case SP_CLOCK_GETTIME: return "clock_gettime";
+  case SP_GL_READ_PIXELS: return "glReadPixels";
+  case SP_XSTAT: return "__xstat";
+  case SP_LXSTAT: return "__lxstat";
+  case SP_SSCANF: return "sscanf";
+  case SP_FSCANF: return "fscanf";
+  case SP_SINCOS: return "sincos";
+  case SP_CXA_ATEXIT: return "__cxa_atexit";
+  case SP_CXA_FINALIZE: return "__cxa_finalize";
+  case SP_ERRNO_LOC: return "__errno_location";
+  default: return "?";
+  }
 }
