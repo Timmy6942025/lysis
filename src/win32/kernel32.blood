@@ -1,0 +1,637 @@
+/// kernel32 / kernelbase surface: heap, virtual memory, errors, time, threads (handle
+/// bookkeeping), synchronization wrappers, module lookup, files, strings and TLS.
+namespace lysis.win32
+
+// ---- Process / heap ----
+
+pub fn get_process_heap(st: WinState) -> u64 {
+    if st.heap_base != 0 { st.heap_base } else { 0x1000_0000 }
+}
+
+pub fn heap_create(mut st: WinState, flags: u32, initial: u64) -> u64 {
+    let _ = flags
+    let _ = initial
+    0x1000_0000
+}
+
+pub fn heap_alloc_api(mut st: WinState, heap: u64, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    heap_alloc(mut st, flags, size)
+}
+
+pub fn heap_free_api(mut st: WinState, heap: u64, flags: u32, ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    let _ = flags
+    heap_free(mut st, ptr)
+}
+
+pub fn heap_realloc_api(mut st: WinState, heap: u64, flags: u32, ptr: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    heap_realloc(mut st, flags, ptr, size)
+}
+
+pub fn heap_size_api(heap: u64, ptr: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = heap
+    heap_size(ptr)
+}
+
+pub fn local_alloc(mut st: WinState, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    heap_alloc(mut st, flags, size)
+}
+
+pub fn local_free(mut st: WinState, ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    heap_free(mut st, ptr)
+}
+
+pub fn global_alloc(mut st: WinState, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    heap_alloc(mut st, flags, size)
+}
+
+pub fn global_free(mut st: WinState, ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
+    heap_free(mut st, ptr)
+}
+
+// ---- Virtual memory ----
+
+pub fn virtual_alloc(mut st: WinState, addr: u64, size: u64, alloc_type: u32, protect: u32) -> u64 needs { lysis.ffi.HostMem } {
+    let _ = alloc_type
+    vm_alloc(mut st, addr, size, protect)
+}
+
+pub fn virtual_free(mut st: WinState, addr: u64, size: u64, free_type: u32) -> u32 needs { lysis.ffi.HostMem } {
+    let _ = free_type
+    vm_free(mut st, addr, size)
+}
+
+pub fn virtual_protect(mut st: WinState, addr: u64, size: u64, new_prot: u32, old_prot: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if vm_protect(mut st, addr, size, new_prot) == 0 { return 0 }
+    if old_prot != 0 { w32(old_prot, PAGE_READWRITE) }
+    1
+}
+
+pub fn virtual_query(st: WinState, addr: u64, info: u64, len: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = len
+    vm_query(st, addr, info)
+}
+
+pub fn flush_instruction_cache(st: WinState, handle: u64, base: u64, size: u64) -> u32 {
+    nt_flush_instruction_cache(st, handle, base, size)
+}
+
+// ---- Errors ----
+
+pub fn get_last_error(st: WinState) -> u32 { st.last_error }
+pub fn set_last_error(mut st: WinState, err: u32) -> WinState { st.last_error = err; st }
+pub fn set_last_error_ex(mut st: WinState, err: u32, flags: u32) -> WinState { let _ = flags; st.last_error = err; st }
+
+// ---- Time ----
+
+pub fn get_tick_count64(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    let now = lysis.ffi.WinMem.now_ns()
+    if st.tick_base_ns == 0 { return 0 }
+    (now - st.tick_base_ns) / 1_000_000
+}
+
+pub fn get_tick_count(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
+    get_tick_count64(st).to_u32()
+}
+
+pub fn query_performance_counter(st: WinState, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    rtl_query_performance_counter(out)
+}
+
+pub fn query_performance_frequency(st: WinState, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    rtl_query_performance_frequency(out)
+}
+
+pub fn sleep_ms(st: WinState, ms: u32) needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.sleep_ns(ms.to_u64() * 1_000_000)
+}
+
+pub fn switch_to_thread(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.yield()
+    1
+}
+
+pub fn get_system_time_as_file_time(st: WinState, out: u64) needs { lysis.ffi.WinMem } {
+    let _ = st
+    if out != 0 { w64(out, unix_secs_to_filetime(now_unix_secs())) }
+}
+
+// ---- Threads ----
+
+pub fn get_current_thread_id(st: WinState) -> u32 { current_tid(st).to_u32() }
+pub fn get_current_process_id(st: WinState) -> u32 { st.pid.to_u32() }
+pub fn get_current_thread(st: WinState) -> u64 { let _ = st; CURRENT_THREAD }
+pub fn get_current_process(st: WinState) -> u64 { let _ = st; CURRENT_PROCESS }
+
+/// Create a guest thread handle. Guest execution itself is scheduled by the translator;
+/// this records the thread id, marks the handle signaled, and exposes the entry point.
+pub fn create_thread(mut st: WinState, entry: u64, param: u64, flags: u32, tid_out: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = flags
+    let tid = st.next_tid
+    if tid >= 1064u32 { st.last_error = ERROR_NOT_ENOUGH_MEMORY; return 0 }
+    st.next_tid = tid + 1
+    if st.thread_count < 64 {
+        st.thread_ids[st.thread_count] = tid.to_u64()
+        st.thread_count += 1
+    }
+    let h = handle_alloc(mut st, HK_THREAD, HF_SIGNALED, tid.to_u64())
+    if tid_out != 0 { w32(tid_out, tid) }
+    let i = h
+    st.h_owner[i] = entry
+    st.h_recursion[i] = 0
+    w64(st.scratch + 16, param)
+    h
+}
+
+pub fn exit_thread(mut st: WinState, code: u32) {
+    st.exit_code = code
+}
+
+pub fn terminate_thread(mut st: WinState, h: u64, code: u32) -> u32 {
+    if !handle_valid(st, h) { st.last_error = ERROR_INVALID_HANDLE; return 0 }
+    st.h_flags[h] = st.h_flags[h] | HF_SIGNALED
+    st.h_value[h] = code.to_u64()
+    1
+}
+
+pub fn get_exit_code_thread(st: WinState, h: u64, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if !handle_valid(st, h) { return 0 }
+    if out != 0 { w32(out, st.h_value[h].to_u32()) }
+    1
+}
+
+// ---- Synchronization wrappers ----
+
+pub fn initialize_critical_section(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } {
+    cs_init(st, cs)
+}
+
+pub fn enter_critical_section(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    cs_enter(st, cs)
+}
+
+pub fn leave_critical_section(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    cs_leave(st, cs)
+}
+
+pub fn delete_critical_section(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    cs_delete(st, cs)
+}
+
+pub fn try_enter_critical_section(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } {
+    cs_try_enter(st, cs)
+}
+
+pub fn initialize_srw_lock(lock: u64) needs { lysis.ffi.WinMem } { srw_init(lock) }
+pub fn acquire_srw_lock_exclusive(lock: u64) needs { lysis.ffi.WinMem } { srw_acquire_exclusive(lock) }
+pub fn release_srw_lock_exclusive(lock: u64) needs { lysis.ffi.WinMem } { srw_release_exclusive(lock) }
+pub fn acquire_srw_lock_shared(lock: u64) needs { lysis.ffi.WinMem } { srw_acquire_shared(lock) }
+pub fn release_srw_lock_shared(lock: u64) needs { lysis.ffi.WinMem } { srw_release_shared(lock) }
+pub fn try_acquire_srw_lock_exclusive(lock: u64) -> u32 needs { lysis.ffi.WinMem } { srw_try_acquire_exclusive(lock) }
+
+pub fn initialize_condition_variable(cv: u64) needs { lysis.ffi.WinMem } { cv_init(cv) }
+pub fn wake_condition_variable(cv: u64) needs { lysis.ffi.WinMem } { cv_wake(cv) }
+pub fn wake_all_condition_variable(cv: u64) needs { lysis.ffi.WinMem } { cv_wake_all(cv) }
+pub fn sleep_condition_variable_cs(st: WinState, cv: u64, cs: u64, timeout_ms: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let t: i64 = if timeout_ms == INFINITE { -1 } else { timeout_ms.to_i64() * 1_000_000 }
+    cv_sleep_cs(st, cv, cs, t)
+}
+
+pub fn create_event_a(mut st: WinState, manual_reset: u32, initial: u32) -> u64 {
+    event_create(mut st, manual_reset, initial)
+}
+
+pub fn create_event_w(mut st: WinState, manual_reset: u32, initial: u32) -> u64 {
+    event_create(mut st, manual_reset, initial)
+}
+
+pub fn set_event(mut st: WinState, h: u64) -> u32 { event_set(mut st, h) }
+pub fn reset_event(mut st: WinState, h: u64) -> u32 { event_reset(mut st, h) }
+pub fn pulse_event(mut st: WinState, h: u64) -> u32 { event_set(mut st, h) }
+
+pub fn create_mutex_a(mut st: WinState, initial_owner: u32) -> u64 needs { lysis.ffi.WinMem } { mutex_create(mut st, initial_owner) }
+pub fn create_mutex_w(mut st: WinState, initial_owner: u32) -> u64 needs { lysis.ffi.WinMem } { mutex_create(mut st, initial_owner) }
+pub fn release_mutex(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } { mutex_release(mut st, h) }
+
+pub fn wait_for_single_object(mut st: WinState, h: u64, timeout_ms: u32) -> u32 needs { lysis.ffi.WinMem } {
+    wait_one(mut st, h, timeout_ms)
+}
+
+pub fn wait_for_single_object_ex(mut st: WinState, h: u64, timeout_ms: u32, alertable: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = alertable
+    wait_one(mut st, h, timeout_ms)
+}
+
+pub fn wait_for_multiple_objects(mut st: WinState, handles: u64, count: u64, wait_all: u32, timeout_ms: u32) -> u32 needs { lysis.ffi.WinMem } {
+    wait_many(mut st, handles, count, wait_all, timeout_ms)
+}
+
+// ---- Modules ----
+
+pub fn set_main_module(mut st: WinState, base: u64, size: u64, name_ptr: u64) {
+    st.main_base = base
+    st.main_size = size
+    st.main_name = name_ptr
+    if st.m_count == 0 && base != 0 {
+        st.m_base[0] = base
+        st.m_size[0] = size
+        st.m_name[0] = name_ptr
+        st.m_count = 1
+    }
+}
+
+pub fn register_module(mut st: WinState, base: u64, size: u64, name_ptr: u64) -> u32 {
+    if st.m_count >= MAX_MODULES { return 0 }
+    let i = st.m_count
+    st.m_base[i] = base
+    st.m_size[i] = size
+    st.m_name[i] = name_ptr
+    st.m_count = i + 1
+    1
+}
+
+pub fn get_module_handle_a(st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if name == 0 { return st.main_base }
+    let i: u64 = 0
+    while i < st.m_count {
+        if st.m_name[i] != 0 && cstr_eq_ascii(st.m_name[i], name) { return st.m_base[i] }
+        i += 1
+    }
+    0
+}
+
+pub fn get_module_handle_w(st: WinState, name: u64) -> u64 {
+    if name == 0 { return st.main_base }
+    0
+}
+
+pub fn load_library_a(mut st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if name == 0 { return 0 }
+    // Already loaded by basename?
+    let i: u64 = 0
+    while i < st.m_count {
+        if st.m_name[i] != 0 && cstr_eq_ascii(st.m_name[i], name) { return st.m_base[i] }
+        i += 1
+    }
+    if st.m_count >= MAX_MODULES { st.last_error = ERROR_NOT_ENOUGH_MEMORY; return 0 }
+    let n = cstr_len(name)
+    let slot = st.scratch + st.scratch_used
+    if st.scratch_used + n + 1 > st.scratch_len - 16384 { st.last_error = ERROR_NOT_ENOUGH_MEMORY; return 0 }
+    let _ = cstr_copy(slot, name, n + 1)
+    st.scratch_used += n + 16
+    let base = 0x7FFE_0000 + st.m_count * 0x10000
+    let idx = st.m_count
+    st.m_base[idx] = base
+    st.m_size[idx] = 0
+    st.m_name[idx] = slot
+    st.m_count = idx + 1
+    st.last_error = 0
+    base
+}
+
+pub fn load_library_w(mut st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if name == 0 { return 0 }
+    let tmp = st.scratch + st.scratch_len - 16384
+    let n = utf16_to_utf8(name, -1, tmp, 8192)
+    if n < 0 { st.last_error = ERROR_MOD_NOT_FOUND; return 0 }
+    load_library_a(mut st, tmp)
+}
+
+pub fn free_library(st: WinState, hmod: u64) -> u32 {
+    let _ = st
+    let _ = hmod
+    1
+}
+
+@overflow(wrap)
+fn wmul(a: u64, b: u64) -> u64 { a * b }
+
+pub fn get_proc_address(mut st: WinState, hmod: u64, proc: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if hmod == 0 { st.last_error = ERROR_MOD_NOT_FOUND; return 0 }
+    if proc == 0 { st.last_error = ERROR_PROC_NOT_FOUND; return 0 }
+    if proc < 0x10000 {
+        // Ordinal resolution is handled by the export registry.
+        st.last_error = ERROR_PROC_NOT_FOUND
+        return 0
+    }
+    if cstr_len(proc) == 0 { st.last_error = ERROR_PROC_NOT_FOUND; return 0 }
+    // A non-zero synthetic address keyed on the symbol; W1-13/W1-15 bind the real thunks.
+    let h: u64 = 1469598103934665603
+    let n = cstr_len(proc)
+    let i: u64 = 0
+    while i < n {
+        h = wmul(h ^ r8(proc + i).to_u64(), 1099511628211)
+        i += 1
+    }
+    (h & 0x7FFF_FFFF_FFFF_FFF0) | 0x1000
+}
+
+pub fn get_module_file_name_a(st: WinState, hmod: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = hmod
+    if st.main_name == 0 { return 0 }
+    let n = cstr_copy(buf, st.main_name, size.to_u64())
+    n.to_u32()
+}
+
+pub fn get_module_file_name_w(st: WinState, hmod: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = hmod
+    if st.main_name == 0 { return 0 }
+    let n = cstr_len(st.main_name)
+    let tmp = st.scratch + st.scratch_len - 16384
+    let _ = cstr_copy(tmp, st.main_name, 8192)
+    let w = utf8_to_utf16(tmp, n.to_i64(), buf, size.to_u64())
+    if w < 0 { 0 } else { w.to_u32() }
+}
+
+pub fn get_module_handle_ex_a(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = flags
+    let h = get_module_handle_a(st, name)
+    if h == 0 { return 0 }
+    if out != 0 { w64(out, h) }
+    1
+}
+
+// ---- Command line / environment / startup ----
+
+pub fn set_command_line(mut st: WinState, wide_ptr: u64) {
+    st.cmdline = wide_ptr
+}
+
+pub fn get_command_line_w(st: WinState) -> u64 { st.cmdline }
+
+pub fn get_command_line_a(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    if st.cmdline == 0 { return 0 }
+    let tmp = st.scratch + st.scratch_len - 32768
+    let n = utf16_to_utf8(st.cmdline, -1, tmp, 16000)
+    if n < 0 { return 0 }
+    tmp
+}
+
+pub fn get_environment_strings_w(st: WinState) -> u64 { st.env }
+pub fn get_environment_strings_a(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    if st.env == 0 { return 0 }
+    let tmp = st.scratch + st.scratch_len - 49152
+    let n = utf16_to_utf8(st.env, -1, tmp, 16000)
+    if n < 0 { return 0 }
+    tmp
+}
+
+pub fn get_startup_info_a(st: WinState, out: u64) needs { lysis.ffi.WinMem } {
+    let _ = st
+    fill(out, 0, 104)
+    w32(out, 104)
+}
+
+pub fn get_startup_info_w(st: WinState, out: u64) needs { lysis.ffi.WinMem } {
+    let _ = st
+    fill(out, 0, 104)
+    w32(out, 104)
+}
+
+pub fn get_std_handle(st: WinState, which: u32) -> u64 {
+    let _ = st
+    if which == 0xFFFF_FFF6 { STD_INPUT } else if which == 0xFFFF_FFF5 { STD_OUTPUT } else if which == 0xFFFF_FFF4 { STD_ERROR } else { 0 }
+}
+
+/// The optional OVERLAPPED pointer is ignored (synchronous I/O).
+pub fn read_file(st: WinState, h: u64, buf: u64, len: u32, got: u64, overlapped: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = overlapped
+    let fd = handle_fd(st, h)
+    if fd < 0 { return 0 }
+    let n = lysis.ffi.WinMem.read(fd, buf, len.to_u64())
+    if n < 0 { return 0 }
+    if got != 0 { w32(got, n.to_u32()) }
+    1
+}
+
+pub fn write_file(st: WinState, h: u64, buf: u64, len: u32, wrote: u64, overlapped: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = overlapped
+    let fd = handle_fd(st, h)
+    if fd < 0 { return 0 }
+    let n = lysis.ffi.WinMem.write(fd, buf, len.to_u64())
+    if n < 0 { return 0 }
+    if wrote != 0 { w32(wrote, n.to_u32()) }
+    1
+}
+
+fn handle_fd(st: WinState, h: u64) -> i32 {
+    if h == STD_INPUT { return 0 }
+    if h == STD_OUTPUT { return 1 }
+    if h == STD_ERROR { return 2 }
+    if handle_valid(st, h) && st.h_kind[h] == HK_FILE { return st.h_value[h].to_i32() }
+    -1
+}
+
+pub fn create_file_a(mut st: WinState, path: u64, access: u32, creation: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let flags: i32 = 0
+    if (access & GENERIC_READ) != 0 { flags |= 1 }
+    if (access & GENERIC_WRITE) != 0 { flags |= 2 }
+    if creation == CREATE_ALWAYS || creation == OPEN_ALWAYS { flags |= 4 }
+    if creation == CREATE_ALWAYS { flags |= 8 }
+    if creation == OPEN_EXISTING && (flags & 4) != 0 { flags = flags - 4 }
+    let fd = lysis.ffi.WinMem.open(path, flags)
+    if fd < 0 { st.last_error = ERROR_FILE_NOT_FOUND; return INVALID_HANDLE_VALUE }
+    handle_alloc(mut st, HK_FILE, 0, fd.to_u64())
+}
+
+pub fn create_file_w(mut st: WinState, path: u64, access: u32, creation: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let hp = host_path(mut st, path, -1)
+    if hp == 0 { st.last_error = ERROR_FILE_NOT_FOUND; return INVALID_HANDLE_VALUE }
+    create_file_a(mut st, hp, access, creation)
+}
+
+pub fn close_handle(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if h == STD_INPUT || h == STD_OUTPUT || h == STD_ERROR || h == CURRENT_PROCESS || h == CURRENT_THREAD { return 1 }
+    let r = nt_close(mut st, h)
+    if r == STATUS_SUCCESS { 1 } else { st.last_error = ERROR_INVALID_HANDLE; 0 }
+}
+
+pub fn get_file_size(st: WinState, h: u64, high_out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let fd = handle_fd(st, h)
+    if fd < 0 { return 0xFFFF_FFFF }
+    let sz = lysis.ffi.WinMem.file_size(fd)
+    if high_out != 0 { w32(high_out, (sz >> 32).to_u32()) }
+    sz.to_u32()
+}
+
+pub fn set_file_pointer(st: WinState, h: u64, dist: i32, newpos: u64, method: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let fd = handle_fd(st, h)
+    if fd < 0 { return 0xFFFF_FFFF }
+    let w = if method == 0 { 0 } else if method == 1 { 1 } else { 2 }
+    let r = lysis.ffi.WinMem.lseek(fd, dist.to_i64(), w)
+    if r < 0 { return 0xFFFF_FFFF }
+    if newpos != 0 { w32(newpos, r.to_u32()) }
+    r.to_u32()
+}
+
+// ---- Strings / code pages ----
+
+pub fn lstrlen_a(st: WinState, s: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    cstr_len(s).to_i32()
+}
+
+pub fn lstrcpy_a(st: WinState, dst: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let n = cstr_len(src)
+    let _ = cstr_copy(dst, src, n + 1)
+    dst
+}
+
+pub fn lstrcmp_a(st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let la = cstr_len(a)
+    let lb = cstr_len(b)
+    let n = if la < lb { la } else { lb }
+    let i: u64 = 0
+    while i < n {
+        let x = r8(a + i)
+        let y = r8(b + i)
+        if x != y { return if x < y { -1 } else { 1 } }
+        i += 1
+    }
+    if la < lb { -1 } else if la > lb { 1 } else { 0 }
+}
+
+pub fn get_acp(st: WinState) -> u32 { let _ = st; ACP }
+
+pub fn get_cp_info(st: WinState, cp: u32, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let _ = cp
+    if info == 0 { return 0 }
+    w32(info, 1)
+    w8(info + 4, 63)
+    w8(info + 5, 0)
+    w16(info + 6, 0)
+    w16(info + 8, 0)
+    w16(info + 10, 0)
+    w16(info + 12, 0)
+    1
+}
+
+/// MultiByteToWideChar. CP_UTF8 (65001) and CP_ACP (0/1252) accept UTF-8 bytes.
+pub fn multi_byte_to_wide_char(st: WinState, cp: u32, flags: u32, src: u64, srclen: i32, dst: u64, dstlen: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let _ = cp
+    let _ = flags
+    let n = utf8_to_utf16(src, srclen.to_i64(), dst, dstlen.to_u64())
+    if n < 0 { 0 } else { n.to_i32() }
+}
+
+pub fn wide_char_to_multi_byte(st: WinState, cp: u32, flags: u32, src: u64, srclen: i32, dst: u64, dstlen: i32, default_char: u64, used_default: u64) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let _ = cp
+    let _ = flags
+    let _ = default_char
+    if used_default != 0 { w32(used_default, 0) }
+    let n = utf16_to_utf8(src, srclen.to_i64(), dst, dstlen.to_u64())
+    if n < 0 { 0 } else { n.to_i32() }
+}
+
+// ---- Version / debug ----
+
+pub fn is_debugger_present(st: WinState) -> u32 { let _ = st; 0 }
+
+pub fn get_version_ex_a(st: WinState, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    rtl_get_version(info)
+}
+
+pub fn get_version_ex_w(st: WinState, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    rtl_get_version(info)
+}
+
+pub fn get_version(st: WinState) -> u32 {
+    let _ = st
+    // Lying 6.2 without a manifest, as Windows does.
+    0x0000_0006 | (2 << 16)
+}
+
+pub fn set_unhandled_exception_filter(mut st: WinState, f: u64) -> u64 {
+    let old = st.uef
+    st.uef = f
+    old
+}
+
+pub fn unhandled_exception_filter(st: WinState) -> u32 {
+    if st.uef != 0 { 2 } else { 1 }
+}
+
+// ---- TLS / FLS ----
+
+pub fn tls_alloc_api(mut st: WinState) -> u32 { tls_alloc(mut st) }
+pub fn tls_free_api(mut st: WinState, i: u32) -> u32 { tls_free(mut st, i) }
+pub fn tls_get_value(st: WinState, i: u32) -> u64 { tls_get(st, i) }
+pub fn tls_set_value(mut st: WinState, i: u32, v: u64) -> u32 { tls_set(mut st, i, v) }
+pub fn fls_alloc_api(mut st: WinState, cb: u64) -> u32 { fls_alloc(mut st, cb) }
+pub fn fls_free_api(mut st: WinState, i: u32) -> u32 { fls_free(mut st, i) }
+pub fn fls_get_value(st: WinState, i: u32) -> u64 { fls_get(st, i) }
+pub fn fls_set_value(mut st: WinState, i: u32, v: u64) -> u32 { fls_set(mut st, i, v) }
+
+// ---- Interlocked ----
+
+pub fn interlocked_increment(addr: u64) -> i32 needs { lysis.ffi.WinMem } {
+    (lysis.ffi.WinMem.fadd32(addr, 1) + 1).to_i32()
+}
+
+pub fn interlocked_decrement(addr: u64) -> i32 needs { lysis.ffi.WinMem } {
+    (lysis.ffi.WinMem.fadd32(addr, 0xFFFF_FFFF) - 1).to_i32()
+}
+
+pub fn interlocked_exchange(addr: u64, v: u32) -> u32 needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.xchg32(addr, v)
+}
+
+pub fn interlocked_exchange_add(addr: u64, v: u32) -> u32 needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.fadd32(addr, v)
+}
+
+pub fn interlocked_compare_exchange(addr: u64, exch: u32, cmp: u32) -> u32 needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.cas32(addr, cmp, exch)
+}
+
+pub fn interlocked_compare_exchange64(addr: u64, exch: u64, cmp: u64) -> u64 needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.cas64(addr, cmp, exch)
+}
+
+pub fn interlocked_increment64(addr: u64) -> u64 needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.fadd64(addr, 1) + 1
+}
+
+pub fn interlocked_decrement64(addr: u64) -> u64 needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.fadd64(addr, 0xFFFF_FFFF_FFFF_FFFF) - 1
+}
+
+pub fn exit_process(mut st: WinState, code: u32) -> u32 {
+    st.exit_code = code
+    st.terminated = 1
+    STATUS_SUCCESS
+}
+
+pub fn terminate_process(mut st: WinState, h: u64, code: u32) -> u32 {
+    nt_terminate_process(mut st, h, code)
+}
+
+/// ASCII-only comparison of two guest C strings.
+pub fn cstr_eq_ascii(a: u64, b: u64) -> bool needs { lysis.ffi.WinMem } {
+    let la = cstr_len(a)
+    let lb = cstr_len(b)
+    if la != lb { return false }
+    let i: u64 = 0
+    while i < la {
+        let x = r8(a + i)
+        let y = r8(b + i)
+        let xl = if x >= 65 && x <= 90 { x + 32 } else { x }
+        let yl = if y >= 65 && y <= 90 { y + 32 } else { y }
+        if xl != yl { return false }
+        i += 1
+    }
+    true
+}

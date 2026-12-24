@@ -1,0 +1,395 @@
+/// Win32 synchronization primitives implemented over atomics in guest memory.
+/// Critical sections use the RTL_CRITICAL_SECTION x64 layout (40 bytes) and SRW locks /
+/// condition variables are single atomic words in guest memory, matching Windows so guest
+/// Interlocked operations interoperate.
+namespace lysis.win32
+
+// RTL_CRITICAL_SECTION (x64):
+//   0x00 DebugInfo (8) | 0x08 LockCount (4) | 0x0C RecursionCount (4)
+//   0x10 OwningThread (8) | 0x18 LockSemaphore (8) | 0x20 SpinCount (8)
+pub const CS_LOCK_COUNT: u64 = 0x08
+pub const CS_RECURSION: u64 = 0x0C
+pub const CS_OWNER: u64 = 0x10
+pub const CS_SPIN: u64 = 0x20
+
+pub const SRW_EXCLUSIVE_BIT: u64 = 1
+pub const SRW_CONTENDED: u64 = 2
+
+/// Initialize a critical section in guest memory.
+pub fn cs_init(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if cs == 0 { return 0 }
+    w64(cs + 0x00, 0)
+    w32(cs + CS_LOCK_COUNT, 0xFFFF_FFFF)
+    w32(cs + CS_RECURSION, 0)
+    w64(cs + CS_OWNER, 0)
+    w64(cs + 0x18, 0)
+    w64(cs + CS_SPIN, 0)
+    let _ = st
+    1
+}
+
+/// Enter a critical section (recursive; spins with a yield until acquired).
+pub fn cs_enter(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    let tid = current_tid(st)
+    let owner = lysis.ffi.WinMem.ld64(cs + CS_OWNER)
+    if owner == tid {
+        let rec = r32(cs + CS_RECURSION)
+        w32(cs + CS_RECURSION, rec + 1)
+        return
+    }
+    let spins: u64 = 0
+    loop {
+        if lysis.ffi.WinMem.ld64(cs + CS_OWNER) == 0 {
+            let prev = lysis.ffi.WinMem.cas64(cs + CS_OWNER, 0, tid)
+            if prev == 0 {
+                w32(cs + CS_RECURSION, 1)
+                w32(cs + CS_LOCK_COUNT, 0)
+                return
+            }
+        }
+        spins += 1
+        if spins > 64 {
+            lysis.ffi.WinMem.yield()
+            spins = 0
+        }
+        continue
+    }
+}
+
+/// Leave a critical section; drops recursion and clears the owner at zero.
+pub fn cs_leave(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    let rec = r32(cs + CS_RECURSION)
+    if rec > 1 {
+        w32(cs + CS_RECURSION, rec - 1)
+        return
+    }
+    w32(cs + CS_RECURSION, 0)
+    w32(cs + CS_LOCK_COUNT, 0xFFFF_FFFF)
+    lysis.ffi.WinMem.st64(cs + CS_OWNER, 0)
+    let _ = st
+}
+
+/// Try to enter without blocking.
+pub fn cs_try_enter(st: WinState, cs: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let tid = current_tid(st)
+    if lysis.ffi.WinMem.ld64(cs + CS_OWNER) == tid {
+        w32(cs + CS_RECURSION, r32(cs + CS_RECURSION) + 1)
+        return 1
+    }
+    let prev = lysis.ffi.WinMem.cas64(cs + CS_OWNER, 0, tid)
+    if prev == 0 {
+        w32(cs + CS_RECURSION, 1)
+        w32(cs + CS_LOCK_COUNT, 0)
+        1
+    } else {
+        0
+    }
+}
+
+pub fn cs_delete(st: WinState, cs: u64) needs { lysis.ffi.WinMem } {
+    if cs != 0 {
+        w32(cs + CS_LOCK_COUNT, 0xFFFF_FFFF)
+        w32(cs + CS_RECURSION, 0)
+        w64(cs + CS_OWNER, 0)
+    }
+    let _ = st
+}
+
+/// SRW lock word: low bit = exclusive held, upper bits = shared reader count.
+pub fn srw_init(lock: u64) needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.st64(lock, 0)
+}
+
+pub fn srw_acquire_exclusive(lock: u64) needs { lysis.ffi.WinMem } {
+    let spins: u64 = 0
+    loop {
+        let cur = lysis.ffi.WinMem.ld64(lock)
+        if cur == 0 {
+            let prev = lysis.ffi.WinMem.cas64(lock, 0, SRW_EXCLUSIVE_BIT | SRW_CONTENDED)
+            if prev == 0 { return }
+        }
+        spins += 1
+        if spins > 64 {
+            lysis.ffi.WinMem.yield()
+            spins = 0
+        }
+        continue
+    }
+}
+
+pub fn srw_try_acquire_exclusive(lock: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let prev = lysis.ffi.WinMem.cas64(lock, 0, SRW_EXCLUSIVE_BIT | SRW_CONTENDED)
+    if prev == 0 { 1 } else { 0 }
+}
+
+pub fn srw_release_exclusive(lock: u64) needs { lysis.ffi.WinMem } {
+    lysis.ffi.WinMem.st64(lock, 0)
+}
+
+/// Acquire shared: increments the reader count unless an exclusive writer holds the lock.
+pub fn srw_acquire_shared(lock: u64) needs { lysis.ffi.WinMem } {
+    let spins: u64 = 0
+    loop {
+        let cur = lysis.ffi.WinMem.ld64(lock)
+        if (cur & SRW_EXCLUSIVE_BIT) == 0 {
+            let nxt = cur + 4
+            let prev = lysis.ffi.WinMem.cas64(lock, cur, nxt)
+            if prev == cur { return }
+        }
+        spins += 1
+        if spins > 64 {
+            lysis.ffi.WinMem.yield()
+            spins = 0
+        }
+        continue
+    }
+}
+
+pub fn srw_try_acquire_shared(lock: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let cur = lysis.ffi.WinMem.ld64(lock)
+    if (cur & SRW_EXCLUSIVE_BIT) != 0 { return 0 }
+    let prev = lysis.ffi.WinMem.cas64(lock, cur, cur + 4)
+    if prev == cur { 1 } else { 0 }
+}
+
+pub fn srw_release_shared(lock: u64) needs { lysis.ffi.WinMem } {
+    let spins: u64 = 0
+    loop {
+        let cur = lysis.ffi.WinMem.ld64(lock)
+        let nxt = cur - 4
+        let prev = lysis.ffi.WinMem.cas64(lock, cur, nxt)
+        if prev == cur { return }
+        spins += 1
+        if spins > 64 {
+            lysis.ffi.WinMem.yield()
+            spins = 0
+        }
+        continue
+    }
+}
+
+/// Condition variable: a 4-byte sequence counter in guest memory. Sleep releases the
+/// accompanying critical section, waits for the sequence to change (or a deadline), reacquires.
+pub fn cv_init(cv: u64) needs { lysis.ffi.WinMem } {
+    w32(cv, 0)
+}
+
+pub fn cv_wake(cv: u64) needs { lysis.ffi.WinMem } {
+    let seq = lysis.ffi.WinMem.ld32(cv)
+    lysis.ffi.WinMem.st32(cv, seq + 1)
+}
+
+pub fn cv_wake_all(cv: u64) needs { lysis.ffi.WinMem } {
+    cv_wake(cv)
+}
+
+/// Sleep on a condition variable with a critical section. `timeout_ns` < 0 = infinite.
+/// Returns 1 when woken, 0 on timeout.
+pub fn cv_sleep_cs(st: WinState, cv: u64, cs: u64, timeout_ns: i64) -> u32 needs { lysis.ffi.WinMem } {
+    let seq = lysis.ffi.WinMem.ld32(cv)
+    cs_leave(st, cs)
+    let start = lysis.ffi.WinMem.now_ns()
+    let ok: u32 = 1
+    loop {
+        if lysis.ffi.WinMem.ld32(cv) != seq {
+            break
+        }
+        if timeout_ns >= 0 {
+            let elapsed = lysis.ffi.WinMem.now_ns() - start
+            if elapsed.to_i64() >= timeout_ns {
+                ok = 0
+                break
+            }
+        }
+        lysis.ffi.WinMem.sleep_ns(200_000)
+        continue
+    }
+    cs_enter(st, cs)
+    ok
+}
+
+// ---- Handle-table kernel objects ----
+
+pub fn handle_alloc(mut st: WinState, kind: u32, flags: u32, value: u64) -> u64 {
+    let h = st.next_handle
+    if h >= MAX_HANDLES {
+        st.last_error = ERROR_NOT_ENOUGH_MEMORY
+        return 0
+    }
+    let i = h.to_u64()
+    st.h_kind[i] = kind
+    st.h_flags[i] = flags
+    st.h_value[i] = value
+    st.h_owner[i] = 0
+    st.h_recursion[i] = 0
+    st.next_handle = h + 1
+    h.to_u64()
+}
+
+pub fn handle_valid(st: WinState, h: u64) -> bool {
+    h >= 4 && h < st.next_handle.to_u64() && st.h_kind[h] != HK_FREE
+}
+
+pub fn handle_flags(st: WinState, h: u64) -> u32 {
+    if handle_valid(st, h) { st.h_flags[h] } else { 0 }
+}
+
+pub fn handle_set_flags(mut st: WinState, h: u64, flags: u32) -> WinState {
+    if handle_valid(st, h) { st.h_flags[h] = flags }
+    st
+}
+
+pub fn event_create(mut st: WinState, manual_reset: u32, initial: u32) -> u64 {
+    let flags = if manual_reset != 0 { 0 } else { HF_AUTO_RESET }
+    let f = flags
+    if initial != 0 { f = f | HF_SIGNALED }
+    handle_alloc(mut st, HK_EVENT, f, 0)
+}
+
+pub fn event_set(mut st: WinState, h: u64) -> u32 {
+    if !handle_valid(st, h) || st.h_kind[h] != HK_EVENT {
+        st.last_error = ERROR_INVALID_HANDLE
+        return 0
+    }
+    st.h_flags[h] = st.h_flags[h] | HF_SIGNALED
+    1
+}
+
+pub fn event_reset(mut st: WinState, h: u64) -> u32 {
+    if !handle_valid(st, h) || st.h_kind[h] != HK_EVENT {
+        st.last_error = ERROR_INVALID_HANDLE
+        return 0
+    }
+    st.h_flags[h] = st.h_flags[h] & (0xFFFF_FFFF - HF_SIGNALED)
+    1
+}
+
+pub fn mutex_create(mut st: WinState, initial_owner: u32) -> u64 needs { lysis.ffi.WinMem } {
+    let f: u32 = 0
+    if initial_owner != 0 {
+        f = HF_SIGNALED
+    }
+    let h = handle_alloc(mut st, HK_MUTEX, f, 0)
+    if initial_owner != 0 {
+        let i = h
+        st.h_owner[i] = current_tid(st)
+        st.h_recursion[i] = 1
+        st.h_flags[i] = 0
+    }
+    h
+}
+
+pub fn mutex_release(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if !handle_valid(st, h) || st.h_kind[h] != HK_MUTEX {
+        st.last_error = ERROR_INVALID_HANDLE
+        return 0
+    }
+    let i = h
+    if st.h_owner[i] != current_tid(st) {
+        st.last_error = ERROR_INVALID_PARAMETER
+        return 0
+    }
+    if st.h_recursion[i] > 1 {
+        st.h_recursion[i] -= 1
+        return 1
+    }
+    st.h_recursion[i] = 0
+    st.h_owner[i] = 0
+    st.h_flags[i] = st.h_flags[i] | HF_SIGNALED
+    1
+}
+
+/// Non-blocking wait check on one handle. Returns true if the object is signaled
+/// (consuming the signal for auto-reset events / mutexes).
+pub fn wait_try(mut st: WinState, h: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if h == CURRENT_PROCESS || h == CURRENT_THREAD || h == STD_INPUT || h == STD_OUTPUT || h == STD_ERROR {
+        return 1
+    }
+    if !handle_valid(st, h) {
+        st.last_error = ERROR_INVALID_HANDLE
+        return 0
+    }
+    let i = h
+    let kind = st.h_kind[i]
+    let flags = st.h_flags[i]
+    if kind == HK_EVENT {
+        if (flags & HF_SIGNALED) == 0 { return 0 }
+        if (flags & HF_AUTO_RESET) != 0 {
+            st.h_flags[i] = flags & (0xFFFF_FFFF - HF_SIGNALED)
+        }
+        return 1
+    }
+    if kind == HK_MUTEX {
+        let tid = current_tid(st)
+        if st.h_owner[i] == tid {
+            st.h_recursion[i] += 1
+            return 1
+        }
+        if st.h_owner[i] == 0 {
+            st.h_owner[i] = tid
+            st.h_recursion[i] = 1
+            st.h_flags[i] = flags & (0xFFFF_FFFF - HF_SIGNALED)
+            return 1
+        }
+        return 0
+    }
+    if kind == HK_THREAD {
+        return if (flags & HF_SIGNALED) != 0 { 1 } else { 0 }
+    }
+    1
+}
+
+/// Wait on one handle (spins with yields). `timeout_ms` INFINITE blocks forever.
+/// Returns WAIT_OBJECT_0, WAIT_TIMEOUT or WAIT_FAILED.
+pub fn wait_one(mut st: WinState, h: u64, timeout_ms: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let start = lysis.ffi.WinMem.now_ns()
+    let spins: u64 = 0
+    loop {
+        let r = wait_try(mut st, h)
+        if r != 0 { return WAIT_OBJECT_0 }
+        if st.last_error == ERROR_INVALID_HANDLE && !handle_valid(st, h) { return WAIT_FAILED }
+        if timeout_ms != INFINITE {
+            let elapsed_ms = (lysis.ffi.WinMem.now_ns() - start) / 1_000_000
+            if elapsed_ms >= timeout_ms.to_u64() { return WAIT_TIMEOUT }
+        }
+        if timeout_ms == 0 { return WAIT_TIMEOUT }
+        spins += 1
+        if spins > 32 {
+            lysis.ffi.WinMem.sleep_ns(200_000)
+            spins = 0
+        }
+        continue
+    }
+}
+
+/// Wait on multiple handles. `bwait_all` nonzero waits for all; otherwise any.
+pub fn wait_many(mut st: WinState, handles: u64, count: u64, bwait_all: u32, timeout_ms: u32) -> u32 needs { lysis.ffi.WinMem } {
+    if count == 0 || count > 64 { return WAIT_FAILED }
+    let start = lysis.ffi.WinMem.now_ns()
+    loop {
+        if bwait_all != 0 {
+            let all: u32 = 1
+            let i: u64 = 0
+            while i < count {
+                let h = r64(handles + i * 8)
+                if wait_try(mut st, h) == 0 { all = 0 }
+                i += 1
+            }
+            if all != 0 { return WAIT_OBJECT_0 }
+        } else {
+            let i: u64 = 0
+            while i < count {
+                let h = r64(handles + i * 8)
+                if wait_try(mut st, h) != 0 { return WAIT_OBJECT_0 + i.to_u32() }
+                i += 1
+            }
+        }
+        if timeout_ms != INFINITE {
+            let elapsed_ms = (lysis.ffi.WinMem.now_ns() - start) / 1_000_000
+            if elapsed_ms >= timeout_ms.to_u64() { return WAIT_TIMEOUT }
+        }
+        if timeout_ms == 0 { return WAIT_TIMEOUT }
+        lysis.ffi.WinMem.sleep_ns(200_000)
+        continue
+    }
+}
