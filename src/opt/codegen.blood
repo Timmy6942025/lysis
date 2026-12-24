@@ -2078,7 +2078,11 @@ let cpool = build_pool(cfg, 6)
                     .None => {}
                 }
                 if !in_region {
-                    lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
+                    if t != 0 {
+                        lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
+                    } else {
+                        emit_call_target(mut buf, term, x16)
+                    }
                     epi_patch[epon] = buf.len()
                     lysis.emit.arm64.b_here(mut buf, 0)
                     epon += 1
@@ -2519,7 +2523,11 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                         pon += 1
                     }
                     .None => {
-                        lit_n = emit_lit_x(mut buf, x16, t, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                        if t != 0 {
+                            lit_n = emit_lit_x(mut buf, x16, t, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                        } else {
+                            emit_call_target(mut buf, term, x16)
+                        }
                         epi_patch[epon] = buf.len()
                         lysis.emit.arm64.b_here(mut buf, 0)
                         epon += 1
