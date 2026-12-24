@@ -59,7 +59,7 @@ priv fn rx(i: u64) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.r(i)
 }
 
-pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult {
+pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
     buf.clear()
     let st = TrState {
         terminated: false

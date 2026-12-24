@@ -4,7 +4,7 @@
 /// `lysis.syscall.linux.dispatch_from_cpu`.
 namespace lysis.translate.syscall
 
-pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
+pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool needs { lysis.ffi.Libc } {
     if insn.op != .Syscall {
         return false
     }
@@ -12,6 +12,9 @@ pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
     // Darwin arm64 syscall. Keeps the guest in the translated block instead of
     // exiting to the runtime and re-entering.
     if st.rax_known && emit_inline(insn, mut b, mut st) {
+        return true
+    }
+    if st.rax_known && emit_dyn_inline(insn, mut b, mut st) {
         return true
     }
     let x16 = lysis.isa.arm64.r(16)
@@ -34,6 +37,39 @@ priv fn armr(i: u64) -> lysis.isa.arm64.ArmReg {
 
 /// Returns true when the syscall was fully inlined and translation may continue
 /// with the following guest instruction.
+/// Inline fast path for dynamic-import stubs (`mov eax, THUNK_BASE+idx; syscall; ret`):
+/// call the cached AAPCS64 host thunk directly from the translated block, spilling and
+/// reloading the guest register file around the host call. Avoids the interpreter
+/// dispatch round trip and the C lysis_dyn_call wrapper for every imported function.
+priv fn emit_dyn_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool needs { lysis.ffi.Libc } {
+    let nr = st.rax_val
+    if nr < lysis.loader.elf.THUNK_BASE || nr >= lysis.loader.elf.THUNK_BASE + 4096 { return false }
+    let idx = nr - lysis.loader.elf.THUNK_BASE
+    let arm = lysis.ffi.Libc.lysis_dyn_thunk_for_idx(idx)
+    if arm == 0 { return false }
+    let x19 = armr(19)
+    let x28 = armr(28)
+    for i in 0..16 {
+        lysis.emit.arm64.str_x(mut b, armr(i), x28, i * 8)
+    }
+    lysis.emit.arm64.mrs_nzcv(mut b, x19)
+    lysis.emit.arm64.mov_reg_x(mut b, armr(20), armr(30))
+    lysis.translate.sse.emit_v_epilogue(mut b)
+    lysis.emit.arm64.mov_reg_x(mut b, armr(0), x28)
+    lysis.emit.arm64.mov_imm_x(mut b, armr(16), arm)
+    lysis.emit.arm64.blr(mut b, armr(16))
+    lysis.emit.arm64.mov_reg_x(mut b, armr(30), armr(20))
+    lysis.translate.sse.emit_v_prologue(mut b)
+    for i in 0..16 {
+        lysis.emit.arm64.ldr_x(mut b, armr(i), x28, i * 8)
+    }
+    lysis.emit.arm64.mov_imm_x(mut b, armr(1), insn.rip + insn.len.to_u64())
+    lysis.emit.arm64.ldr_x(mut b, armr(11), x28, lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.msr_nzcv(mut b, x19)
+    let _ = st
+    true
+}
+
 priv fn emit_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
     let nr = st.rax_val
     let host_nr = match nr {

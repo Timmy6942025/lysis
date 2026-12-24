@@ -24,7 +24,7 @@ pub fn read_u32(b: [u8], at: u64) -> u32 {
 }
 
 /// Core measurement on an in-memory corpus. Returns zeros when the corpus is malformed.
-pub fn measure(corpus: [u8], iters: u64) -> EmitResult needs { std.sys.Clock } {
+pub fn measure(corpus: [u8], iters: u64) -> EmitResult needs { lysis.ffi.Libc, std.sys.Clock } {
     if corpus.len() < 4 {
         return EmitResult {
             arm64_bytes: 0
