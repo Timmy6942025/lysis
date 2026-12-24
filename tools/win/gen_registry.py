@@ -177,9 +177,9 @@ def main():
     lines.append("    }")
     lines.append("}")
     lines.append("")
-    lines.append("/// Dispatch API `id` with MS x64 integer arguments `a[0..8]` (already marshalled from")
+    lines.append("/// Dispatch API `id` with MS x64 integer arguments `a[0..16]` (already marshalled from")
     lines.append("/// guest RCX/RDX/R8/R9 + stack by the runner). Returns the value for guest RAX.")
-    lines.append("pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {")
+    lines.append("pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {")
     lines.append(f"    if id >= API_REAL_COUNT {{ return stub_call(id - API_REAL_COUNT, mut st, a) }}")
     lines.append("    match id {")
     for idx, (name, fn, params, ret) in enumerate(entries):

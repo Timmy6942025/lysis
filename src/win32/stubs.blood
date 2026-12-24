@@ -2,7 +2,7 @@
 /// binaries loading and let benign probes succeed; anything not listed returns 0.
 namespace lysis.win32
 
-pub fn stub_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+pub fn stub_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.HostMem } {
     match id {
         7 => 0xFFFF_FFFF_FFFF_FFFF,
         71 => 0xFFFF_FFFF_FFFF_FFFE,
