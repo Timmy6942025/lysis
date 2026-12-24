@@ -218,9 +218,56 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut
     }
 }
 
+/// Guest code ranges (the EXE plus any routed guest DLLs mapped into the same process).
+pub const MAX_CODE_RANGES: u64 = 8
+
+@derive(Copy)
+pub struct CodeMap {
+    pub n: u64
+    pub lo: [u64; 8]
+    pub hi: [u64; 8]
+}
+
+pub fn CodeMap.new() -> CodeMap {
+    CodeMap { n: 0, lo: [0, 0, 0, 0, 0, 0, 0, 0], hi: [0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+pub fn CodeMap.add(mut m: CodeMap, lo: u64, hi: u64) {
+    if m.n < MAX_CODE_RANGES && hi > lo {
+        m.lo[m.n] = lo
+        m.hi[m.n] = hi
+        m.n += 1
+    }
+}
+
+pub fn CodeMap.contains(m: CodeMap, rip: u64) -> bool {
+    let i: u64 = 0
+    while i < m.n {
+        if rip >= m.lo[i] && rip < m.hi[i] { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn CodeMap.end_of(m: CodeMap, rip: u64) -> u64 {
+    let i: u64 = 0
+    while i < m.n {
+        if rip >= m.lo[i] && rip < m.hi[i] { return m.hi[i] }
+        i += 1
+    }
+    0
+}
+
+@derive(Copy)
+pub struct DllEntry {
+    pub base: u64
+    pub size: u64
+    pub entry: u64
+}
+
 /// Run a loaded PE guest from `cpu.rip()` until it exits (ExitProcess/exit/ret to the
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
-pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, code_lo: u64, code_hi: u64, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
+pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, map: CodeMap, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.gfx.metal.MetalGfx } {
     let buf = lysis.emit.CodeBuf.new()
     let steps: u64 = 0
@@ -273,7 +320,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             let retaddr = lysis.runtime.read_mem_u64(rsp)
             cpu.set_gpr(4, rsp + 8)
             cpu.set_rip(retaddr)
-        } else if rip < code_lo || rip >= code_hi {
+        } else if !map.contains(rip) {
             fault = PE_FAULT_BAD_TARGET
             fault_rip = rip
             running = false
@@ -287,7 +334,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 .None => {}
             }
             if host == 0 {
-                match install_block(mut rt, rip, code_hi, mut buf) {
+                match install_block(mut rt, rip, map.end_of(rip), mut buf) {
                     .Some(h) => {
                         host = h
                         blocks += 1
@@ -360,36 +407,165 @@ priv fn empty_outcome() -> PeRunOutcome {
     }
 }
 
+priv fn path_dir(p: str) -> str {
+    let n = p.len()
+    let i: u64 = n
+    while i > 0 {
+        let c = p.byte(i - 1)
+        if c == 47 || c == 92 {
+            if i == 1 { return "" }
+            return p[0..i - 1].clone()
+        }
+        i -= 1
+    }
+    ""
+}
+
+priv fn dll_file_name(k: u64) -> str {
+    if k == 0 { "dxvk_dxgi.dll" } else if k == 1 { "dxvk_d3d10core.dll" } else if k == 2 { "dxvk_d3d9.dll" } else { "dxvk_d3d11.dll" }
+}
+
+priv fn dll_alias_name(k: u64) -> str {
+    if k == 0 { "dxgi.dll" } else if k == 1 { "d3d10core.dll" } else if k == 2 { "d3d9.dll" } else { "d3d11.dll" }
+}
+
+priv fn ascii_lower_byte(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+/// Case-insensitive ASCII substring test (used to detect whether an EXE imports a routed DLL).
+priv fn bytes_has_ci(data: [u8], needle: str) -> bool {
+    let n = needle.len()
+    if n == 0 || data.len() < n { return false }
+    let i: u64 = 0
+    while i + n <= data.len() {
+        let j: u64 = 0
+        let ok = true
+        while j < n && ok {
+            if ascii_lower_byte(data[i + j]) != ascii_lower_byte(needle.byte(j)) { ok = false }
+            j += 1
+        }
+        if ok { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn try_load_dll(mut proc: lysis.loader.pe.PeProcess, path: str, resolver: lysis.loader.pe.Resolver) -> Option<lysis.loader.pe.LoadedImage>
+    needs { std.sys.Fs, lysis.ffi.Libc, std.Unsafe } {
+    let img = try {
+        lysis.loader.pe.load_dll(mut proc, path, resolver)?
+    } catch {
+        _ => return .None
+    }
+    .Some(img)
+}
+
 /// Load a PE32+ executable, bind its imports to the Win32 export trampolines, wire GS to
-/// the TEB and run it. Returns the exit code and import/step statistics.
+/// the TEB and run it. Routed guest DLLs (`dxvk_dxgi.dll`, `dxvk_d3d11.dll`, ...) placed
+/// beside the EXE are mapped into the same process, their exports bound to the Windows DLL
+/// names, and their `DllMain(DLL_PROCESS_ATTACH)` entries run before the EXE entry point.
 pub fn run_pe_file(path: str, max_steps: u64, trace: bool) -> PeRunOutcome
     needs { std.sys.Fs, std.sys.Env, std.mem.Arena, lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.WinMem, lysis.ffi.HostMem, lysis.gfx.metal.MetalGfx } {
     let .Some(tramp) = open_trampolines() else { return empty_outcome() }
     defer close_trampolines(tramp)
     let resolver = build_resolver(tramp.rng.base)
     add_vulkan_bindings(mut resolver, tramp.rng.base)
-    let img = try {
-        lysis.loader.pe.load_pe(path, resolver)?
+    let proc = try {
+        lysis.loader.pe.create_process(0x100000)?
     } catch {
         _ => return empty_outcome()
+    }
+    let dir = path_dir(path)
+    let exe_bytes = try { std.sys.Fs.read(path)? } catch { _ => return empty_outcome() }
+    let dlls: [DllEntry; 4] = [DllEntry { base: 0, size: 0, entry: 0 }; 4]
+    let dcount: u64 = 0
+    let k: u64 = 0
+    while k < 4 {
+        let alias_want = dll_alias_name(k)
+        if !bytes_has_ci(exe_bytes.view_of(), alias_want) {
+            k += 1
+            continue
+        }
+        let fname = dll_file_name(k)
+        let dpath = if dir.len() == 0 { fname.clone() } else { "${dir}/${fname}" }
+        let have = try { std.sys.Fs.exists(dpath)? } catch { _ => false }
+        if have {
+            match try_load_dll(mut proc, dpath, resolver) {
+                .Some(limg) => {
+                    let alias = dll_alias_name(k)
+                    if limg.export_dir.rva != 0 {
+                        match lysis.loader.pe.parse_export_dir(limg.image_base, limg.export_dir) {
+                            .Some(ed) => {
+                                let added = lysis.loader.pe.bind_exports(mut resolver, proc, alias, limg.image_base, ed)
+                                if trace {
+                                    let tb = std.bytes.of_str("PE dll ${dll_file_name(k)} base=${limg.image_base} exports=${added}\n")
+                                    let _ = lysis.ffi.Libc.write(2, tb.view_of())
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    dlls[dcount] = DllEntry { base: limg.image_base, size: limg.image_size, entry: limg.entry }
+                    dcount += 1
+                }
+                .None => {}
+            }
+        }
+        k += 1
+    }
+    let img = try {
+        lysis.loader.pe.load_pe_in_process(mut proc, path, resolver)?
+    } catch {
+        _ => return empty_outcome()
+    }
+    let map = CodeMap.new()
+    map.add(img.image_base, img.image_base + img.image_size)
+    let di: u64 = 0
+    while di < dcount {
+        map.add(dlls[di].base, dlls[di].base + dlls[di].size)
+        di += 1
     }
     let st = lysis.win32.empty_state()
     let _ = api_init(mut st)
     let _ = api_set_main(mut st, img.image_base, img.image_size, 0)
-    let cpu = lysis.runtime.Cpu.new()
-    cpu.set_gs_base(img.teb)
-    cpu.set_fs_base(0)
-    // Leave 128 bytes of headroom above the sentinel: MS x64 argument reads may inspect the
-    // shadow space and the first stack argument slots past RSP.
-    let rsp = img.stack_top - 128
-    lysis.runtime.write_mem_u64(rsp, 0)
-    cpu.set_gpr(4, rsp)
-    cpu.set_rip(img.entry)
     let vk = open_vk_route()
     defer close_vk_route(vk)
     let .Some(rt) = lysis.runtime.Runtime.open() else { return empty_outcome() }
     defer lysis.runtime.Runtime.close(rt)
-    let r = run_pe(mut rt, mut cpu, tramp.rng.base, img.image_base, img.image_base + img.image_size, mut st, vk, max_steps, trace)
+    // Run each guest DLL's DllMain(DLL_PROCESS_ATTACH) before the EXE entry.
+    let dj: u64 = 0
+    while dj < dcount {
+        let de = dlls[dj]
+        if de.entry != 0 {
+            let dcpu = lysis.runtime.Cpu.new()
+            dcpu.set_gs_base(img.teb)
+            dcpu.set_fs_base(0)
+            let drsp = img.stack_top - 256
+            lysis.runtime.write_mem_u64(drsp, 0)
+            dcpu.set_gpr(4, drsp)
+            dcpu.set_gpr(1, de.base)
+            dcpu.set_gpr(2, 1)
+            dcpu.set_gpr(8, 0)
+            dcpu.set_rip(de.entry)
+            let dr = run_pe(mut rt, mut dcpu, tramp.rng.base, map, mut st, vk, max_steps, trace)
+            if trace {
+                let tb = std.bytes.of_str("PE dllmain base=${de.base} entry=${de.entry} exited=${if dr.exited { "yes" } else { "no" }} fault=${dr.fault} fault_rip=${dr.fault_rip} api=${dr.api_calls}\n")
+                let _ = lysis.ffi.Libc.write(2, tb.view_of())
+            }
+        }
+        dj += 1
+    }
+    let cpu = lysis.runtime.Cpu.new()
+    cpu.set_gs_base(img.teb)
+    cpu.set_fs_base(0)
+    // Leave 256 bytes of headroom above the sentinel: MS x64 argument reads inspect the
+    // shadow space and up to 12 stack argument slots (a[15] at rsp + 128) past RSP.
+    let rsp = img.stack_top - 256
+    lysis.runtime.write_mem_u64(rsp, 0)
+    cpu.set_gpr(4, rsp)
+    cpu.set_rip(img.entry)
+    let r = run_pe(mut rt, mut cpu, tramp.rng.base, map, mut st, vk, max_steps, trace)
     PeRunOutcome {
         loaded: true
         image_base: img.image_base

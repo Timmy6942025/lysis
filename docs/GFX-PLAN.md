@@ -346,3 +346,26 @@ blood test                                      # 825 passed, 0 failed, 0 refuse
 blood check                                     # ok: check
 bash tools/oracle/run_diff.sh --kernels --build --lysis ./lysis   # 43/43
 ```
+
+
+## 10. Guest DLL loader (feat/gate3-dxvk)
+
+`run_pe_file` now creates one `PeProcess`, loads routed guest DLLs placed beside the EXE
+(`dxvk_dxgi.dll` → `dxgi.dll`, `dxvk_d3d10core.dll`, `dxvk_d3d9.dll`, `dxvk_d3d11.dll`), binds
+their exports into the resolver under the Windows DLL name (`lysis.loader.pe.bind_exports`),
+loads the EXE into the same process (`load_pe_in_process`), widens the block loop's code check
+to a `CodeMap` (EXE + each DLL range), and runs each DLL's `DllMain(DLL_PROCESS_ATTACH)` entry
+point through the block loop before the EXE entry. DLLs are only loaded when the EXE's bytes
+mention the corresponding Windows DLL name.
+
+Observed with DXVK 2.5.3 (`tools/gfx/out/d3d11_clear.exe`, pre-#37 base):
+`dxvk_dxgi.dll` maps with 5 bound exports, `dxvk_d3d11.dll` with 4, both DllMains run for
+~9,500 traced blocks (CRT startup, onexit registration, malloc/memcpy/strlen calls) and then
+the runner hits a guest control-flow fault at dxgi RVA `0x12b7ec` (mid-instruction `call`
+displacement → SIGILL in the translated block). Next: trace the bad return/jump, then fill in
+the missing CRT stdio/runtime imports.
+
+Note: `origin/main` (dacf027, after #37) currently regresses `vk_clear.exe`: it crashes
+(SIGSEGV) in the block at `0x140001288` (test/setcc/and/cmp byte sequence); the pre-#37 commit
+`d3a8cbb` runs it 3× at 118.6–118.7 fps. Fixing #37 is required before this branch can pass
+the vk_clear gate on main.
