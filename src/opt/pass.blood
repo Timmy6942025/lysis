@@ -960,7 +960,7 @@ pub fn fuse_mov_shift(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
         let i: u64 = 1
         while i < cnt {
             let ins = cfg.blocks[b].insns[i].insn
-            if (ins.op is .Shl || ins.op is .Shr || ins.op is .Sar) && ins.nops >= 2 && !cfg.blocks[b].insns[i].removed {
+            if (ins.op is .Shl || ins.op is .Shr || ins.op is .Sar || ins.op is .Ror || ins.op is .Rol) && ins.nops >= 2 && !cfg.blocks[b].insns[i].removed {
                 match ins.ops[1] {
                     .Imm(v) => {
                         if v >= 0 && ins.ops[0] is .Reg(rd) {
