@@ -508,7 +508,7 @@ priv fn tso_run(code: [u8], base_rip: u64, gprs: [u64; 16], max_steps: u64) -> u
         return 0xFFFF_FFFF_FFFF_FFF1
     }
     defer mm_unmap(stack, 8192)
-    let st: [u64; 96] = [0; 96]
+    let st: [u64; 128] = [0; 128]
     for i in 0..16 {
         st[i] = gprs[i]
     }
@@ -797,7 +797,7 @@ priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, st
     }
     defer mm_unmap(codebase, 4096)
     mm_write_code(codebase, 0, buf)
-    let st: [u64; 96] = [0; 96]
+    let st: [u64; 128] = [0; 128]
     for i in 0..16 {
         st[i] = gprs[i]
     }

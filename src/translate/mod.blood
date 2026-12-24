@@ -228,6 +228,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     }
     lysis.translate.int.flush_pending(mut buf, mut st)
     let epi = buf.len()
+    lysis.emit.arm64.str_x(mut buf, rx(27), rx(28), lysis.runtime.OFF_CHAIN_BUDGET)
     lysis.translate.sse.emit_v_epilogue(mut buf)
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut buf, rx(i), rx(28), i * 8)
@@ -236,6 +237,7 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), lysis.runtime.OFF_RIP)
     lysis.emit.arm64.mov_reg_x(mut buf, rx(0), rx(16))
+    lysis.emit.arm64.ldr_x(mut buf, rx(27), rx(28), 1016)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(21), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(20), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(19), lysis.isa.arm64.sp(), 16)
@@ -271,13 +273,10 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
 
 priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u64) {
     // W2-9: chainable split block (budget check + exit slot + epilogue slow slot).
-    let x17 = rx(17)
-    let x28 = rx(28)
+    let x27 = rx(27)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), next_rip)
-    lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
-    lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
-    lysis.emit.arm64.cbz_x_here(mut b, x17, 8)
+    lysis.emit.arm64.sub_imm_x(mut b, x27, x27, 1)
+    lysis.emit.arm64.cbz_x_here(mut b, x27, 8)
     st.exit_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.slow_a = b.len()
@@ -296,6 +295,8 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
     let x28 = rx(28)
     lysis.emit.arm64.str_x_pre(mut b, x28, lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.mov_reg_x(mut b, x28, x0)
+    lysis.emit.arm64.str_x(mut b, rx(27), x28, 1016)
+    lysis.emit.arm64.ldr_x(mut b, rx(27), x28, lysis.runtime.OFF_CHAIN_BUDGET)
     for i in 0..16 {
         lysis.emit.arm64.ldr_x(mut b, rx(i), x28, i * 8)
     }
