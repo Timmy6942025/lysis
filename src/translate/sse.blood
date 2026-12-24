@@ -160,6 +160,12 @@ priv fn e_vfneg(mut b: lysis.emit.CodeBuf, q: bool, dbl: bool, rd: u64, rn: u64)
 
 @overflow(wrap)
 priv fn e_vfsqrt(mut b: lysis.emit.CodeBuf, q: bool, dbl: bool, rd: u64, rn: u64) {
+    if !q {
+        let vd = lysis.isa.arm64.VReg(rd & 31)
+        let vn = lysis.isa.arm64.VReg(rn & 31)
+        if dbl { lysis.emit.arm64.fsqrt_d(mut b, vd, vn) } else { lysis.emit.arm64.fsqrt_s(mut b, vd, vn) }
+        return
+    }
     e_v2misc(mut b, q, true, if dbl { 3 } else { 2 }, 126, rd, rn)
 }
 
@@ -793,7 +799,7 @@ priv fn fp_minmax_x86(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: b
 priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bool, op: u32, s0: u64, s1: u64) {
     if op == 4 {
         if dbl { e_fmov_d_d(mut b, s0, bb) } else { e_fmov_s_s(mut b, s0, bb) }
-        e_v2misc(mut b, false, true, if dbl { 3 } else { 2 }, 126, s0, s0)
+        e_vfsqrt(mut b, false, dbl, s0, s0)
     } else if op == 5 || op == 6 {
         // x86 max: (a > b) ? a : b ; min: (a < b) ? a : b ; ordered compare selects b on NaN/equal.
         e_fcmp_scalar(mut b, dbl, a, bb)
