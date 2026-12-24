@@ -1216,6 +1216,18 @@ priv fn pair_mem_same_base(m1: lysis.isa.x86.MemOperand, m2: lysis.isa.x86.MemOp
 }
 
 /// Emit two adjacent 128-bit vector moves sharing base+index as an LDP/STP pair.
+/// Load a 32/64-bit memory operand directly into a vector register (zeroing upper lanes).
+pub fn emit_movd_mem_vec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, vt: u64, is64: bool) -> bool {
+    match n.ops[1] {
+        .Mem(m) => {
+            ea16(mut b, n, m)
+            if is64 { e_ldr_d(mut b, vt, 16, 0) } else { e_ldr_s(mut b, vt, 16, 0) }
+            true
+        }
+        _ => false
+    }
+}
+
 pub fn emit_mov16_pair(mut b: lysis.emit.CodeBuf, n1: lysis.ir.Insn, n2: lysis.ir.Insn, hint: u64, eaf: u64) -> bool {
     let _ = hint
     let _ = eaf
