@@ -127,7 +127,7 @@ void mainCRTStartup(void) {
         if (mr == 0) {
             void *pdata = *(void **)mp;
             unsigned char *px = (unsigned char *)pdata;
-            last_px = ((unsigned)px[0] << 16) | ((unsigned)px[1] << 8) | (unsigned)px[2];
+            last_px = ((unsigned)px[0] << 24) | ((unsigned)px[1] << 16) | ((unsigned)px[2] << 8) | (unsigned)px[3];
             ((FnUnmap)vfn(ctx, 15))(ctx, staging, 0);
         }
         long pr = ((FnPresent)vfn(swap, 8))(swap, 0, 0);
@@ -136,9 +136,9 @@ void mainCRTStartup(void) {
     }
     QueryPerformanceCounter(&t1);
     printf("Map rc=%x\n", (unsigned)last_map);
-    printf("PIXEL %06x\n", last_px);
+    printf("PIXEL %x\n", last_px);
     double dt = (double)(t1 - t0) / (double)freq;
     double fps = (double)frames / dt;
-    printf("FPS %.2f frames=%d dt=%.4f\n", fps, frames, dt);
+    printf("FPSX100 %d frames=%d us=%d\n", (int)(fps * 100.0), frames, (int)(dt * 1000000.0));
     ExitProcess(0);
 }
