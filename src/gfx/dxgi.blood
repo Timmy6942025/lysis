@@ -1,0 +1,338 @@
+/// DXGI surface: interface ids, COM vtable order for the proxy generator, and the minimal
+/// factory/swapchain state the routing layer models for the guest.
+namespace lysis.gfx.dxgi
+
+/// HRESULT / DXGI status codes (`u32` bit patterns as stored on Windows).
+pub const S_OK: u32 = 0
+pub const DXGI_ERROR_INVALID_CALL: u32 = 0x887A0001
+pub const DXGI_ERROR_NOT_FOUND: u32 = 0x887A0002
+pub const DXGI_ERROR_MORE_DATA: u32 = 0x887A0003
+pub const DXGI_ERROR_UNSUPPORTED: u32 = 0x887A0004
+pub const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A0005
+pub const DXGI_ERROR_DEVICE_HUNG: u32 = 0x887A0006
+pub const DXGI_ERROR_DEVICE_RESET: u32 = 0x887A0007
+pub const DXGI_ERROR_WAS_STILL_DRAWING: u32 = 0x887A000A
+pub const DXGI_ERROR_DRIVER_INTERNAL_ERROR: u32 = 0x887A0020
+pub const DXGI_ERROR_ACCESS_LOST: u32 = 0x887A0026
+pub const DXGI_ERROR_WAIT_TIMEOUT: u32 = 0x887A0027
+
+pub fn failed(hr: u32) -> bool {
+    (hr & 0x8000_0000) != 0
+}
+
+/// DXGI_FORMAT values the swapchain surface accepts.
+pub const DXGI_FORMAT_R32G32B32A32_FLOAT: u32 = 2
+pub const DXGI_FORMAT_R32G32B32_FLOAT: u32 = 6
+pub const DXGI_FORMAT_R16G16B16A16_FLOAT: u32 = 10
+pub const DXGI_FORMAT_R10G10B10A2_UNORM: u32 = 24
+pub const DXGI_FORMAT_R11G11B10_FLOAT: u32 = 26
+pub const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28
+pub const DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: u32 = 29
+pub const DXGI_FORMAT_R16G16_FLOAT: u32 = 34
+pub const DXGI_FORMAT_D32_FLOAT: u32 = 40
+pub const DXGI_FORMAT_D24_UNORM_S8_UINT: u32 = 45
+pub const DXGI_FORMAT_BC1_UNORM: u32 = 71
+pub const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87
+pub const DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: u32 = 91
+
+pub const DXGI_USAGE_SHADER_INPUT: u32 = 0x10
+pub const DXGI_USAGE_RENDER_TARGET_OUTPUT: u32 = 0x20
+pub const DXGI_USAGE_BACK_BUFFER: u32 = 0x40
+pub const DXGI_USAGE_UNORDERED_ACCESS: u32 = 0x80
+
+pub const DXGI_SWAP_EFFECT_DISCARD: u32 = 0
+pub const DXGI_SWAP_EFFECT_SEQUENTIAL: u32 = 1
+pub const DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: u32 = 3
+pub const DXGI_SWAP_EFFECT_FLIP_DISCARD: u32 = 4
+
+pub const DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: u32 = 0x2
+pub const DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING: u32 = 0x800
+
+pub const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2
+
+/// Windows little-endian GUID: `Data1` (u32 LE), `Data2` (u16 LE), `Data3` (u16 LE), `Data4[8]`.
+@derive(Copy, Eq)
+pub struct Guid {
+    lo: u64
+    hi: u64
+}
+
+pub fn guid(data1: u32, data2: u16, data3: u16, d4: [u8; 8]) -> Guid {
+    let lo = data1.to_u64() | (data2.to_u64() << 32) | (data3.to_u64() << 48)
+    let hi = d4[0].to_u64()
+        | (d4[1].to_u64() << 8)
+        | (d4[2].to_u64() << 16)
+        | (d4[3].to_u64() << 24)
+        | (d4[4].to_u64() << 32)
+        | (d4[5].to_u64() << 40)
+        | (d4[6].to_u64() << 48)
+        | (d4[7].to_u64() << 56)
+    Guid { lo: lo, hi: hi }
+}
+
+pub fn Guid.lo(g: Guid) -> u64 {
+    g.lo
+}
+
+pub fn Guid.hi(g: Guid) -> u64 {
+    g.hi
+}
+
+/// The 16 GUID bytes in the order Windows lays them in memory.
+pub fn Guid.to_bytes(g: Guid) -> [u8; 16] {
+    let b: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        b[i] = ((g.lo >> (i * 8)) & 0xFF).to_u8()
+        b[i + 8] = ((g.hi >> (i * 8)) & 0xFF).to_u8()
+    }
+    b
+}
+
+/// `IID_IDXGIFactory`.
+pub fn iid_idxgi_factory() -> Guid {
+    guid(0x7b7166ec, 0x21c7, 0x44ae, [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69])
+}
+
+/// `IID_IDXGIFactory1`.
+pub fn iid_idxgi_factory1() -> Guid {
+    guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87])
+}
+
+/// `IID_IDXGIFactory2`.
+pub fn iid_idxgi_factory2() -> Guid {
+    guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0])
+}
+
+/// `IID_IDXGIAdapter`.
+pub fn iid_idxgi_adapter() -> Guid {
+    guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0])
+}
+
+/// `IID_IDXGIOutput`.
+pub fn iid_idxgi_output() -> Guid {
+    guid(0xae02eedb, 0xc735, 0x4690, [0x8d, 0x52, 0x5a, 0x8d, 0xc2, 0x02, 0x13, 0xaa])
+}
+
+/// `IID_IDXGISwapChain`.
+pub fn iid_idxgi_swapchain() -> Guid {
+    guid(0x310d36a0, 0xd02c, 0x4a0a, [0xaa, 0x04, 0x6a, 0x9d, 0x23, 0xb8, 0x88, 0x6a])
+}
+
+/// `IID_IDXGISwapChain1`.
+pub fn iid_idxgi_swapchain1() -> Guid {
+    guid(0x790a45f7, 0x0d07, 0x4876, [0x83, 0xa8, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa])
+}
+
+/// `IID_IDXGIDevice`.
+pub fn iid_idxgi_device() -> Guid {
+    guid(0x54ec77fa, 0x1377, 0x44e6, [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c])
+}
+
+/// `IID_ID3D11Texture2D` (used with `IDXGISwapChain::GetBuffer`).
+pub fn iid_id3d11_texture2d() -> Guid {
+    guid(0x6f15aaf2, 0xd208, 0x4e89, [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c])
+}
+
+/// IDXGIFactory vtable order (`IUnknown` 3 + `IDXGIObject` 4 + 5 factory methods).
+pub const IDXGIFACTORY_METHODS: [str; 12] = [
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "SetPrivateData",
+    "SetPrivateDataInterface",
+    "GetPrivateData",
+    "GetParent",
+    "EnumAdapters",
+    "MakeWindowAssociation",
+    "GetWindowAssociation",
+    "CreateSwapChain",
+    "CreateSoftwareAdapter",
+]
+
+/// IDXGIFactory::CreateSwapChain slot (the first method the phase-2 proxy stubs must route).
+pub const IDXGIFACTORY_CREATE_SWAPCHAIN: u16 = 10
+
+/// IDXGISwapChain vtable order (`IUnknown` 3 + `IDXGIObject` 4 + 8 swapchain methods).
+pub const IDXGISWAPCHAIN_METHODS: [str; 15] = [
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "SetPrivateData",
+    "SetPrivateDataInterface",
+    "GetPrivateData",
+    "GetParent",
+    "Present",
+    "GetBuffer",
+    "GetDesc",
+    "ResizeBuffers",
+    "ResizeTarget",
+    "GetContainingOutput",
+    "GetFrameStatistics",
+    "GetLastPresentCount",
+]
+
+pub const IDXGISWAPCHAIN_PRESENT: u16 = 7
+pub const IDXGISWAPCHAIN_GET_BUFFER: u16 = 8
+pub const IDXGISWAPCHAIN_RESIZE_BUFFERS: u16 = 10
+
+/// IDXGIAdapter vtable order (`IUnknown` 3 + `IDXGIObject` 4 + 3 adapter methods).
+pub const IDXGIADAPTER_METHODS: [str; 10] = [
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "SetPrivateData",
+    "SetPrivateDataInterface",
+    "GetPrivateData",
+    "GetParent",
+    "EnumOutputs",
+    "GetDesc",
+    "CheckInterfaceSupport",
+]
+
+pub fn method_index(methods: [str], name: str) -> Option<u16> {
+    for i in 0..methods.len() {
+        if methods[i] == name {
+            return .Some(i.to_u16())
+        }
+    }
+    .None
+}
+
+/// The factory generation requested from `CreateDXGIFactory` / `CreateDXGIFactory1` / `2`.
+@derive(Copy, Eq)
+pub enum FactoryVersion {
+    V0
+    V1
+    V2
+}
+
+/// Minimal DXGI factory state.
+@derive(Copy)
+pub struct Factory {
+    version: FactoryVersion
+}
+
+pub fn Factory.create(version: FactoryVersion) -> Factory {
+    Factory { version: version }
+}
+
+pub fn Factory.version(f: Factory) -> FactoryVersion {
+    f.version
+}
+
+/// The guest's `DXGI_SWAP_CHAIN_DESC`.
+@derive(Copy, Eq)
+pub struct SwapchainDesc {
+    hwnd: u64
+    width: u32
+    height: u32
+    format: u32
+    sample_count: u32
+    buffer_count: u32
+    swap_effect: u32
+    flags: u32
+    windowed: bool = true
+}
+
+pub fn SwapchainDesc.new(hwnd: u64, width: u32, height: u32, format: u32) -> SwapchainDesc {
+    SwapchainDesc {
+        hwnd: hwnd,
+        width: width,
+        height: height,
+        format: format,
+        sample_count: 1,
+        buffer_count: 2,
+        swap_effect: DXGI_SWAP_EFFECT_DISCARD,
+        flags: 0,
+    }
+}
+
+pub fn SwapchainDesc.valid(d: SwapchainDesc) -> bool {
+    if d.width == 0 || d.height == 0 || d.buffer_count == 0 || d.sample_count == 0 {
+        return false
+    }
+    if d.swap_effect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || d.swap_effect == DXGI_SWAP_EFFECT_FLIP_DISCARD {
+        d.buffer_count >= 2 && d.buffer_count <= 16
+    } else {
+        d.buffer_count >= 1 && d.buffer_count <= 16
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SwapchainState {
+    Active
+    OutOfDate
+}
+
+/// Minimal swapchain model: present counts frames, resize validates and rebuilds the back
+/// buffers, an out-of-date chain refuses presents until resized. DXVK implements the real
+/// Vulkan swapchain behind this on the guest side (phase 1) or through the COM proxy (phase 2).
+@derive(Copy)
+pub struct Swapchain {
+    desc: SwapchainDesc
+    present_count: u64
+    resize_count: u64
+    state: SwapchainState
+}
+
+pub fn Factory.create_swapchain(f: Factory, desc: SwapchainDesc) -> Option<Swapchain> {
+    if !SwapchainDesc.valid(desc) {
+        return .None
+    }
+    .Some(Swapchain { desc: desc, present_count: 0, resize_count: 0, state: .Active })
+}
+
+pub fn Swapchain.present(mut s: Swapchain) -> u32 {
+    if s.state is .OutOfDate {
+        return DXGI_ERROR_INVALID_CALL
+    }
+    s.present_count += 1
+    S_OK
+}
+
+pub fn Swapchain.resize(mut s: Swapchain, width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 {
+        return DXGI_ERROR_INVALID_CALL
+    }
+    let d = s.desc
+    s.desc = SwapchainDesc { width: width, height: height, ..d }
+    s.resize_count += 1
+    s.state = .Active
+    S_OK
+}
+
+pub fn Swapchain.mark_out_of_date(mut s: Swapchain) {
+    s.state = .OutOfDate
+}
+
+pub fn Swapchain.state(s: Swapchain) -> SwapchainState {
+    s.state
+}
+
+pub fn Swapchain.width(s: Swapchain) -> u32 {
+    s.desc.width
+}
+
+pub fn Swapchain.height(s: Swapchain) -> u32 {
+    s.desc.height
+}
+
+pub fn Swapchain.image_count(s: Swapchain) -> u32 {
+    s.desc.buffer_count
+}
+
+pub fn Swapchain.present_count(s: Swapchain) -> u64 {
+    s.present_count
+}
+
+pub fn Swapchain.resize_count(s: Swapchain) -> u64 {
+    s.resize_count
+}
+
+pub fn Swapchain.hwnd(s: Swapchain) -> u64 {
+    s.desc.hwnd
+}
+
+pub fn Swapchain.format(s: Swapchain) -> u32 {
+    s.desc.format
+}

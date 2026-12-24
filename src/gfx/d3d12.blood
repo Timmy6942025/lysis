@@ -1,0 +1,150 @@
+/// Direct3D 12 module: exports, interface ids, and the `ID3D12Device` vtable order. The
+/// implementation is VKD3D-Proton (`d3d12.dll` loader + `d3d12core.dll`).
+namespace lysis.gfx.d3d12
+
+/// `d3d12.dll` exports (the loader resolves `d3d12core.dll` on CreateDevice).
+pub const EXPORTS: [str; 7] = [
+    "D3D12CreateDevice",
+    "D3D12GetDebugInterface",
+    "D3D12SerializeRootSignature",
+    "D3D12SerializeVersionedRootSignature",
+    "D3D12CreateRootSignatureDeserializer",
+    "D3D12CreateVersionedRootSignatureDeserializer",
+    "D3D12GetInterface",
+]
+
+/// The two VKD3D-Proton modules that must ship together.
+pub const MODULES: [str; 2] = ["d3d12.dll", "d3d12core.dll"]
+
+pub const D3D_FEATURE_LEVEL_11_0: u32 = 0xB000
+pub const D3D_FEATURE_LEVEL_12_0: u32 = 0xC000
+pub const D3D_FEATURE_LEVEL_12_1: u32 = 0xC100
+pub const D3D_FEATURE_LEVEL_12_2: u32 = 0xC200
+
+pub const D3D12_COMMAND_LIST_TYPE_DIRECT: u32 = 0
+pub const D3D12_COMMAND_LIST_TYPE_BUNDLE: u32 = 1
+pub const D3D12_COMMAND_LIST_TYPE_COMPUTE: u32 = 2
+pub const D3D12_COMMAND_LIST_TYPE_COPY: u32 = 3
+
+pub const D3D12_COMMAND_QUEUE_FLAG_NONE: u32 = 0
+pub const D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT: u32 = 0x100
+
+pub const D3D12_HEAP_TYPE_DEFAULT: u32 = 1
+pub const D3D12_HEAP_TYPE_UPLOAD: u32 = 2
+pub const D3D12_HEAP_TYPE_READBACK: u32 = 3
+
+pub const D3D12_RESOURCE_STATE_COMMON: u32 = 0
+pub const D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER: u32 = 0x1
+pub const D3D12_RESOURCE_STATE_INDEX_BUFFER: u32 = 0x2
+pub const D3D12_RESOURCE_STATE_RENDER_TARGET: u32 = 0x4
+pub const D3D12_RESOURCE_STATE_UNORDERED_ACCESS: u32 = 0x8
+pub const D3D12_RESOURCE_STATE_DEPTH_WRITE: u32 = 0x10
+pub const D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE: u32 = 0x80
+pub const D3D12_RESOURCE_STATE_COPY_DEST: u32 = 0x400
+pub const D3D12_RESOURCE_STATE_COPY_SOURCE: u32 = 0x800
+pub const D3D12_RESOURCE_STATE_PRESENT: u32 = 0
+
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV: u32 = 0
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER: u32 = 1
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_RTV: u32 = 2
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_DSV: u32 = 3
+
+pub const D3D12_FEATURE_D3D12_OPTIONS: u32 = 0
+pub const D3D12_FEATURE_ARCHITECTURE: u32 = 1
+pub const D3D12_FEATURE_FEATURE_LEVELS: u32 = 2
+pub const D3D12_FEATURE_FORMAT_SUPPORT: u32 = 3
+pub const D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS: u32 = 4
+pub const D3D12_FEATURE_D3D12_OPTIONS1: u32 = 7
+pub const D3D12_FEATURE_D3D12_OPTIONS5: u32 = 11
+pub const D3D12_FEATURE_D3D12_OPTIONS12: u32 = 24
+
+/// `IID_ID3D12Device` = {189819f1-1db6-4b57-be54-1821339b85f7}.
+pub fn iid_id3d12_device() -> lysis.gfx.dxgi.Guid {
+    lysis.gfx.dxgi.guid(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7])
+}
+
+/// `IID_ID3D12CommandQueue` = {0ec870a6-5d7e-4c22-8cfc-5baae07616ed}.
+pub fn iid_id3d12_command_queue() -> lysis.gfx.dxgi.Guid {
+    lysis.gfx.dxgi.guid(0x0ec870a6, 0x5d7e, 0x4c22, [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed])
+}
+
+/// `IID_ID3D12CommandAllocator` = {6102dee4-af59-4b09-b999-b44d73f09b24}.
+pub fn iid_id3d12_command_allocator() -> lysis.gfx.dxgi.Guid {
+    lysis.gfx.dxgi.guid(0x6102dee4, 0xaf59, 0x4b09, [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24])
+}
+
+/// `IID_ID3D12GraphicsCommandList` = {5b160d0f-ac1b-4185-8ba8-b3ae42a5e755}.
+pub fn iid_id3d12_graphics_command_list() -> lysis.gfx.dxgi.Guid {
+    lysis.gfx.dxgi.guid(0x5b160d0f, 0xac1b, 0x4185, [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xe7, 0x55])
+}
+
+/// `IID_ID3D12Fence` = {0a753dcf-c4d8-4b91-adf6-be5a60d95a76}.
+pub fn iid_id3d12_fence() -> lysis.gfx.dxgi.Guid {
+    lysis.gfx.dxgi.guid(0x0a753dcf, 0xc4d8, 0x4b91, [0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76])
+}
+
+/// `ID3D12Device` vtable order: `IUnknown` (3) + `ID3D12Object` (4) + device methods.
+pub const ID3D12DEVICE_METHODS: [str; 44] = [
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetPrivateData",
+    "SetPrivateData",
+    "SetPrivateDataInterface",
+    "SetName",
+    "GetNodeCount",
+    "CreateCommandQueue",
+    "CreateCommandAllocator",
+    "CreateGraphicsPipelineState",
+    "CreateComputePipelineState",
+    "CreateCommandList",
+    "CheckFeatureSupport",
+    "CreateDescriptorHeap",
+    "GetDescriptorHandleIncrementSize",
+    "CreateRootSignature",
+    "CreateConstantBufferView",
+    "CreateShaderResourceView",
+    "CreateUnorderedAccessView",
+    "CreateRenderTargetView",
+    "CreateDepthStencilView",
+    "CreateSampler",
+    "CopyDescriptors",
+    "CopyDescriptorsSimple",
+    "GetResourceAllocationInfo",
+    "GetCustomHeapProperties",
+    "CreateCommittedResource",
+    "CreateHeap",
+    "CreatePlacedResource",
+    "CreateReservedResource",
+    "CreateSharedHandle",
+    "OpenSharedHandle",
+    "OpenSharedHandleByName",
+    "MakeResident",
+    "Evict",
+    "CreateFence",
+    "GetDeviceRemovedReason",
+    "GetCopyableFootprints",
+    "CreateQueryHeap",
+    "SetStablePowerState",
+    "CreateCommandSignature",
+    "GetResourceTiling",
+    "GetAdapterLuid",
+]
+
+pub fn device_method(name: str) -> Option<u16> {
+    for i in 0..ID3D12DEVICE_METHODS.len() {
+        if ID3D12DEVICE_METHODS[i] == name {
+            return .Some(i.to_u16())
+        }
+    }
+    .None
+}
+
+pub const ID3D12DEVICE_CREATE_COMMAND_QUEUE: u16 = 8
+pub const ID3D12DEVICE_CREATE_COMMAND_ALLOCATOR: u16 = 9
+pub const ID3D12DEVICE_CREATE_COMMAND_LIST: u16 = 12
+pub const ID3D12DEVICE_CREATE_FENCE: u16 = 36
+
+pub fn implemented_by() -> str {
+    lysis.gfx.routing.file_of(lysis.gfx.routing.find("d3d12.dll") ?? 0)
+}
