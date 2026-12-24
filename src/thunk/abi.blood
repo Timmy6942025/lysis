@@ -271,6 +271,7 @@ priv fn emit_forward(mut b: lysis.emit.CodeBuf, abi: Abi, target: u64, fixed_int
         }
         .IntFloat => {
             lysis.emit.arm64.str_x(mut b, xreg(0), xreg(28), 0)
+            lysis.emit.arm64.str_x(mut b, xreg(1), xreg(28), 16)
             lysis.thunk.arm64_ext.str_q(mut b, 0, 28, OFF_XMM)
         }
         .Struct => {

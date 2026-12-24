@@ -148,10 +148,16 @@ uint64_t lysis_dyn_peak_rss_kib(void) {
   return 0;
 }
 
+long lysis_host_sum8(long, long, long, long, long, long, long, long);
+typedef struct { long quot; long rem; } lysis_ldiv_t;
+lysis_ldiv_t lysis_host_ldiv(long, long);
+
 uint64_t lysis_dyn_dlsym(const char *name) {
   if (!name) return 0;
   if (!strcmp(name, "lysis_dyn_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_rss_kib;
   if (!strcmp(name, "lysis_dyn_peak_rss_kib")) return (uint64_t)(uintptr_t)lysis_dyn_peak_rss_kib;
+  if (!strcmp(name, "lysis_host_sum8")) return (uint64_t)(uintptr_t)lysis_host_sum8;
+  if (!strcmp(name, "lysis_host_ldiv")) return (uint64_t)(uintptr_t)lysis_host_ldiv;
   void *p = dlsym(RTLD_DEFAULT, name);
   if (p) return (uint64_t)(uintptr_t)p;
   for (int i = 0; i < GUEST_LIB_N; i++) {
@@ -913,3 +919,16 @@ uint64_t lysis_mem_read64(uint64_t p) { return *(volatile uint64_t *)(uintptr_t)
 void lysis_mem_write64(uint64_t p, uint64_t v) { *(volatile uint64_t *)(uintptr_t)p = v; }
 uint64_t lysis_mem_read8(uint64_t p) { return *(volatile uint8_t *)(uintptr_t)p; }
 void lysis_mem_write8(uint64_t p, uint64_t v) { *(volatile uint8_t *)(uintptr_t)p = (uint8_t)v; }
+
+// Gate 2.1 test helpers: >6 integer arguments and a 16-byte pair return through the
+// generic SysV -> AAPCS64 thunk.
+long lysis_host_sum8(long a, long b, long c, long d, long e, long f, long g, long h) {
+  return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8;
+}
+
+lysis_ldiv_t lysis_host_ldiv(long a, long b) {
+  lysis_ldiv_t r;
+  r.quot = a / b;
+  r.rem = a % b;
+  return r;
+}
