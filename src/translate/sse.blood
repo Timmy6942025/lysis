@@ -73,7 +73,10 @@ priv fn e_vfop(mut b: lysis.emit.CodeBuf, q: bool, u: bool, a: bool, dbl: bool, 
 
 @overflow(wrap)
 priv fn e_ldr_q(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, off: u64) {
-    if off <= 65520 {
+    let sg = off.to_i64()
+    if sg < 0 && sg >= -256 {
+        emit_w(mut b, 0x3CC0_0000 | (((sg & 511).to_u32()) << 12) | (((rn & 31).to_u32()) << 5) | ((vt & 31).to_u32()))
+    } else if off <= 65520 {
         emit_w(mut b, 0x3DC0_0000 | (((off >> 4) & 4095).to_u32() << 10) | (((rn & 31).to_u32()) << 5) | ((vt & 31).to_u32()))
     } else {
         emit_w(mut b, 0x3DC0_0000 | (((rn & 31).to_u32()) << 5) | ((vt & 31).to_u32()))
@@ -82,7 +85,17 @@ priv fn e_ldr_q(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, off: u64) {
 
 @overflow(wrap)
 priv fn e_str_q(mut b: lysis.emit.CodeBuf, vt: u64, rn: u64, off: u64) {
-    emit_w(mut b, 0x3D80_0000 | (((off >> 4) & 4095).to_u32() << 10) | (((rn & 31).to_u32()) << 5) | ((vt & 31).to_u32()))
+    let sg = off.to_i64()
+    if sg < 0 && sg >= -256 {
+        emit_w(mut b, 0x3C80_0000 | (((sg & 511).to_u32()) << 12) | (((rn & 31).to_u32()) << 5) | ((vt & 31).to_u32()))
+    } else {
+        emit_w(mut b, 0x3D80_0000 | (((off >> 4) & 4095).to_u32() << 10) | (((rn & 31).to_u32()) << 5) | ((vt & 31).to_u32()))
+    }
+}
+
+priv fn ldp_off_ok(off: u64) -> bool {
+    let s = off.to_i64()
+    s >= -1024 && s <= 1008 && (s & 15) == 0
 }
 
 @overflow(wrap)
@@ -545,6 +558,8 @@ priv fn simple_ea_impl(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, r
         }
     } else if m.has_base && !m.has_index {
         if aligned {
+            SimpleEa { ok: true, rn: lysis.isa.x86.XReg.code(m.base), off: d.to_u64() }
+        } else if step == 16 && d < 0 && d >= -256 && ((-d) % 16) == 0 {
             SimpleEa { ok: true, rn: lysis.isa.x86.XReg.code(m.base), off: d.to_u64() }
         } else {
             let base = lysis.isa.x86.XReg.code(m.base)
@@ -1093,7 +1108,7 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
             if is_mem(n.ops[1]) {
                 let .Mem(m) = n.ops[1] else { return false }
                 let ea = simple_ea(mut b, n, m, eaf)
-                if ea.ok && ea.off <= 1008 {
+                if ea.ok && ldp_off_ok(ea.off) {
                     e_ldp_q(mut b, d, d + 16, ea.rn, ea.off)
                 } else if ea.ok {
                     e_ldr_q(mut b, d, ea.rn, ea.off)
@@ -1120,7 +1135,7 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
             if nh == 0 { return false }
             let .Some(sx) = reg_index(n.ops[1]) else { return false }
             let ea = simple_ea(mut b, n, m, eaf)
-            if ea.ok && nh == 2 && ea.off <= 1008 {
+            if ea.ok && nh == 2 && ldp_off_ok(ea.off) {
                 e_stp_q(mut b, half_reg(sx, 0), half_reg(sx, 1), ea.rn, ea.off)
             } else if ea.ok {
                 for h in 0..nh {
@@ -1167,7 +1182,7 @@ priv fn handle_fp_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
         let .Some(a0) = reg_index(op1) else { return false }
         let ea = simple_ea(mut b, n, m, eaf)
         if a0 == d {
-            if halves == 2 && ea.ok && ea.off <= 1008 && free && free2 {
+            if halves == 2 && ea.ok && ldp_off_ok(ea.off) && free && free2 {
                 e_ldp_q(mut b, s0, h2, ea.rn, ea.off)
                 fp_binop(mut b, half_reg(d, 0), half_reg(d, 0), s0, dbl, op)
                 fp_binop(mut b, half_reg(d, 1), half_reg(d, 1), h2, dbl, op)
@@ -1185,7 +1200,7 @@ priv fn handle_fp_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, 
                 }
                 if !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
             }
-        } else if halves == 2 && ea.ok && ea.off <= 1008 {
+        } else if halves == 2 && ea.ok && ldp_off_ok(ea.off) {
             e_ldp_q(mut b, d, d + 16, ea.rn, ea.off)
             fp_binop(mut b, half_reg(d, 0), half_reg(a0, 0), d, dbl, op)
             fp_binop(mut b, half_reg(d, 1), half_reg(a0, 1), d + 16, dbl, op)
@@ -1833,7 +1848,7 @@ priv fn packed_v3(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_v
         let .Some(a0) = reg_index(op1) else { return false }
         let ea = simple_ea(mut b, n, m, eaf)
         let free2 = hint_free(ex, h2)
-        if halves == 2 && ea.ok && ea.off <= 1008 && free && free2 {
+        if halves == 2 && ea.ok && ldp_off_ok(ea.off) && free && free2 {
             e_ldp_q(mut b, s0, h2, ea.rn, ea.off)
             e_v3(mut b, true, u, size, op, half_reg(d, 0), half_reg(a0, 0), s0)
             e_v3(mut b, true, u, size, op, half_reg(d, 1), half_reg(a0, 1), h2)
