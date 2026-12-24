@@ -1,0 +1,78 @@
+namespace lysis.tests.tier1fast
+
+priv fn run(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
+}
+
+test "tier1 small ALU: 8-bit add sets SF and preserves upper bits" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // add al, cl (00 C8); sets dl (0F 98 C2); ret (C3)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0x1122_3344_5566_7780)
+            cpu.set_gpr(1, 0x01)
+            let r = run([0x00, 0xC8, 0x0F, 0x98, 0xC2, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert (cpu.gpr(0) & 0xFF) == 0x81
+            assert (cpu.gpr(0) >> 8) == 0x1122_3344_5566_77
+            assert (cpu.gpr(2) & 0xFF) == 0x01
+        }
+    }
+}
+
+test "tier1 small ALU: 16-bit cmp CF reaches setb from live NZCV" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // mov ax, 5 (66 B8 05 00); mov cx, 7 (66 B9 07 00);
+            // cmp ax, cx (66 39 C8); setb cl (0F 92 C1); ret (C3)
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run([0x66, 0xB8, 0x05, 0x00, 0x66, 0xB9, 0x07, 0x00,
+                         0x66, 0x39, 0xC8, 0x0F, 0x92, 0xC1, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == 5
+            assert (cpu.gpr(1) & 0xFF) == 1
+        }
+    }
+}
+
+test "tier1 fast setcc: consecutive sete/setne keep pending flags" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // mov ecx, 1 (B9 01 00 00 00); cmp ecx, 1 (83 F9 01);
+            // sete al (0F 94 C0); setne bl (0F 95 C3); ret (C3)
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run([0xB9, 0x01, 0x00, 0x00, 0x00, 0x83, 0xF9, 0x01,
+                         0x0F, 0x94, 0xC0, 0x0F, 0x95, 0xC3, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert (cpu.gpr(0) & 0xFF) == 0x01
+            assert (cpu.gpr(3) & 0xFF) == 0x00
+        }
+    }
+}
+
+test "tier1 EA folding: large displacement still applied by lea" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // lea rax, [rbx + 0x2000] (48 8D 83 00 20 00 00); ret (C3)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(3, 0x1000)
+            let r = run([0x48, 0x8D, 0x83, 0x00, 0x20, 0x00, 0x00, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == 0x3000
+        }
+    }
+}
+
+test "tier1 lazy flags record survives a cross-block setb" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // mov eax, 1; cmp eax, 2; jmp +0; setb cl; ret
+            let cpu = lysis.runtime.Cpu.new()
+            let r = run([0xB8, 0x01, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x02,
+                         0xEB, 0x00, 0x0F, 0x92, 0xC1, 0xC3], mut cpu, 32)
+            assert r.ok
+            assert (cpu.gpr(1) & 0xFF) == 1
+        }
+    }
+}
