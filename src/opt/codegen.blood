@@ -277,20 +277,21 @@ priv fn build_pool(cfg: lysis.opt.ir.Cfg, max: u64) -> ConstPool {
         while i < cnt {
             if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i].hoisted {
                 let c = pool_cand(cfg.blocks[b].insns[i].insn)
-                if c[0] == 1 && c[1] > 0xFFFF && c[1] < 0xFFFF_FF00 {
+                if c[0] == 1 && c[1] > 0xFFF && c[1] < 0xFFFF_FF00 {
                     let v = c[1]
+                    let cost: u64 = if v > 0xFFFF { 2 } else { 1 }
                     let found = false
                     let k: u64 = 0
                     while k < n {
                         if vals[k] == v {
-                            cnts[k] += wt
+                            cnts[k] += wt * cost
                             found = true
                         }
                         k += 1
                     }
                     if !found && n < 32 {
                         vals[n] = v
-                        cnts[n] = wt
+                        cnts[n] = wt * cost
                         n += 1
                     }
                 }
