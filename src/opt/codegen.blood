@@ -2700,7 +2700,7 @@ let cpool = build_pool(cfg, 6)
         }
         if !handled {
             let next_idx = bi + 1
-            if next_idx < cfg.nblocks && cfg.blocks[next_idx].guest_rip == cfg.blocks[bi].insns[cnt - 1].insn.rip + cfg.blocks[bi].insns[cnt - 1].insn.len.to_u64() {
+            if next_idx <= last_in && next_idx < cfg.nblocks && cfg.blocks[next_idx].guest_rip == cfg.blocks[bi].insns[cnt - 1].insn.rip + cfg.blocks[bi].insns[cnt - 1].insn.len.to_u64() {
                 // natural fallthrough: emit nothing
             } else if next_idx <= last_in && next_idx < cfg.nblocks {
                 pat_at[pon] = buf.len()
