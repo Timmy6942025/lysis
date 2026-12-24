@@ -2,11 +2,11 @@
 /// `tools/win/gen_registry.py`; do not edit by hand.
 namespace lysis.win32
 
-pub const API_COUNT: u64 = 296
-pub const API_REAL_COUNT: u64 = 201
+pub const API_COUNT: u64 = 343
+pub const API_REAL_COUNT: u64 = 248
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 296] = [
+const IMPORT_NAMES: [str; 343] = [
     "init"
     "set_main"
     "set_args"
@@ -208,6 +208,53 @@ const IMPORT_NAMES: [str; 296] = [
     "ShowWindow"
     "DestroyWindow"
     "PeekMessageA"
+    "CreateSemaphoreA"
+    "CreateSemaphoreW"
+    "ReleaseSemaphore"
+    "GetEnvironmentVariableW"
+    "GetEnvironmentVariableA"
+    "GetModuleHandleExA"
+    "GetModuleHandleExW"
+    "GetTempFileNameA"
+    "GetThreadContext"
+    "SetThreadContext"
+    "GetProcessAffinityMask"
+    "SetProcessAffinityMask"
+    "DeviceIoControl"
+    "GetHandleInformation"
+    "GetThreadPriority"
+    "SetThreadPriority"
+    "OpenProcess"
+    "GetCurrentProcessorNumber"
+    "FlushProcessWriteBuffers"
+    "GetClientRect"
+    "GetWindowRect"
+    "GetMonitorInfoW"
+    "MonitorFromWindow"
+    "MonitorFromPoint"
+    "AdjustWindowRectEx"
+    "GetWindowLongPtrA"
+    "GetWindowLongPtrW"
+    "SetWindowLongPtrA"
+    "SetWindowLongPtrW"
+    "ClientToScreen"
+    "ScreenToClient"
+    "GetDC"
+    "ReleaseDC"
+    "IsWindowVisible"
+    "GetWindowThreadProcessId"
+    "SetForegroundWindow"
+    "ShowCursor"
+    "GetCursorPos"
+    "GetSystemMetricsForDpi"
+    "strncmp"
+    "strncpy"
+    "strchr"
+    "memchr"
+    "strtoul"
+    "wcslen"
+    "wcscmp"
+    "_wcsicmp"
     "GetEnvironmentVariableA"
     "SetCurrentDirectoryW"
     "FindClose"
@@ -305,7 +352,7 @@ const IMPORT_NAMES: [str; 296] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 296] = [
+const EXPORT_SYMBOLS: [str; 343] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"
@@ -507,6 +554,53 @@ const EXPORT_SYMBOLS: [str; 296] = [
     "ShowWindow"
     "DestroyWindow"
     "PeekMessageA"
+    "CreateSemaphoreA"
+    "CreateSemaphoreW"
+    "ReleaseSemaphore"
+    "GetEnvironmentVariableW"
+    "GetEnvironmentVariableA"
+    "lysis_win_GetModuleHandleExA"
+    "GetModuleHandleExW"
+    "GetTempFileNameA"
+    "GetThreadContext"
+    "SetThreadContext"
+    "GetProcessAffinityMask"
+    "SetProcessAffinityMask"
+    "DeviceIoControl"
+    "GetHandleInformation"
+    "GetThreadPriority"
+    "SetThreadPriority"
+    "OpenProcess"
+    "GetCurrentProcessorNumber"
+    "FlushProcessWriteBuffers"
+    "GetClientRect"
+    "GetWindowRect"
+    "GetMonitorInfoW"
+    "MonitorFromWindow"
+    "MonitorFromPoint"
+    "AdjustWindowRectEx"
+    "GetWindowLongPtrA"
+    "GetWindowLongPtrW"
+    "SetWindowLongPtrA"
+    "SetWindowLongPtrW"
+    "ClientToScreen"
+    "ScreenToClient"
+    "GetDC"
+    "ReleaseDC"
+    "IsWindowVisible"
+    "GetWindowThreadProcessId"
+    "SetForegroundWindow"
+    "ShowCursor"
+    "GetCursorPos"
+    "GetSystemMetricsForDpi"
+    "strncmp"
+    "strncpy"
+    "strchr"
+    "lysis_win_memchr"
+    "strtoul"
+    "wcslen"
+    "wcscmp"
+    "_wcsicmp"
     "stub_GetEnvironmentVariableA"
     "stub_SetCurrentDirectoryW"
     "stub_FindClose"
@@ -980,6 +1074,53 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi
         198 => api_show_window(st, a[0], a[1].to_u32()).to_u64()
         199 => api_destroy_window(st, a[0]).to_u64()
         200 => api_peek_message_a(st, a[0], a[1], a[2].to_u32(), a[3].to_u32(), a[4].to_u32()).to_u64()
+        201 => api_create_semaphore_a(mut st, a[0].to_u32(), a[1].to_u32(), a[2])
+        202 => api_create_semaphore_w(mut st, a[0].to_u32(), a[1].to_u32(), a[2])
+        203 => api_release_semaphore(mut st, a[0], a[1].to_u32(), a[2]).to_u64()
+        204 => api_get_environment_variable_w(mut st, a[0], a[1], a[2].to_u32()).to_u64()
+        205 => api_get_environment_variable_a(mut st, a[0], a[1], a[2].to_u32()).to_u64()
+        206 => api_get_module_handle_ex_a(mut st, a[0].to_u32(), a[1], a[2]).to_u64()
+        207 => api_get_module_handle_ex_w(mut st, a[0].to_u32(), a[1], a[2]).to_u64()
+        208 => api_get_temp_file_name_a(mut st, a[0], a[1], a[2].to_u32(), a[3]).to_u64()
+        209 => api_get_thread_context(mut st, a[0], a[1]).to_u64()
+        210 => api_set_thread_context(mut st, a[0], a[1]).to_u64()
+        211 => api_get_process_affinity_mask(mut st, a[0], a[1], a[2]).to_u64()
+        212 => api_set_process_affinity_mask(mut st, a[0], a[1]).to_u64()
+        213 => api_device_io_control(mut st, a[0], a[1].to_u32(), a[2], a[3].to_u32(), a[4], a[5].to_u32(), a[6], a[7]).to_u64()
+        214 => api_get_handle_information(mut st, a[0], a[1], a[2]).to_u64()
+        215 => api_get_thread_priority(mut st, a[0]).to_i64().to_u64()
+        216 => api_set_thread_priority(mut st, a[0], a[1].to_i32()).to_u64()
+        217 => api_open_process(mut st, a[0].to_u32(), a[1].to_u32(), a[2].to_u32())
+        218 => api_get_current_processor_number(mut st).to_u64()
+        219 => { api_flush_process_write_buffers(mut st); 0 }
+        220 => api_get_client_rect(mut st, a[0], a[1]).to_u64()
+        221 => api_get_window_rect(mut st, a[0], a[1]).to_u64()
+        222 => api_get_monitor_info_w(mut st, a[0], a[1]).to_u64()
+        223 => api_monitor_from_window(mut st, a[0], a[1].to_u32())
+        224 => api_monitor_from_point(mut st, a[0].to_i32(), a[1].to_i32(), a[2].to_u32())
+        225 => api_adjust_window_rect_ex(mut st, a[0], a[1].to_u32(), a[2].to_u32(), a[3].to_u32()).to_u64()
+        226 => api_get_window_long_ptr_a(mut st, a[0], a[1].to_i32())
+        227 => api_get_window_long_ptr_w(mut st, a[0], a[1].to_i32())
+        228 => api_set_window_long_ptr_a(mut st, a[0], a[1].to_i32(), a[2])
+        229 => api_set_window_long_ptr_w(mut st, a[0], a[1].to_i32(), a[2])
+        230 => api_client_to_screen(mut st, a[0], a[1]).to_u64()
+        231 => api_screen_to_client(mut st, a[0], a[1]).to_u64()
+        232 => api_get_dc(mut st, a[0])
+        233 => api_release_dc(mut st, a[0], a[1]).to_i64().to_u64()
+        234 => api_is_window_visible(mut st, a[0]).to_u64()
+        235 => api_get_window_thread_process_id(mut st, a[0], a[1]).to_u64()
+        236 => api_set_foreground_window(mut st, a[0]).to_u64()
+        237 => api_show_cursor(mut st, a[0].to_i32()).to_i64().to_u64()
+        238 => api_get_cursor_pos(mut st, a[0]).to_u64()
+        239 => api_get_system_metrics_ex(mut st, a[0].to_i32()).to_i64().to_u64()
+        240 => api_strncmp_api(mut st, a[0], a[1], a[2]).to_i64().to_u64()
+        241 => api_strncpy_api(mut st, a[0], a[1], a[2])
+        242 => api_strchr_api(mut st, a[0], a[1].to_i32())
+        243 => api_memchr_api(mut st, a[0], a[1].to_i32(), a[2])
+        244 => api_strtoul_api(mut st, a[0], a[1], a[2].to_i32())
+        245 => api_wcslen_api(mut st, a[0])
+        246 => api_wcscmp_api(mut st, a[0], a[1]).to_i64().to_u64()
+        247 => api_wcsicmp_api(mut st, a[0], a[1]).to_i64().to_u64()
         _ => 0
     }
 }

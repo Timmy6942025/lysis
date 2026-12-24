@@ -1753,3 +1753,428 @@ pub fn api_peek_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_m
 pub fn exp_peek_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_msg: u32, remove: u32) -> u32 {
     api_peek_message_a(st, msg, hwnd, min_msg, max_msg, remove)
 }
+
+// ---- Gate 3 graphics extras (src/win32/gfx_extra.blood): DXVK imports ----
+
+pub fn api_create_semaphore_a(mut st: WinState, initial: u32, max_count: u32, name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    create_semaphore_a(mut st, initial, max_count, name)
+}
+
+@export("CreateSemaphoreA")
+pub fn exp_create_semaphore_a(mut st: WinState, initial: u32, max_count: u32, name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_create_semaphore_a(mut st, initial, max_count, name)
+}
+
+pub fn api_create_semaphore_w(mut st: WinState, initial: u32, max_count: u32, name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    create_semaphore_w(mut st, initial, max_count, name)
+}
+
+@export("CreateSemaphoreW")
+pub fn exp_create_semaphore_w(mut st: WinState, initial: u32, max_count: u32, name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_create_semaphore_w(mut st, initial, max_count, name)
+}
+
+pub fn api_release_semaphore(mut st: WinState, h: u64, count: u32, prev: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    release_semaphore(mut st, h, count, prev)
+}
+
+@export("ReleaseSemaphore")
+pub fn exp_release_semaphore(mut st: WinState, h: u64, count: u32, prev: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_release_semaphore(mut st, h, count, prev)
+}
+
+pub fn api_get_environment_variable_w(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_environment_variable_w(mut st, name, buf, size)
+}
+
+@export("GetEnvironmentVariableW")
+pub fn exp_get_environment_variable_w(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_environment_variable_w(mut st, name, buf, size)
+}
+
+pub fn api_get_environment_variable_a(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_environment_variable_a(mut st, name, buf, size)
+}
+
+@export("GetEnvironmentVariableA")
+pub fn exp_get_environment_variable_a(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_environment_variable_a(mut st, name, buf, size)
+}
+
+pub fn api_get_module_handle_ex_a(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_module_handle_ex_a(mut st, flags, name, out)
+}
+
+@export("lysis_win_GetModuleHandleExA")
+pub fn exp_get_module_handle_ex_a(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_module_handle_ex_a(mut st, flags, name, out)
+}
+
+pub fn api_get_module_handle_ex_w(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_module_handle_ex_w(mut st, flags, name, out)
+}
+
+@export("GetModuleHandleExW")
+pub fn exp_get_module_handle_ex_w(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_module_handle_ex_w(mut st, flags, name, out)
+}
+
+pub fn api_get_temp_file_name_a(mut st: WinState, path: u64, prefix: u64, unique: u32, dir: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_temp_file_name_a(mut st, path, prefix, unique, dir)
+}
+
+@export("GetTempFileNameA")
+pub fn exp_get_temp_file_name_a(mut st: WinState, path: u64, prefix: u64, unique: u32, dir: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_temp_file_name_a(mut st, path, prefix, unique, dir)
+}
+
+pub fn api_get_thread_context(mut st: WinState, h: u64, ctx: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_thread_context(mut st, h, ctx)
+}
+
+@export("GetThreadContext")
+pub fn exp_get_thread_context(mut st: WinState, h: u64, ctx: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_thread_context(mut st, h, ctx)
+}
+
+pub fn api_set_thread_context(mut st: WinState, h: u64, ctx: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    set_thread_context(mut st, h, ctx)
+}
+
+@export("SetThreadContext")
+pub fn exp_set_thread_context(mut st: WinState, h: u64, ctx: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_set_thread_context(mut st, h, ctx)
+}
+
+pub fn api_get_process_affinity_mask(mut st: WinState, proc: u64, p: u64, sys: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_process_affinity_mask(mut st, proc, p, sys)
+}
+
+@export("GetProcessAffinityMask")
+pub fn exp_get_process_affinity_mask(mut st: WinState, proc: u64, p: u64, sys: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_process_affinity_mask(mut st, proc, p, sys)
+}
+
+pub fn api_set_process_affinity_mask(mut st: WinState, proc: u64, mask: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    set_process_affinity_mask(mut st, proc, mask)
+}
+
+@export("SetProcessAffinityMask")
+pub fn exp_set_process_affinity_mask(mut st: WinState, proc: u64, mask: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_set_process_affinity_mask(mut st, proc, mask)
+}
+
+pub fn api_device_io_control(mut st: WinState, h: u64, code: u32, inb: u64, insz: u32, outb: u64, outsz: u32, ret: u64, ov: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    device_io_control(mut st, h, code, inb, insz, outb, outsz, ret, ov)
+}
+
+@export("DeviceIoControl")
+pub fn exp_device_io_control(mut st: WinState, h: u64, code: u32, inb: u64, insz: u32, outb: u64, outsz: u32, ret: u64, ov: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_device_io_control(mut st, h, code, inb, insz, outb, outsz, ret, ov)
+}
+
+pub fn api_get_handle_information(mut st: WinState, h: u64, flags: u64, inherits: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_handle_information(mut st, h, flags, inherits)
+}
+
+@export("GetHandleInformation")
+pub fn exp_get_handle_information(mut st: WinState, h: u64, flags: u64, inherits: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_handle_information(mut st, h, flags, inherits)
+}
+
+pub fn api_get_thread_priority(mut st: WinState, h: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_thread_priority(mut st, h)
+}
+
+@export("GetThreadPriority")
+pub fn exp_get_thread_priority(mut st: WinState, h: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_thread_priority(mut st, h)
+}
+
+pub fn api_set_thread_priority(mut st: WinState, h: u64, p: i32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    set_thread_priority(mut st, h, p)
+}
+
+@export("SetThreadPriority")
+pub fn exp_set_thread_priority(mut st: WinState, h: u64, p: i32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_set_thread_priority(mut st, h, p)
+}
+
+pub fn api_open_process(mut st: WinState, access: u32, inherit: u32, pid: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    open_process(mut st, access, inherit, pid)
+}
+
+@export("OpenProcess")
+pub fn exp_open_process(mut st: WinState, access: u32, inherit: u32, pid: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_open_process(mut st, access, inherit, pid)
+}
+
+pub fn api_get_current_processor_number(mut st: WinState) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_current_processor_number(mut st)
+}
+
+@export("GetCurrentProcessorNumber")
+pub fn exp_get_current_processor_number(mut st: WinState) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_current_processor_number(mut st)
+}
+
+pub fn api_flush_process_write_buffers(mut st: WinState) needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    flush_process_write_buffers(mut st)
+}
+
+@export("FlushProcessWriteBuffers")
+pub fn exp_flush_process_write_buffers(mut st: WinState) needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_flush_process_write_buffers(mut st)
+}
+
+pub fn api_get_client_rect(mut st: WinState, hwnd: u64, rect: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_client_rect(mut st, hwnd, rect)
+}
+
+@export("GetClientRect")
+pub fn exp_get_client_rect(mut st: WinState, hwnd: u64, rect: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_client_rect(mut st, hwnd, rect)
+}
+
+pub fn api_get_window_rect(mut st: WinState, hwnd: u64, rect: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_window_rect(mut st, hwnd, rect)
+}
+
+@export("GetWindowRect")
+pub fn exp_get_window_rect(mut st: WinState, hwnd: u64, rect: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_window_rect(mut st, hwnd, rect)
+}
+
+pub fn api_get_monitor_info_w(mut st: WinState, mon: u64, info: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_monitor_info_w(mut st, mon, info)
+}
+
+@export("GetMonitorInfoW")
+pub fn exp_get_monitor_info_w(mut st: WinState, mon: u64, info: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_monitor_info_w(mut st, mon, info)
+}
+
+pub fn api_monitor_from_window(mut st: WinState, hwnd: u64, flags: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    monitor_from_window(mut st, hwnd, flags)
+}
+
+@export("MonitorFromWindow")
+pub fn exp_monitor_from_window(mut st: WinState, hwnd: u64, flags: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_monitor_from_window(mut st, hwnd, flags)
+}
+
+pub fn api_monitor_from_point(mut st: WinState, x: i32, y: i32, flags: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    monitor_from_point(mut st, x, y, flags)
+}
+
+@export("MonitorFromPoint")
+pub fn exp_monitor_from_point(mut st: WinState, x: i32, y: i32, flags: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_monitor_from_point(mut st, x, y, flags)
+}
+
+pub fn api_adjust_window_rect_ex(mut st: WinState, rect: u64, style: u32, ex_style: u32, menu: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    adjust_window_rect_ex(mut st, rect, style, ex_style, menu)
+}
+
+@export("AdjustWindowRectEx")
+pub fn exp_adjust_window_rect_ex(mut st: WinState, rect: u64, style: u32, ex_style: u32, menu: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_adjust_window_rect_ex(mut st, rect, style, ex_style, menu)
+}
+
+pub fn api_get_window_long_ptr_a(mut st: WinState, hwnd: u64, index: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_window_long_ptr_a(mut st, hwnd, index)
+}
+
+@export("GetWindowLongPtrA")
+pub fn exp_get_window_long_ptr_a(mut st: WinState, hwnd: u64, index: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_window_long_ptr_a(mut st, hwnd, index)
+}
+
+pub fn api_get_window_long_ptr_w(mut st: WinState, hwnd: u64, index: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_window_long_ptr_w(mut st, hwnd, index)
+}
+
+@export("GetWindowLongPtrW")
+pub fn exp_get_window_long_ptr_w(mut st: WinState, hwnd: u64, index: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_window_long_ptr_w(mut st, hwnd, index)
+}
+
+pub fn api_set_window_long_ptr_a(mut st: WinState, hwnd: u64, index: i32, val: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    set_window_long_ptr_a(mut st, hwnd, index, val)
+}
+
+@export("SetWindowLongPtrA")
+pub fn exp_set_window_long_ptr_a(mut st: WinState, hwnd: u64, index: i32, val: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_set_window_long_ptr_a(mut st, hwnd, index, val)
+}
+
+pub fn api_set_window_long_ptr_w(mut st: WinState, hwnd: u64, index: i32, val: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    set_window_long_ptr_w(mut st, hwnd, index, val)
+}
+
+@export("SetWindowLongPtrW")
+pub fn exp_set_window_long_ptr_w(mut st: WinState, hwnd: u64, index: i32, val: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_set_window_long_ptr_w(mut st, hwnd, index, val)
+}
+
+pub fn api_client_to_screen(mut st: WinState, hwnd: u64, pt: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    client_to_screen(mut st, hwnd, pt)
+}
+
+@export("ClientToScreen")
+pub fn exp_client_to_screen(mut st: WinState, hwnd: u64, pt: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_client_to_screen(mut st, hwnd, pt)
+}
+
+pub fn api_screen_to_client(mut st: WinState, hwnd: u64, pt: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    screen_to_client(mut st, hwnd, pt)
+}
+
+@export("ScreenToClient")
+pub fn exp_screen_to_client(mut st: WinState, hwnd: u64, pt: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_screen_to_client(mut st, hwnd, pt)
+}
+
+pub fn api_get_dc(mut st: WinState, hwnd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_dc(mut st, hwnd)
+}
+
+@export("GetDC")
+pub fn exp_get_dc(mut st: WinState, hwnd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_dc(mut st, hwnd)
+}
+
+pub fn api_release_dc(mut st: WinState, hwnd: u64, hdc: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    release_dc(mut st, hwnd, hdc)
+}
+
+@export("ReleaseDC")
+pub fn exp_release_dc(mut st: WinState, hwnd: u64, hdc: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_release_dc(mut st, hwnd, hdc)
+}
+
+pub fn api_is_window_visible(mut st: WinState, hwnd: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    is_window_visible(mut st, hwnd)
+}
+
+@export("IsWindowVisible")
+pub fn exp_is_window_visible(mut st: WinState, hwnd: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_is_window_visible(mut st, hwnd)
+}
+
+pub fn api_get_window_thread_process_id(mut st: WinState, hwnd: u64, pid: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_window_thread_process_id(mut st, hwnd, pid)
+}
+
+@export("GetWindowThreadProcessId")
+pub fn exp_get_window_thread_process_id(mut st: WinState, hwnd: u64, pid: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_window_thread_process_id(mut st, hwnd, pid)
+}
+
+pub fn api_set_foreground_window(mut st: WinState, hwnd: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    set_foreground_window(mut st, hwnd)
+}
+
+@export("SetForegroundWindow")
+pub fn exp_set_foreground_window(mut st: WinState, hwnd: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_set_foreground_window(mut st, hwnd)
+}
+
+pub fn api_show_cursor(mut st: WinState, show: i32) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    show_cursor(mut st, show)
+}
+
+@export("ShowCursor")
+pub fn exp_show_cursor(mut st: WinState, show: i32) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_show_cursor(mut st, show)
+}
+
+pub fn api_get_cursor_pos(mut st: WinState, pt: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_cursor_pos(mut st, pt)
+}
+
+@export("GetCursorPos")
+pub fn exp_get_cursor_pos(mut st: WinState, pt: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_cursor_pos(mut st, pt)
+}
+
+pub fn api_get_system_metrics_ex(mut st: WinState, index: i32) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    get_system_metrics_ex(mut st, index)
+}
+
+@export("GetSystemMetricsForDpi")
+pub fn exp_get_system_metrics_ex(mut st: WinState, index: i32) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_get_system_metrics_ex(mut st, index)
+}
+
+pub fn api_strncmp_api(mut st: WinState, a: u64, b: u64, n: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    strncmp_api(mut st, a, b, n)
+}
+
+@export("strncmp")
+pub fn exp_strncmp_api(mut st: WinState, a: u64, b: u64, n: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_strncmp_api(mut st, a, b, n)
+}
+
+pub fn api_strncpy_api(mut st: WinState, dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    strncpy_api(mut st, dst, src, n)
+}
+
+@export("strncpy")
+pub fn exp_strncpy_api(mut st: WinState, dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_strncpy_api(mut st, dst, src, n)
+}
+
+pub fn api_strchr_api(mut st: WinState, s: u64, c: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    strchr_api(mut st, s, c)
+}
+
+@export("strchr")
+pub fn exp_strchr_api(mut st: WinState, s: u64, c: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_strchr_api(mut st, s, c)
+}
+
+pub fn api_memchr_api(mut st: WinState, s: u64, c: i32, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    memchr_api(mut st, s, c, n)
+}
+
+@export("lysis_win_memchr")
+pub fn exp_memchr_api(mut st: WinState, s: u64, c: i32, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_memchr_api(mut st, s, c, n)
+}
+
+pub fn api_strtoul_api(mut st: WinState, s: u64, endp: u64, base: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    strtoul_api(mut st, s, endp, base)
+}
+
+@export("strtoul")
+pub fn exp_strtoul_api(mut st: WinState, s: u64, endp: u64, base: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_strtoul_api(mut st, s, endp, base)
+}
+
+pub fn api_wcslen_api(mut st: WinState, s: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    wcslen_api(mut st, s)
+}
+
+@export("wcslen")
+pub fn exp_wcslen_api(mut st: WinState, s: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_wcslen_api(mut st, s)
+}
+
+pub fn api_wcscmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    wcscmp_api(mut st, a, b)
+}
+
+@export("wcscmp")
+pub fn exp_wcscmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_wcscmp_api(mut st, a, b)
+}
+
+pub fn api_wcsicmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    wcsicmp_api(mut st, a, b)
+}
+
+@export("_wcsicmp")
+pub fn exp_wcsicmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+    api_wcsicmp_api(mut st, a, b)
+}

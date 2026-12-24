@@ -106,4 +106,15 @@ done
   -framework AppKit -framework QuartzCore -framework Metal \
   -L"$MVK_LIB" -lMoltenVK -Wl,-rpath,"$MVK_LIB" -o "$OUT/vk_clear_native"
 
-ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native"
+cat > "$OUT/d3d11.def" <<'DEF'
+LIBRARY d3d11.dll
+EXPORTS
+D3D11CreateDeviceAndSwapChain
+DEF
+"$LLD_LINK" /dll /noentry /machine:x64 "/def:$OUT/d3d11.def" "/out:$OUT/d3d11.lib"
+"$CC" $CFLAGS -c d3d11_clear.c -o "$OUT/d3d11_clear.obj"
+"$LLD_LINK" /entry:mainCRTStartup /subsystem:console /nodefaultlib /machine:x64 \
+  "/out:$OUT/d3d11_clear.exe" "$OUT/d3d11_clear.obj" \
+  "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
+
+ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe"
