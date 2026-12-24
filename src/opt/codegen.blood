@@ -20,6 +20,9 @@ pub struct CompileInfo {
     pub flags_elided: u64
     pub mem_folded: u64
     pub coalesced: u64
+    pub fail_rip: u64
+    pub fail_kind: u64
+    pub skips: u64
 }
 
 pub fn CompileInfo.fail(rip: u64) -> CompileInfo {
@@ -37,6 +40,9 @@ pub fn CompileInfo.fail(rip: u64) -> CompileInfo {
         flags_elided: 0
         mem_folded: 0
         coalesced: 0
+        fail_rip: 0
+        fail_kind: 0
+        skips: 0
     }
 }
 
@@ -104,6 +110,60 @@ priv fn emit_fused(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64
         b.emit32(enc3(base, d + 16, s1 + 16, s2 + 16))
         true
     }
+}
+
+@overflow(wrap)
+priv fn shuf_w(base: u32, d: u64, s: u64) -> u32 {
+    base | (s.to_u32() << 16) | (s.to_u32() << 5) | d.to_u32()
+}
+
+@overflow(wrap)
+priv fn shuf_dup(base: u32, d: u64, s: u64) -> u32 {
+    base | (s.to_u32() << 5) | d.to_u32()
+}
+
+/// Fast legacy SSE PSHUFD for common immediates: one NEON vector permute instead of
+/// the lane-by-lane UMov/INS sequence in the shared SSE translator.
+priv fn fast_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
+    if n.nops < 3 { return false }
+    let immv: u64 = match n.ops[2] {
+        .Imm(v) => v.to_u64() & 0xFF
+        _ => { return false }
+    }
+    let d: u64 = match n.ops[0] {
+        .Xmm(r) => r
+        _ => { return false }
+    }
+    let src: u64 = match n.ops[1] {
+        .Xmm(r) => r
+        _ => { return false }
+    }
+    let w: u32 = if immv == 0x00 { shuf_dup(0x4E040400, d, src) }
+        else if immv == 0x55 { shuf_dup(0x4E0C0400, d, src) }
+        else if immv == 0xAA { shuf_dup(0x4E140400, d, src) }
+        else if immv == 0xFF { shuf_dup(0x4E1C0400, d, src) }
+        else if immv == 0x44 { shuf_dup(0x4E080400, d, src) }
+        else if immv == 0xEE { shuf_dup(0x4E180400, d, src) }
+        else if immv == 0xE8 {
+            b.emit32(shuf_w(0x4E801800, d, src))
+            b.emit32(0x6E000400u32 | (((2u32 << 3) | 4u32) << 16) | ((2u32 << 2) << 11) | (src.to_u32() << 5) | d.to_u32())
+            b.emit32(0x6E000400u32 | (((3u32 << 3) | 4u32) << 16) | ((3u32 << 2) << 11) | (src.to_u32() << 5) | d.to_u32())
+            return true
+        }
+        else if immv == 0xE4 { shuf_w(0x4EA01C00, d, src) }
+        else if immv == 0xF5 { shuf_w(0x4E806800, d, src) }
+        else if immv == 0xA0 { shuf_w(0x4E802800, d, src) }
+        else if immv == 0x50 { shuf_w(0x4E803800, d, src) }
+        else if immv == 0xFA { shuf_w(0x4E807800, d, src) }
+        else if immv == 0x88 { shuf_w(0x4E801800, d, src) }
+        else if immv == 0xDD { shuf_w(0x4E805800, d, src) }
+        else if immv == 0x39 { 0x6E000000u32 | (src.to_u32() << 16) | (4u32 << 11) | (src.to_u32() << 5) | d.to_u32() }
+        else if immv == 0x4E { 0x6E000000u32 | (src.to_u32() << 16) | (8u32 << 11) | (src.to_u32() << 5) | d.to_u32() }
+        else if immv == 0x93 { 0x6E000000u32 | (src.to_u32() << 16) | (12u32 << 11) | (src.to_u32() << 5) | d.to_u32() }
+        else { 0u32 }
+    if w == 0 { return false }
+    b.emit32(w)
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -215,190 +275,103 @@ priv fn small_logic_flags(mut b: lysis.emit.CodeBuf, res: lysis.isa.arm64.ArmReg
     lysis.emit.arm64.adds_imm_w(mut b, tmp, tmp, 0)
 }
 
+priv fn small_mask(w: u8) -> u64 {
+    if w == 1 { 0xFF } else { 0xFFFF }
+}
+
+/// 8/16-bit binary ALU. Flags are computed exactly (Z, N, C, V) by shifting the
+/// operands so the x86 width's MSB lands on bit 31 before ADDS/SUBS.
+priv fn small_bin(mut b: lysis.emit.CodeBuf, op: lysis.ir.OpKind, w: u8, a: lysis.isa.arm64.ArmReg, s: lysis.isa.arm64.ArmReg, dead: bool, is_cmp: bool) -> bool {
+    let logic = op == .And || op == .Or || op == .Xor || op == .Test
+    if logic {
+        let tmp = if a == rx(16) { rx(17) } else { rx(16) }
+        if op == .And || op == .Test {
+            lysis.emit.arm64.and_reg_w(mut b, a, a, s)
+        } else if op == .Or {
+            lysis.emit.arm64.orr_reg_w(mut b, a, a, s)
+        } else {
+            lysis.emit.arm64.eor_reg_w(mut b, a, a, s)
+        }
+        if !dead { small_logic_flags(mut b, a, tmp, w) }
+        true
+    } else if op == .Add || op == .Sub || op == .Cmp {
+        if dead && op == .Cmp { return true }
+        if dead {
+            if op == .Add { lysis.emit.arm64.add_reg_w(mut b, a, a, s) } else { lysis.emit.arm64.sub_reg_w(mut b, a, a, s) }
+            return true
+        }
+        let shift: u64 = if w == 1 { 24 } else { 16 }
+        lysis.emit.arm64.lsl_imm_w(mut b, a, a, shift)
+        lysis.emit.arm64.lsl_imm_w(mut b, s, s, shift)
+        if op == .Add {
+            lysis.emit.arm64.adds_reg_w(mut b, a, a, s)
+        } else {
+            lysis.emit.arm64.subs_reg_w(mut b, a, a, s)
+        }
+        if !is_cmp { lysis.emit.arm64.lsr_imm_w(mut b, a, a, shift) }
+        true
+    } else {
+        false
+    }
+}
+
 priv fn emit_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, dead: bool) -> bool {
-    return false
     let w = n.prefix.op_size
+    if w != 1 && w != 2 {
+        return false
+    }
+    let is_cmp = op == .Cmp || op == .Test
+    let mask = small_mask(w)
     let x16 = rx(16)
     let x17 = rx(17)
-    let is_cmp = op == .Cmp || op == .Test
-    let logic = op == .And || op == .Or || op == .Xor || op == .Test
     match n.ops[0] {
         .Reg(rd) => {
             match n.ops[1] {
                 .Reg(rs) => {
-                    if is_cmp {
-                        read_xreg(mut b, rd, x16, w)
-                        read_xreg(mut b, rs, x17, w)
-                    } else {
-                        read_xreg(mut b, rd, x16, w)
-                        read_xreg(mut b, rs, x17, w)
-                    }
-                    if logic {
-                        if op == .And || op == .Test {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Or {
-                            lysis.emit.arm64.orr_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Xor {
-                            lysis.emit.arm64.eor_reg_w(mut b, x16, x16, x17)
-                        }
-                        if !dead { small_logic_flags(mut b, x16, x17, w) }
-                        if !is_cmp { write_xreg(mut b, rd, x16, w) }
-                        true
-                    } else {
-                        sign_small(mut b, x16, w)
-                        sign_small(mut b, x17, w)
-                        if op == .Add {
-                            if dead { lysis.emit.arm64.add_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.adds_reg_w(mut b, x16, x16, x17) }
-                            write_xreg(mut b, rd, x16, w)
-                        } else if op == .Sub {
-                            if dead { lysis.emit.arm64.sub_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                            write_xreg(mut b, rd, x16, w)
-                        } else if op == .Cmp {
-                            if !dead { lysis.emit.arm64.subs_reg_w(mut b, x17, x16, x17) }
-                        } else {
-                            return false
-                        }
-                        true
-                    }
+                    read_xreg(mut b, rs, x17, w)
+                    read_xreg(mut b, rd, x16, w)
+                    if !small_bin(mut b, op, w, x16, x17, dead, is_cmp) { return false }
+                    if !is_cmp { write_xreg(mut b, rd, x16, w) }
+                    true
                 }
                 .Imm(v) => {
-                    if logic {
-                        read_xreg(mut b, rd, x16, w)
-                        lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32() & 0xFFFF_FFFF)
-                        if op == .And || op == .Test {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Or {
-                            lysis.emit.arm64.orr_reg_w(mut b, x16, x16, x17)
-                        } else {
-                            lysis.emit.arm64.eor_reg_w(mut b, x16, x16, x17)
-                        }
-                        if !dead { small_logic_flags(mut b, x16, x17, w) }
-                        if !is_cmp { write_xreg(mut b, rd, x16, w) }
-                        true
-                    } else {
-                        read_xreg(mut b, rd, x16, w)
-                        sign_small(mut b, x16, w)
-                        lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32())
-                        sign_small(mut b, x17, w)
-                        if op == .Add {
-                            if dead { lysis.emit.arm64.add_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.adds_reg_w(mut b, x16, x16, x17) }
-                            write_xreg(mut b, rd, x16, w)
-                        } else if op == .Sub {
-                            if dead { lysis.emit.arm64.sub_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                            write_xreg(mut b, rd, x16, w)
-                        } else if op == .Cmp {
-                            if !dead { lysis.emit.arm64.subs_reg_w(mut b, x17, x16, x17) }
-                        } else {
-                            return false
-                        }
-                        true
-                    }
+                    lysis.emit.arm64.mov_imm_w(mut b, x17, (v.to_u64() & mask).to_u32())
+                    read_xreg(mut b, rd, x16, w)
+                    if !small_bin(mut b, op, w, x16, x17, dead, is_cmp) { return false }
+                    if !is_cmp { write_xreg(mut b, rd, x16, w) }
+                    true
                 }
                 .Mem(m) => {
-                    read_xreg(mut b, rd, x16, w)
                     lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x17, w, false)
-                    if logic {
-                        if op == .And {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Or {
-                            lysis.emit.arm64.orr_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Xor {
-                            lysis.emit.arm64.eor_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Test {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        }
-                        if !dead { small_logic_flags(mut b, x16, x17, w) }
-                        if !is_cmp { write_xreg(mut b, rd, x16, w) }
-                        true
-                    } else {
-                        sign_small(mut b, x16, w)
-                        sign_small(mut b, x17, w)
-                        if op == .Add {
-                            if dead { lysis.emit.arm64.add_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.adds_reg_w(mut b, x16, x16, x17) }
-                            write_xreg(mut b, rd, x16, w)
-                        } else if op == .Sub {
-                            if dead { lysis.emit.arm64.sub_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                            write_xreg(mut b, rd, x16, w)
-                        } else if op == .Cmp {
-                            if !dead { lysis.emit.arm64.subs_reg_w(mut b, x17, x16, x17) }
-                        } else {
-                            return false
-                        }
-                        true
-                    }
+                    read_xreg(mut b, rd, x16, w)
+                    if !small_bin(mut b, op, w, x16, x17, dead, is_cmp) { return false }
+                    if !is_cmp { write_xreg(mut b, rd, x16, w) }
+                    true
                 }
                 _ => false
             }
         }
         .Mem(m) => {
-            match n.ops[1] {
-                .Reg(rs) => {
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x16, w, false)
-                    read_xreg(mut b, rs, x17, w)
-                    if logic {
-                        if op == .And {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Or {
-                            lysis.emit.arm64.orr_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Xor {
-                            lysis.emit.arm64.eor_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Test {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        }
-                        if !dead { small_logic_flags(mut b, x16, x17, w) }
-                        if !is_cmp { lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x16, w) }
-                        true
-                    } else {
-                        sign_small(mut b, x16, w)
-                        sign_small(mut b, x17, w)
-                        if op == .Add {
-                            if dead { lysis.emit.arm64.add_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.adds_reg_w(mut b, x16, x16, x17) }
-                            lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x16, w)
-                        } else if op == .Sub {
-                            if dead { lysis.emit.arm64.sub_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                            lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x16, w)
-                        } else if op == .Cmp {
-                            if !dead { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                        } else {
-                            return false
-                        }
-                        true
+            lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x16, w, false)
+            let src_loaded = true
+            if src_loaded {
+                match n.ops[1] {
+                    .Reg(rs) => {
+                        read_xreg(mut b, rs, x17, w)
                     }
-                }
-                .Imm(v) => {
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x16, w, false)
-                    lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32())
-                    if logic {
-                        if op == .And {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Or {
-                            lysis.emit.arm64.orr_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Xor {
-                            lysis.emit.arm64.eor_reg_w(mut b, x16, x16, x17)
-                        } else if op == .Test {
-                            lysis.emit.arm64.and_reg_w(mut b, x16, x16, x17)
-                        }
-                        if !dead { small_logic_flags(mut b, x16, x17, w) }
-                        if !is_cmp { lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x16, w) }
-                        true
-                    } else {
-                        sign_small(mut b, x16, w)
-                        sign_small(mut b, x17, w)
-                        if op == .Add {
-                            if dead { lysis.emit.arm64.add_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.adds_reg_w(mut b, x16, x16, x17) }
-                            lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x16, w)
-                        } else if op == .Sub {
-                            if dead { lysis.emit.arm64.sub_reg_w(mut b, x16, x16, x17) } else { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                            lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x16, w)
-                        } else if op == .Cmp {
-                            if !dead { lysis.emit.arm64.subs_reg_w(mut b, x16, x16, x17) }
-                        } else {
-                            return false
-                        }
-                        true
+                    .Imm(v) => {
+                        lysis.emit.arm64.mov_imm_w(mut b, x17, (v.to_u64() & mask).to_u32())
                     }
+                    _ => { return false }
                 }
-                _ => false
+                if !small_bin(mut b, op, w, x16, x17, dead, is_cmp) { return false }
+                if !is_cmp {
+                    lysis.emit.arm64.mov_reg_w(mut b, x17, x16)
+                    lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x17, w)
+                }
+                true
+            } else {
+                false
             }
         }
         _ => false
@@ -480,9 +453,18 @@ priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
         .Reg(rd) => {
             match n.ops[1] {
                 .Imm(v) => {
-                    if w == 8 {
-                        lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
-                        write_xreg(mut b, rd, x17, 8)
+                    if lysis.isa.x86.XReg.high_byte(rd) {
+                        if w == 8 {
+                            lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
+                            write_xreg(mut b, rd, x17, 8)
+                        } else {
+                            lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32())
+                            write_xreg(mut b, rd, x17, w)
+                        }
+                    } else if w == 8 {
+                        lysis.emit.arm64.mov_imm_x(mut b, arm(rd), v.to_u64())
+                    } else if w == 4 {
+                        lysis.emit.arm64.mov_imm_w(mut b, arm(rd), v.to_u32())
                     } else {
                         lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32())
                         write_xreg(mut b, rd, x17, w)
@@ -490,8 +472,12 @@ priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
                     true
                 }
                 .Reg(rs) => {
-                    read_xreg(mut b, rs, x17, w)
-                    write_xreg(mut b, rd, x17, w)
+                    if !lysis.isa.x86.XReg.high_byte(rd) && !lysis.isa.x86.XReg.high_byte(rs) && (w == 4 || w == 8) {
+                        if w == 8 { lysis.emit.arm64.mov_reg_x(mut b, arm(rd), arm(rs)) } else { lysis.emit.arm64.mov_reg_w(mut b, arm(rd), arm(rs)) }
+                    } else {
+                        read_xreg(mut b, rs, x17, w)
+                        write_xreg(mut b, rd, x17, w)
+                    }
                     true
                 }
                 .Mem(m) => {
@@ -750,11 +736,9 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
                 .Reg(rd) => {
                     match n.ops[1] {
                         .Mem(m) => {
-                            lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, x16)
-                            if n.prefix.op_size == 8 {
-                                lysis.emit.arm64.mov_reg_x(mut b, arm(rd), x16)
-                            } else {
-                                lysis.emit.arm64.mov_reg_w(mut b, arm(rd), x16)
+                            lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, arm(rd))
+                            if n.prefix.op_size != 8 {
+                                lysis.emit.arm64.mov_reg_w(mut b, arm(rd), arm(rd))
                             }
                             true
                         }
@@ -1005,6 +989,9 @@ pub fn emit_ir_h(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, 
         .Nop => true,
         .Pause => true,
         .Endbr64 => true,
+        .Pshufd => {
+            if fast_pshufd(mut b, n) { true } else { lysis.translate.sse.translate_sse(n, mut b) }
+        },
         .Comiss | .Comisd | .Ucomiss | .Ucomisd => false,
         _ => lysis.translate.sse.translate_sse_h(n, mut b, hint, eaf)
     }
@@ -1362,6 +1349,9 @@ priv fn compile_info_counts(cfg: lysis.opt.ir.Cfg, stats: lysis.opt.pass.OptStat
         flags_elided: stats.flags_elided
         mem_folded: stats.mem_folded
         coalesced: stats.coalesced
+        fail_rip: 0
+        fail_kind: 0
+        skips: 0
     }
 }
 
@@ -1425,6 +1415,31 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     lysis.emit.arm64.mov_imm_x(mut buf, x20, shadow_limit)
     lysis.emit.arm64.mov_imm_x(mut buf, x21, shadow_base)
     let entry_label = buf.len()
+    let self_calls: u64 = 0
+    let self_ret: u64 = 0
+    let pb: u64 = 0
+    while pb < cfg.nblocks {
+        let lc = cfg.blocks[pb].count
+        let li2: u64 = 0
+        while li2 < lc {
+            let ins = cfg.blocks[pb].insns[li2].insn
+            if ins.op is .Call && term_target(ins) == rip {
+                self_calls += 1
+                self_ret = ins.rip + ins.len.to_u64()
+            }
+            li2 += 1
+        }
+        pb += 1
+    }
+    let fast_self = self_calls == 1
+    let self_blk: u64 = 999
+    if fast_self {
+        match find_block(cfg, self_ret) {
+            .Some(k) => { self_blk = k }
+            .None => {}
+        }
+    }
+    if self_blk == 999 { fast_self = false }
     let hi: u64 = 0
     while hi < cfg.pre_n {
         if !emit_ir(mut buf, cfg.pre[hi]) {
@@ -1514,7 +1529,15 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
             .Call => {
                 let ret = term.rip + term.len.to_u64()
                 let t = term_target(term)
-                if t == rip {
+                if t == rip && fast_self {
+                    lit_n = emit_lit_x(mut buf, x17, ret, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                    lysis.emit.arm64.str_x_pre(mut buf, x17, rx(4), -8)
+                    pat_at[pon] = buf.len()
+                    pat_blk[pon] = 0
+                    pat_cond[pon] = 255
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    pon += 1
+                } else if t == rip {
                     // Self-recursive call: guest push + shadow push + branch to region entry.
                     lit_n = emit_lit_x(mut buf, x17, ret, mut lit_at, mut lit_val, mut lit_rd, lit_n)
                     lysis.emit.arm64.str_x_pre(mut buf, x17, rx(4), -8)
@@ -1562,6 +1585,18 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                         lysis.emit.arm64.add_reg_x(mut buf, rx(4), rx(4), x17)
                     }
                 }
+                if fast_self {
+                    lit_n = emit_lit_x(mut buf, x17, self_ret, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                    lysis.emit.arm64.cmp_reg_x(mut buf, x16, x17)
+                    pat_at[pon] = buf.len()
+                    pat_blk[pon] = self_blk
+                    pat_cond[pon] = 0
+                    lysis.emit.arm64.b_cond_here(mut buf, lysis.isa.arm64.Cond.Eq, 0)
+                    pon += 1
+                    epi_patch[epon] = buf.len()
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    epon += 1
+                } else {
                 lysis.emit.arm64.cmp_reg_x(mut buf, x21, x19)
                 let miss_a = buf.len()
                 lysis.emit.arm64.b_cond_here(mut buf, lysis.isa.arm64.Cond.Ls, 0)
@@ -1578,6 +1613,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 epi_patch[epon] = buf.len()
                 lysis.emit.arm64.b_here(mut buf, 0)
                 epon += 1
+                }
             }
             .Hlt => {
                 lysis.emit.arm64.mov_imm_x(mut buf, x16, 0)
