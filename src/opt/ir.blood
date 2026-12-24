@@ -3,7 +3,7 @@
 namespace lysis.opt.ir
 
 pub const MAX_BLOCK_INSNS: u64 = 64
-pub const MAX_CFG_BLOCKS: u64 = 8
+pub const MAX_CFG_BLOCKS: u64 = 16
 pub const MAX_PREHOIST: u64 = 16
 pub const NO_BLOCK: u64 = 999
 
@@ -96,7 +96,7 @@ pub fn BlockIr.blank() -> BlockIr {
 /// once before the loop header.
 @derive(Copy)
 pub struct Cfg {
-    blocks: [BlockIr; 8]
+    blocks: [BlockIr; 16]
     nblocks: u64
     pre: [IrInsn; 16]
     pre_n: u64
@@ -107,7 +107,7 @@ pub struct Cfg {
 
 pub fn Cfg.new() -> Cfg {
     Cfg {
-        blocks: [BlockIr.blank(); 8]
+        blocks: [BlockIr.blank(); 16]
         nblocks: 0
         pre: [IrInsn.blank(); 16]
         pre_n: 0
