@@ -1,0 +1,1101 @@
+/// x86-64 Linux syscall bridge (W1-12): translates guest `syscall` numbers, arguments,
+/// flags, errno values and struct layouts onto the host's libc (macOS arm64 first).
+/// Guest virtual addresses are host virtual addresses, so guest pointers are dereferenced
+/// directly through the raw accessors in `lysis.ffi`.
+namespace lysis.syscall
+
+/// Darwin `struct stat` (144 bytes) for fstat/fstatat results.
+@repr(C) @derive(Copy)
+pub struct DhStat {
+    st_dev: i32
+    st_mode: u16
+    st_nlink: u16
+    st_ino: u64
+    st_uid: u32
+    st_gid: u32
+    st_rdev: i32
+    st_pad0: i32
+    st_atime: i64
+    st_atime_nsec: i64
+    st_mtime: i64
+    st_mtime_nsec: i64
+    st_ctime: i64
+    st_ctime_nsec: i64
+    st_birthtime: i64
+    st_birthtime_nsec: i64
+    st_size: i64
+    st_blocks: i64
+    st_blksize: i32
+    st_flags: u32
+    st_gen: i32
+    st_lspare: i32
+    st_qspare0: u64
+    st_qspare1: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Timespec {
+    sec: i64
+    nsec: i64
+}
+
+@repr(C) @derive(Copy)
+pub struct RLimit {
+    cur: u64
+    max: u64
+}
+
+pub fn DhStat.zero() -> DhStat {
+    DhStat {
+        st_dev: 0, st_mode: 0, st_nlink: 0, st_ino: 0, st_uid: 0, st_gid: 0,
+        st_rdev: 0, st_pad0: 0, st_atime: 0, st_atime_nsec: 0, st_mtime: 0, st_mtime_nsec: 0,
+        st_ctime: 0, st_ctime_nsec: 0, st_birthtime: 0, st_birthtime_nsec: 0, st_size: 0,
+        st_blocks: 0, st_blksize: 0, st_flags: 0, st_gen: 0, st_lspare: 0, st_qspare0: 0, st_qspare1: 0
+    }
+}
+
+pub fn Timespec.zero() -> Timespec {
+    Timespec { sec: 0, nsec: 0 }
+}
+
+pub fn RLimit.zero() -> RLimit {
+    RLimit { cur: 0, max: 0 }
+}
+
+/// Host libc functions the bridge calls. Every pointer argument is a 64-bit address
+/// (guest addresses are host addresses).
+extern service Host {
+    fn openat(dirfd: i32, path: u64, flags: i32, mode: i32) -> i32 fails { std.os.Errno } = "openat"
+    fn read(fd: i32, buf: u64, count: u64) -> i64 fails { std.os.Errno } = "read"
+    fn write(fd: i32, buf: u64, count: u64) -> i64 fails { std.os.Errno } = "write"
+    fn pread(fd: i32, buf: u64, count: u64, off: i64) -> i64 fails { std.os.Errno } = "pread"
+    fn pwrite(fd: i32, buf: u64, count: u64, off: i64) -> i64 fails { std.os.Errno } = "pwrite"
+    fn readv(fd: i32, iov: u64, iovcnt: i32) -> i64 fails { std.os.Errno } = "readv"
+    fn writev(fd: i32, iov: u64, iovcnt: i32) -> i64 fails { std.os.Errno } = "writev"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn fstat(fd: i32, mut st: DhStat) -> i32 fails { std.os.Errno } = "fstat"
+    fn fstatat(dirfd: i32, path: u64, mut st: DhStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat"
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn pipe(fds: u64) -> i32 fails { std.os.Errno } = "pipe"
+    fn pipe2(fds: u64, flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
+    fn dup(fd: i32) -> i32 fails { std.os.Errno } = "dup"
+    fn dup2(oldfd: i32, newfd: i32) -> i32 fails { std.os.Errno } = "dup2"
+    fn dup3(oldfd: i32, newfd: i32, flags: i32) -> i32 fails { std.os.Errno } = "dup3"
+    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i64 fails { std.os.Errno } = "fcntl"
+    fn ioctl(fd: i32, req: u64, arg: u64) -> i32 fails { std.os.Errno } = "ioctl"
+    fn access(path: u64, mode: i32) -> i32 fails { std.os.Errno } = "access"
+    fn getcwd(buf: u64, size: u64) -> u64 = "getcwd"
+    fn chdir(path: u64) -> i32 fails { std.os.Errno } = "chdir"
+    fn readlink(path: u64, buf: u64, size: u64) -> i64 fails { std.os.Errno } = "readlink"
+    fn unlink(path: u64) -> i32 fails { std.os.Errno } = "unlink"
+    fn unlinkat(dirfd: i32, path: u64, flags: i32) -> i32 fails { std.os.Errno } = "unlinkat"
+    fn mkdir(path: u64, mode: i32) -> i32 fails { std.os.Errno } = "mkdir"
+    fn rmdir(path: u64) -> i32 fails { std.os.Errno } = "rmdir"
+    fn rename(oldp: u64, newp: u64) -> i32 fails { std.os.Errno } = "rename"
+    fn symlink(target: u64, linkpath: u64) -> i32 fails { std.os.Errno } = "symlink"
+    fn chmod(path: u64, mode: i32) -> i32 fails { std.os.Errno } = "chmod"
+    fn fchmod(fd: i32, mode: i32) -> i32 fails { std.os.Errno } = "fchmod"
+    fn umask(mask: i32) -> i32 = "umask"
+    fn truncate(path: u64, len: i64) -> i32 fails { std.os.Errno } = "truncate"
+    fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate"
+    fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync"
+    fn getpid() -> i32 = "getpid"
+    fn getppid() -> i32 = "getppid"
+    fn getuid() -> u32 = "getuid"
+    fn geteuid() -> u32 = "geteuid"
+    fn getgid() -> u32 = "getgid"
+    fn getegid() -> u32 = "getegid"
+    fn clock_gettime(clk: i32, mut ts: Timespec) -> i32 fails { std.os.Errno } = "clock_gettime"
+    fn clock_getres(clk: i32, mut ts: Timespec) -> i32 fails { std.os.Errno } = "clock_getres"
+    fn nanosleep(req: Timespec, rem: Timespec) -> i32 fails { std.os.Errno } = "nanosleep"
+    fn getentropy(buf: u64, len: u64) -> i32 fails { std.os.Errno } = "getentropy"
+    fn sched_yield() -> i32 = "sched_yield"
+    fn getrlimit(res: i32, mut rl: RLimit) -> i32 fails { std.os.Errno } = "getrlimit"
+    fn madvise(addr: u64, len: u64, advice: i32) -> i32 fails { std.os.Errno } = "madvise"
+    fn ulock_wait(op: i32, addr: u64, val: u32, timeout_us: u64) -> i32 = "__ulock_wait"
+    fn ulock_wake(op: i32, addr: u64, wake_val: u64) -> i32 = "__ulock_wake"
+}
+
+/// Linux errno values used by the bridge.
+pub const EPERM: u64 = 1
+pub const ENOENT: u64 = 2
+pub const ESRCH: u64 = 3
+pub const EINTR: u64 = 4
+pub const EIO: u64 = 5
+pub const ENXIO: u64 = 6
+pub const E2BIG: u64 = 7
+pub const ENOEXEC: u64 = 8
+pub const EBADF: u64 = 9
+pub const ECHILD: u64 = 10
+pub const EAGAIN: u64 = 11
+pub const ENOMEM: u64 = 12
+pub const EACCES: u64 = 13
+pub const EFAULT: u64 = 14
+pub const EBUSY: u64 = 16
+pub const EEXIST: u64 = 17
+pub const EXDEV: u64 = 18
+pub const ENODEV: u64 = 19
+pub const ENOTDIR: u64 = 20
+pub const EISDIR: u64 = 21
+pub const EINVAL: u64 = 22
+pub const ENFILE: u64 = 23
+pub const EMFILE: u64 = 24
+pub const ENOTTY: u64 = 25
+pub const EFBIG: u64 = 27
+pub const ENOSPC: u64 = 28
+pub const ESPIPE: u64 = 29
+pub const EROFS: u64 = 30
+pub const EPIPE: u64 = 32
+pub const ERANGE: u64 = 34
+pub const EDEADLK: u64 = 35
+pub const ENAMETOOLONG: u64 = 36
+pub const ENOSYS: u64 = 38
+pub const ENOTEMPTY: u64 = 39
+pub const ELOOP: u64 = 40
+pub const EOVERFLOW: u64 = 75
+pub const EOPNOTSUPP: u64 = 95
+pub const ETIMEDOUT: u64 = 110
+pub const ECANCELED: u64 = 125
+
+pub const AT_FDCWD_LINUX: i32 = -100
+pub const AT_FDCWD_DARWIN: i32 = -2
+
+/// Wrap a Linux errno into the kernel's `-errno` return convention.
+@overflow(wrap)
+pub fn lerr(e: u64) -> u64 {
+    0u64 - e
+}
+
+/// Map a Darwin errno to its Linux equivalent.
+pub fn darwin_to_linux(code: i32) -> u64 {
+    if code == 1 { 1 } else if code == 2 { 2 } else if code == 3 { 3 } else if code == 4 { 4 }
+    else if code == 5 { 5 } else if code == 6 { 6 } else if code == 7 { 7 } else if code == 8 { 8 }
+    else if code == 9 { 9 } else if code == 10 { 10 } else if code == 11 { EDEADLK }
+    else if code == 12 { 12 } else if code == 13 { 13 } else if code == 14 { 14 } else if code == 15 { 15 }
+    else if code == 16 { 16 } else if code == 17 { 17 } else if code == 18 { 18 } else if code == 19 { 19 }
+    else if code == 20 { 20 } else if code == 21 { 21 } else if code == 22 { 22 } else if code == 23 { 23 }
+    else if code == 24 { 24 } else if code == 25 { 25 } else if code == 26 { 26 } else if code == 27 { 27 }
+    else if code == 28 { 28 } else if code == 29 { 29 } else if code == 30 { 30 } else if code == 31 { 31 }
+    else if code == 32 { 32 } else if code == 33 { 33 } else if code == 34 { 34 }
+    else if code == 35 { EAGAIN }
+    else if code == 36 { 115 }
+    else if code == 37 { 114 }
+    else if code == 38 { 88 }
+    else if code == 40 { 90 }
+    else if code == 43 { 93 }
+    else if code == 45 { EOPNOTSUPP }
+    else if code == 47 { 97 }
+    else if code == 48 { 98 }
+    else if code == 49 { 99 }
+    else if code == 50 { 100 }
+    else if code == 51 { 101 }
+    else if code == 52 { 102 }
+    else if code == 53 { 103 }
+    else if code == 54 { 104 }
+    else if code == 55 { 105 }
+    else if code == 56 { 106 }
+    else if code == 57 { 107 }
+    else if code == 58 { 108 }
+    else if code == 59 { 109 }
+    else if code == 60 { 110 }
+    else if code == 61 { 111 }
+    else if code == 62 { ELOOP }
+    else if code == 63 { ENAMETOOLONG }
+    else if code == 64 { 112 }
+    else if code == 65 { 113 }
+    else if code == 66 { ENOTEMPTY }
+    else if code == 69 { 122 }
+    else if code == 70 { 116 }
+    else if code == 77 { 37 }
+    else if code == 78 { ENOSYS }
+    else if code == 84 { EOVERFLOW }
+    else if code == 89 { ECANCELED }
+    else if code == 91 { 42 }
+    else if code == 92 { 84 }
+    else if code == 96 { 61 }
+    else if code == 100 { 71 }
+    else if code == 101 { 62 }
+    else if code == 102 { EOPNOTSUPP }
+    else if code == 104 { 131 }
+    else if code == 105 { 130 }
+    else { EIO }
+}
+
+priv fn host_err(e: std.os.Errno) -> u64 {
+    lerr(darwin_to_linux(e.code))
+}
+
+/// Per-run bridge state (no Blood module globals; owned by the run loop).
+pub struct SyscallState {
+    pub pid: u64
+    pub tid: u64
+    pub clear_child_tid: u64
+    pub brk_start: u64
+    pub brk_cur: u64
+    pub brk_end: u64
+    pub exit_code: i32
+    pub exited: bool
+    pub sig_handlers: [u64; 65]
+    pub sig_flags: [u64; 65]
+    pub sig_restorer: [u64; 65]
+    pub sig_mask: u64
+    pub altstack_sp: u64
+    pub altstack_size: u64
+    pub altstack_flags: u32
+    pub memfd_seq: u64
+    pub robust_list: u64
+}
+
+pub fn SyscallState.new() -> SyscallState needs { Host } {
+    let pid = Host.getpid().to_u64()
+    SyscallState {
+        pid: pid
+        tid: pid
+        clear_child_tid: 0
+        brk_start: 0
+        brk_cur: 0
+        brk_end: 0
+        exit_code: 0
+        exited: false
+        sig_handlers: [0; 65]
+        sig_flags: [0; 65]
+        sig_restorer: [0; 65]
+        sig_mask: 0
+        altstack_sp: 0
+        altstack_size: 0
+        altstack_flags: 0
+        memfd_seq: 1
+        robust_list: 0
+    }
+}
+
+pub fn SyscallState.is_exited(s: SyscallState) -> bool {
+    s.exited
+}
+
+// -- Flag translation -------------------------------------------------------
+
+/// Linux O_* flags -> Darwin O_* flags.
+pub fn open_flags_to_darwin(f: u64) -> i32 {
+    let out: u64 = f & 0x3
+    if (f & 0x40) != 0 { out |= 0x200 }
+    if (f & 0x80) != 0 { out |= 0x800 }
+    if (f & 0x100) != 0 { out |= 0x20000 }
+    if (f & 0x200) != 0 { out |= 0x400 }
+    if (f & 0x400) != 0 { out |= 0x8 }
+    if (f & 0x800) != 0 { out |= 0x4 }
+    if (f & 0x1000) != 0 { out |= 0x400000 }
+    if (f & 0x4000) != 0 { out |= 0x4000000 }
+    if (f & 0x10000) != 0 { out |= 0x100000 }
+    if (f & 0x20000) != 0 { out |= 0x100 }
+    if (f & 0x80000) != 0 { out |= 0x1000000 }
+    if (f & 0x101000) == 0x101000 { out |= 0x80 }
+    if (f & 0x200000) != 0 { out |= 0x0 }
+    out.to_i32()
+}
+
+/// Darwin O_* flags -> Linux O_* flags (for F_GETFL).
+pub fn open_flags_to_linux(f: u64) -> u64 {
+    let out: u64 = f & 0x3
+    if (f & 0x200) != 0 { out |= 0x40 }
+    if (f & 0x800) != 0 { out |= 0x80 }
+    if (f & 0x20000) != 0 { out |= 0x100 }
+    if (f & 0x400) != 0 { out |= 0x200 }
+    if (f & 0x8) != 0 { out |= 0x400 }
+    if (f & 0x4) != 0 { out |= 0x800 }
+    if (f & 0x400000) != 0 { out |= 0x1000 }
+    if (f & 0x4000000) != 0 { out |= 0x4000 }
+    if (f & 0x100000) != 0 { out |= 0x10000 }
+    if (f & 0x100) != 0 { out |= 0x20000 }
+    if (f & 0x1000000) != 0 { out |= 0x80000 }
+    out
+}
+
+/// Linux mmap flags -> Darwin MAP_* flags.
+pub fn mmap_flags_to_darwin(f: u64) -> i32 {
+    let out: u64 = f & 0x3
+    if (f & 0x10) != 0 { out |= 0x10 }
+    if (f & 0x20) != 0 { out |= 0x1000 }
+    if (f & 0x40) != 0 { out |= 0x8000 }
+    if (f & 0x4000) != 0 { out |= 0x40 }
+    out.to_i32()
+}
+
+/// Linux madvise advice -> Darwin advice.
+pub fn madvise_to_darwin(a: u64) -> i32 {
+    if a == 0 { 0 } else if a == 1 { 1 } else if a == 2 { 2 } else if a == 3 { 3 }
+    else if a == 4 { 4 } else if a == 8 { 5 } else if a == 9 { 0 } else if a == 14 { 0 }
+    else if a == 15 { 0 } else if a == 16 { 0 } else if a == 17 { 0 } else { 0 }
+}
+
+/// Linux clock id -> Darwin clock id.
+pub fn clock_to_darwin(c: u64) -> i32 {
+    if c == 0 { 0 }
+    else if c == 1 { 6 }
+    else if c == 2 { 12 }
+    else if c == 3 { 16 }
+    else if c == 4 { 4 }
+    else if c == 5 { 0 }
+    else if c == 6 { 6 }
+    else if c == 7 { 6 }
+    else if c == 8 { 0 }
+    else if c == 9 { 6 }
+    else { -1 }
+}
+
+/// Linux fcntl command -> Darwin command.
+pub fn fcntl_cmd_to_darwin(c: u64) -> i32 {
+    if c == 0 { 0 } else if c == 1 { 1 } else if c == 2 { 2 } else if c == 3 { 3 }
+    else if c == 4 { 4 } else if c == 5 { 7 } else if c == 6 { 8 } else if c == 7 { 9 }
+    else if c == 1030 { 67 } else { -1 }
+}
+
+/// Linux ioctl request -> Darwin request.
+pub fn ioctl_to_darwin(req: u64) -> u64 {
+    if req == 0x5401 { 0x40487413 }
+    else if req == 0x5402 { 0x80487414 }
+    else if req == 0x5403 { 0x80487415 }
+    else if req == 0x5404 { 0x80487416 }
+    else if req == 0x5413 { 0x40087468 }
+    else if req == 0x5414 { 0x80087467 }
+    else if req == 0x541B { 0x4004667F }
+    else if req == 0x5421 { 0x8004667E }
+    else if req == 0x540B { 0x80047410 }
+    else if req == 0x540F { 0x40047477 }
+    else if req == 0x5410 { 0x80047476 }
+    else if req == 0x5451 { 0x20006601 }
+    else if req == 0x5450 { 0x20006602 }
+    else { 0 }
+}
+
+/// Linux RLIMIT_* -> Darwin RLIMIT_*.
+pub fn rlimit_to_darwin(r: u64) -> i32 {
+    if r == 0 { 0 } else if r == 1 { 1 } else if r == 2 { 2 } else if r == 3 { 3 }
+    else if r == 4 { 4 } else if r == 5 { 5 } else if r == 6 { 7 } else if r == 7 { 8 }
+    else if r == 8 { 6 } else if r == 9 { 5 } else { 0 }
+}
+
+// -- Struct translation -----------------------------------------------------
+
+priv fn write_guest_stat(dst: u64, s: DhStat) needs { std.Unsafe } {
+    let dev_major = ((s.st_dev >> 24) & 0xFF).to_u64()
+    let dev_minor = (s.st_dev & 0xFFFFFF).to_u64()
+    let dev = (dev_major << 8) | dev_minor
+    let rdev_major = ((s.st_rdev >> 24) & 0xFF).to_u64()
+    let rdev_minor = (s.st_rdev & 0xFFFFFF).to_u64()
+    let rdev = (rdev_major << 8) | rdev_minor
+    lysis.ffi.raw_write_u64(dst, dev)
+    lysis.ffi.raw_write_u64(dst + 8, s.st_ino)
+    lysis.ffi.raw_write_u64(dst + 16, s.st_nlink.to_u64())
+    lysis.ffi.raw_write_u32(dst + 24, s.st_mode.to_u64().to_u32())
+    lysis.ffi.raw_write_u32(dst + 28, s.st_uid)
+    lysis.ffi.raw_write_u32(dst + 32, s.st_gid)
+    lysis.ffi.raw_write_u32(dst + 36, 0)
+    lysis.ffi.raw_write_u64(dst + 40, rdev)
+    lysis.ffi.raw_write_u64(dst + 48, s.st_size.to_u64())
+    lysis.ffi.raw_write_u64(dst + 56, s.st_blksize.to_u64())
+    lysis.ffi.raw_write_u64(dst + 64, s.st_blocks.to_u64())
+    lysis.ffi.raw_write_u64(dst + 72, s.st_atime.to_u64())
+    lysis.ffi.raw_write_u64(dst + 80, s.st_atime_nsec.to_u64())
+    lysis.ffi.raw_write_u64(dst + 88, s.st_mtime.to_u64())
+    lysis.ffi.raw_write_u64(dst + 96, s.st_mtime_nsec.to_u64())
+    lysis.ffi.raw_write_u64(dst + 104, s.st_ctime.to_u64())
+    lysis.ffi.raw_write_u64(dst + 112, s.st_ctime_nsec.to_u64())
+    let i: u64 = 120
+    while i < 144 {
+        lysis.ffi.raw_write_u8(dst + i, 0)
+        i += 1
+    }
+}
+
+priv fn write_guest_timespec(dst: u64, sec: i64, nsec: i64) needs { std.Unsafe } {
+    lysis.ffi.raw_write_u64(dst, sec.to_u64())
+    lysis.ffi.raw_write_u64(dst + 8, nsec.to_u64())
+}
+
+priv fn read_guest_timespec(src: u64) -> Timespec needs { std.Unsafe } {
+    Timespec {
+        sec: lysis.ffi.raw_read_i64(src)
+        nsec: lysis.ffi.raw_read_i64(src + 8)
+    }
+}
+
+priv fn write_uts_field(dst: u64, off: u64, s: str) needs { std.Unsafe } {
+    let n = s.len()
+    let i: u64 = 0
+    while i < 65 {
+        let c: u8 = if i < n { s.byte(i) } else { 0 }
+        lysis.ffi.raw_write_u8(dst + off + i, c)
+        i += 1
+    }
+    lysis.ffi.raw_write_u8(dst + off + 64, 0)
+}
+
+priv fn host_dirfd(fd: u64) -> i32 {
+    if fd.to_i32() == AT_FDCWD_LINUX { AT_FDCWD_DARWIN } else { fd.to_i32() }
+}
+
+priv fn host_page_down(a: u64) -> u64 {
+    a & 0xFFFF_FFFF_FFFF_C000
+}
+
+priv fn host_page_up(a: u64) -> u64 {
+    let down = host_page_down(a)
+    if down == a { a } else { down + 0x4000 }
+}
+
+// -- Syscall dispatch -------------------------------------------------------
+
+/// Dispatch one x86-64 Linux syscall. Returns the value for RAX (`-errno` on failure).
+pub fn dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64
+    needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    if nr == 0 { // read
+        let r = try { Host.read(a0.to_i32(), a1, a2)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 1 { // write
+        let r = try { Host.write(a0.to_i32(), a1, a2)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 2 { // open
+        let flags = open_flags_to_darwin(a1)
+        let r = try { Host.openat(AT_FDCWD_DARWIN, a0, flags, a2.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 3 { // close
+        let r = try { Host.close(a0.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 4 { // stat
+        return stat_at(AT_FDCWD_DARWIN, a0, a1, 0)
+    }
+    if nr == 5 { // fstat
+        let ds = DhStat.zero()
+        let r = try { Host.fstat(a0.to_i32(), mut ds)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        write_guest_stat(a1, ds)
+        return r.to_u64()
+    }
+    if nr == 6 { // lstat
+        return stat_at(AT_FDCWD_DARWIN, a0, a1, 0x20)
+    }
+    if nr == 8 { // lseek
+        let r = try { Host.lseek(a0.to_i32(), a1.to_i64(), a2.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 9 { // mmap
+        return do_mmap(a0, a1, a2, a3, a4, a5)
+    }
+    if nr == 10 { // mprotect (guest bookkeeping only; host mapping stays RW)
+        return 0
+    }
+    if nr == 11 { // munmap
+        let base = host_page_down(a0)
+        let len = host_page_up(a0 + a1) - base
+        let _ = lysis.ffi.Libc.munmap(base, len)
+        return 0
+    }
+    if nr == 12 { // brk
+        return do_brk(mut st, a0)
+    }
+    if nr == 13 { // rt_sigaction
+        return do_rt_sigaction(mut st, a0, a1, a2, a3)
+    }
+    if nr == 14 { // rt_sigprocmask
+        return do_rt_sigprocmask(mut st, a0, a1, a2, a3)
+    }
+    if nr == 15 { // rt_sigreturn
+        return lerr(ENOSYS)
+    }
+    if nr == 16 { // ioctl
+        return do_ioctl(a0, a1, a2)
+    }
+    if nr == 17 { // pread64
+        let r = try { Host.pread(a0.to_i32(), a1, a2, a3.to_i64())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 18 { // pwrite64
+        let r = try { Host.pwrite(a0.to_i32(), a1, a2, a3.to_i64())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 19 { // readv
+        let r = try { Host.readv(a0.to_i32(), a1, a2.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 20 { // writev
+        let r = try { Host.writev(a0.to_i32(), a1, a2.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 21 { // access
+        let r = try { Host.access(a0, a1.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 22 { // pipe
+        let r = try { Host.pipe(a0)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 24 { // sched_yield
+        return Host.sched_yield().to_u64()
+    }
+    if nr == 25 { // mremap
+        return do_mremap(a0, a1, a2, a3, a4)
+    }
+    if nr == 28 { // madvise
+        let adv = madvise_to_darwin(a2)
+        let mr = try { Host.madvise(a0, a1, adv)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return mr.to_u64()
+    }
+    if nr == 32 { // dup
+        let r = try { Host.dup(a0.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 33 { // dup2
+        let r = try { Host.dup2(a0.to_i32(), a1.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 34 { // pause
+        return lerr(ENOSYS)
+    }
+    if nr == 35 { // nanosleep
+        return do_nanosleep(a0, a1)
+    }
+    if nr == 39 { // getpid
+        return st.pid
+    }
+    if nr == 56 { // clone
+        return lerr(ENOSYS)
+    }
+    if nr == 57 { // fork
+        return lerr(ENOSYS)
+    }
+    if nr == 58 { // vfork
+        return lerr(ENOSYS)
+    }
+    if nr == 59 { // execve
+        return lerr(ENOSYS)
+    }
+    if nr == 60 { // exit
+        st.exit_code = (a0 & 0xFF).to_i32()
+        st.exited = true
+        return 0
+    }
+    if nr == 61 { // wait4
+        return lerr(ENOSYS)
+    }
+    if nr == 63 { // uname
+        write_uts_field(a0, 0, "Linux")
+        write_uts_field(a0, 65, "lysis")
+        write_uts_field(a0, 130, "6.6.0-lysis")
+        write_uts_field(a0, 195, "#1 SMP lysis")
+        write_uts_field(a0, 260, "x86_64")
+        write_uts_field(a0, 325, "(none)")
+        return 0
+    }
+    if nr == 72 { // fcntl
+        return do_fcntl(a0, a1, a2)
+    }
+    if nr == 74 { // fsync
+        let r = try { Host.fsync(a0.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 75 { // fdatasync
+        let r = try { Host.fsync(a0.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 76 { // truncate
+        let r = try { Host.truncate(a0, a1.to_i64())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 77 { // ftruncate
+        let r = try { Host.ftruncate(a0.to_i32(), a1.to_i64())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 79 { // getcwd
+        let r = Host.getcwd(a0, a1)
+        if r == 0 { return lerr(ERANGE) }
+        return r
+    }
+    if nr == 80 { // chdir
+        let r = try { Host.chdir(a0)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 82 { // rename
+        let r = try { Host.rename(a0, a1)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 83 { // mkdir
+        let r = try { Host.mkdir(a0, a1.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 84 { // rmdir
+        let r = try { Host.rmdir(a0)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 87 { // unlink
+        let r = try { Host.unlink(a0)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 88 { // symlink
+        let r = try { Host.symlink(a0, a1)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 89 { // readlink
+        let r = try { Host.readlink(a0, a1, a2)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 90 { // chmod
+        let r = try { Host.chmod(a0, a1.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 91 { // fchmod
+        let r = try { Host.fchmod(a0.to_i32(), a1.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 95 { // umask
+        return Host.umask(a0.to_i32()).to_u64()
+    }
+    if nr == 102 { // getuid
+        return Host.getuid().to_u64()
+    }
+    if nr == 104 { // getgid
+        return Host.getgid().to_u64()
+    }
+    if nr == 107 { // geteuid
+        return Host.geteuid().to_u64()
+    }
+    if nr == 108 { // getegid
+        return Host.getegid().to_u64()
+    }
+    if nr == 110 { // getppid
+        return Host.getppid().to_u64()
+    }
+    if nr == 131 { // sigaltstack
+        return do_sigaltstack(mut st, a0, a1)
+    }
+    if nr == 142 { // sched_setparam
+        return 0
+    }
+    if nr == 143 { // sched_getparam
+        if a1 != 0 { lysis.ffi.raw_write_u32(a1, 0) }
+        return 0
+    }
+    if nr == 144 { // sched_setscheduler
+        if a1 == 0 { return 0 }
+        return lerr(EPERM)
+    }
+    if nr == 145 { // sched_getscheduler
+        return 0
+    }
+    if nr == 146 { // sched_get_priority_max
+        return 0
+    }
+    if nr == 147 { // sched_get_priority_min
+        return 0
+    }
+    if nr == 148 { // sched_rr_get_interval
+        if a1 != 0 { write_guest_timespec(a1, 0, 100_000_000) }
+        return 0
+    }
+    if nr == 157 { // prctl
+        if a0 == 3 { return 1 }
+        if a0 == 4 || a0 == 15 || a0 == 38 { return 0 }
+        return 0
+    }
+    if nr == 158 { // arch_prctl
+        return do_arch_prctl(mut st, mut cpu, a0, a1)
+    }
+    if nr == 186 { // gettid
+        return st.tid
+    }
+    if nr == 202 { // futex
+        return do_futex(a0, a1, a2, a3, a4, a5)
+    }
+    if nr == 203 { // sched_setaffinity
+        return 0
+    }
+    if nr == 204 { // sched_getaffinity
+        return do_getaffinity(a0, a1, a2)
+    }
+    if nr == 218 { // set_tid_address
+        st.clear_child_tid = a0
+        return st.tid
+    }
+    if nr == 228 { // clock_gettime
+        return do_clock_gettime(a0, a1)
+    }
+    if nr == 229 { // clock_getres
+        if a1 != 0 { write_guest_timespec(a1, 0, 1) }
+        return 0
+    }
+    if nr == 230 { // clock_nanosleep
+        return do_clock_nanosleep(a0, a1, a2, a3)
+    }
+    if nr == 231 { // exit_group
+        st.exit_code = (a0 & 0xFF).to_i32()
+        st.exited = true
+        return 0
+    }
+    if nr == 257 { // openat
+        let flags = open_flags_to_darwin(a2)
+        let r = try { Host.openat(host_dirfd(a0), a1, flags, a3.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 262 { // newfstatat
+        let fl: i32 = if (a3 & 0x100) != 0 { 0x20 } else { 0 }
+        return stat_at(host_dirfd(a0), a1, a2, fl)
+    }
+    if nr == 263 { // unlinkat
+        let fl: i32 = if (a2 & 0x200) != 0 { 0x80 } else { 0 }
+        let r = try { Host.unlinkat(host_dirfd(a0), a1, fl)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 267 { // readlinkat
+        if host_dirfd(a0) == AT_FDCWD_DARWIN {
+            let r = try { Host.readlink(a1, a2, a3)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+            return r.to_u64()
+        }
+        return lerr(ENOSYS)
+    }
+    if nr == 273 { // set_robust_list
+        st.robust_list = a0
+        return 0
+    }
+    if nr == 274 { // get_robust_list
+        return lerr(ENOSYS)
+    }
+    if nr == 292 { // dup3
+        let r = try { Host.dup3(a0.to_i32(), a1.to_i32(), a2.to_i32())? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 293 { // pipe2
+        let fl: i32 = open_flags_to_darwin(a1)
+        let r = try { Host.pipe2(a0, fl)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        return r.to_u64()
+    }
+    if nr == 302 { // prlimit64
+        return do_prlimit(a0, a1, a2, a3)
+    }
+    if nr == 318 { // getrandom
+        return do_getrandom(a0, a1, a2)
+    }
+    if nr == 319 { // memfd_create
+        return do_memfd(mut st, a0, a1)
+    }
+    if nr == 334 { // rseq
+        return lerr(ENOSYS)
+    }
+    if nr == 435 { // clone3
+        return lerr(ENOSYS)
+    }
+    lerr(ENOSYS)
+}
+
+/// Dispatch the syscall described by `cpu` registers (RAX=nr, RDI/RSI/RDX/R10/R8/R9 args).
+pub fn dispatch_from_cpu(mut st: SyscallState, mut cpu: lysis.runtime.Cpu) -> u64
+    needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    let nr = cpu.gpr(0)
+    let r = dispatch(mut st, mut cpu, nr, cpu.gpr(7), cpu.gpr(6), cpu.gpr(2), cpu.gpr(10), cpu.gpr(8), cpu.gpr(9))
+    cpu.set_gpr(0, r)
+    cpu.set_gpr(1, cpu.rip())
+    cpu.set_gpr(11, cpu.rflags())
+    r
+}
+
+// -- Individual handlers ----------------------------------------------------
+
+priv fn stat_at(dirfd: i32, path: u64, statbuf: u64, host_flags: i32) -> u64
+    needs { Host, std.Unsafe } {
+    let ds = DhStat.zero()
+    let r = try { Host.fstatat(dirfd, path, mut ds, host_flags)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+    write_guest_stat(statbuf, ds)
+    r.to_u64()
+}
+
+priv fn do_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> u64
+    needs { lysis.ffi.Libc } {
+    if len == 0 { return lerr(EINVAL) }
+    if (off & 0xFFF) != 0 { return lerr(EINVAL) }
+    let host_flags = mmap_flags_to_darwin(flags)
+    let host_prot = (prot & 3).to_i32()
+    let map_addr = addr
+    let map_len = len
+    let fixed = (flags & 0x10) != 0 || (flags & 0x100000) != 0
+    if fixed {
+        let base = host_page_down(addr)
+        let top = host_page_up(addr + len)
+        map_addr = base
+        map_len = top - base
+    }
+    let host_fd: i32 = if (flags & 0x20) != 0 { -1 } else { fd.to_i32() }
+    let r = lysis.ffi.Libc.mmap(map_addr, map_len, host_prot, host_flags, host_fd, off.to_i64())
+    if r == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
+    if fixed { addr } else { r }
+}
+
+priv fn do_brk(mut st: SyscallState, addr: u64) -> u64 needs { lysis.ffi.Libc } {
+    if st.brk_start == 0 {
+        let len: u64 = 64 * 1024 * 1024
+        let base = lysis.ffi.Libc.mmap(0, len, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+        if base == lysis.runtime.MAP_FAILED { return 0 }
+        st.brk_start = base
+        st.brk_cur = base
+        st.brk_end = base + len
+    }
+    if addr == 0 || addr < st.brk_start { return st.brk_cur }
+    if addr > st.brk_end { return st.brk_cur }
+    st.brk_cur = addr
+    addr
+}
+
+priv fn do_rt_sigaction(mut st: SyscallState, sig: u64, act: u64, oldact: u64, sigsetsize: u64) -> u64
+    needs { std.Unsafe } {
+    if sigsetsize != 8 { return lerr(EINVAL) }
+    if sig < 1 || sig > 64 { return lerr(EINVAL) }
+    if oldact != 0 {
+        lysis.ffi.raw_write_u64(oldact, st.sig_handlers[sig])
+        lysis.ffi.raw_write_u64(oldact + 8, st.sig_mask)
+        lysis.ffi.raw_write_u64(oldact + 16, st.sig_flags[sig])
+        lysis.ffi.raw_write_u64(oldact + 24, st.sig_restorer[sig])
+    }
+    if act != 0 {
+        st.sig_handlers[sig] = lysis.ffi.raw_read_u64(act)
+        st.sig_mask = lysis.ffi.raw_read_u64(act + 8)
+        st.sig_flags[sig] = lysis.ffi.raw_read_u64(act + 16)
+        st.sig_restorer[sig] = lysis.ffi.raw_read_u64(act + 24)
+    }
+    0
+}
+
+priv fn do_rt_sigprocmask(mut st: SyscallState, how: u64, setp: u64, oldset: u64, sigsetsize: u64) -> u64
+    needs { std.Unsafe } {
+    if sigsetsize != 8 { return lerr(EINVAL) }
+    if oldset != 0 { lysis.ffi.raw_write_u64(oldset, st.sig_mask) }
+    if setp != 0 {
+        let v = lysis.ffi.raw_read_u64(setp)
+        if how == 0 { st.sig_mask = st.sig_mask | v }
+        else if how == 1 { st.sig_mask = st.sig_mask & (v ^ 0xFFFF_FFFF_FFFF_FFFF) }
+        else if how == 2 { st.sig_mask = v }
+        else { return lerr(EINVAL) }
+    }
+    0
+}
+
+priv fn do_sigaltstack(mut st: SyscallState, ss: u64, oldss: u64) -> u64 needs { std.Unsafe } {
+    if oldss != 0 {
+        lysis.ffi.raw_write_u64(oldss, st.altstack_sp)
+        lysis.ffi.raw_write_u32(oldss + 8, st.altstack_flags)
+        lysis.ffi.raw_write_u32(oldss + 12, 0)
+        lysis.ffi.raw_write_u64(oldss + 16, st.altstack_size)
+    }
+    if ss != 0 {
+        st.altstack_sp = lysis.ffi.raw_read_u64(ss)
+        st.altstack_flags = lysis.ffi.raw_read_u32(ss + 8)
+        st.altstack_size = lysis.ffi.raw_read_u64(ss + 16)
+    }
+    0
+}
+
+priv fn do_ioctl(fd: u64, req: u64, arg: u64) -> u64 needs { Host } {
+    let dreq = ioctl_to_darwin(req)
+    if dreq == 0 { return lerr(ENOTTY) }
+    let harg = arg
+    if req == 0x540B {
+        let mode = arg & 0xFF
+        harg = if mode == 0 { 1 } else if mode == 1 { 2 } else { 3 }
+    }
+    let r = try { Host.ioctl(fd.to_i32(), dreq, harg)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+    r.to_u64()
+}
+
+priv fn do_fcntl(fd: u64, cmd: u64, arg: u64) -> u64 needs { Host } {
+    let dcmd = fcntl_cmd_to_darwin(cmd)
+    if dcmd < 0 { return lerr(EINVAL) }
+    let harg = arg.to_i64()
+    if cmd == 4 { harg = open_flags_to_darwin(arg).to_i64() }
+    let r = try { Host.fcntl(fd.to_i32(), dcmd, harg)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+    if cmd == 3 { return open_flags_to_linux(r.to_u64()) }
+    r.to_u64()
+}
+
+priv fn do_arch_prctl(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, code: u64, addr: u64) -> u64
+    needs { std.Unsafe } {
+    let _ = st
+    if code == 0x1002 { cpu.set_fs_base(addr); return 0 }
+    if code == 0x1001 { cpu.set_gs_base(addr); return 0 }
+    if code == 0x1003 { lysis.ffi.raw_write_u64(addr, cpu.fs_base()); return 0 }
+    if code == 0x1004 { lysis.ffi.raw_write_u64(addr, cpu.gs_base()); return 0 }
+    lerr(EINVAL)
+}
+
+priv fn do_futex(addr: u64, opfull: u64, val: u64, timeout: u64, addr2: u64, val3: u64) -> u64
+    needs { Host, std.Unsafe } {
+    let _ = addr2
+    let _ = val3
+    let op = opfull & 0x7F
+    if op == 0 || op == 9 { // WAIT / WAIT_BITSET
+        let cur = lysis.ffi.raw_read_u32(addr).to_u64()
+        if cur != (val & 0xFFFF_FFFF) { return lerr(EAGAIN) }
+        let us: u64 = if timeout == 0 { 0 } else {
+            let ts = read_guest_timespec(timeout)
+            if ts.sec < 0 { 0 } else { ts.sec.to_u64() * 1_000_000 + (ts.nsec / 1000).to_u64() }
+        }
+        let r = Host.ulock_wait(1, addr, cur.to_u32(), us).to_u64()
+        if r == 0 { return 0 }
+        if r == 14 || r == 11 { return lerr(EAGAIN) }
+        return lerr(darwin_to_linux(r.to_i32()))
+    }
+    if op == 1 || op == 10 || op == 3 || op == 4 { // WAKE / WAKE_BITSET / REQUEUE / CMP_REQUEUE
+        let wake_val: u64 = if val == 0 || val > 1 { 0x100 } else { 0 }
+        let r = Host.ulock_wake(1, addr, wake_val).to_u64()
+        if r == 0 { return if val == 0 { 1 } else { val } }
+        return 0
+    }
+    lerr(ENOSYS)
+}
+
+priv fn do_getaffinity(pid: u64, len: u64, mask: u64) -> u64 needs { std.Unsafe } {
+    let _ = pid
+    if len < 8 { return lerr(EINVAL) }
+    let n = if len > 8 { 8 } else { len }
+    let i: u64 = 0
+    while i < n {
+        lysis.ffi.raw_write_u8(mask + i, 0)
+        i += 1
+    }
+    lysis.ffi.raw_write_u8(mask, 0x0F)
+    8
+}
+
+priv fn do_clock_gettime(clk: u64, ts: u64) -> u64 needs { Host, std.Unsafe } {
+    let dclk = clock_to_darwin(clk)
+    if dclk < 0 { return lerr(EINVAL) }
+    let t = Timespec.zero()
+    let r = try { Host.clock_gettime(dclk, mut t)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+    write_guest_timespec(ts, t.sec, t.nsec)
+    r.to_u64()
+}
+
+priv fn do_nanosleep(reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe } {
+    let req = read_guest_timespec(reqp)
+    let rem = Timespec.zero()
+    let r = try { Host.nanosleep(req, rem)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+    if remp != 0 {
+        write_guest_timespec(remp, 0, 0)
+    }
+    r.to_u64()
+}
+
+priv fn do_clock_nanosleep(clk: u64, flags: u64, reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe } {
+    let req = read_guest_timespec(reqp)
+    if (flags & 1) != 0 {
+        let dclk = clock_to_darwin(clk)
+        if dclk < 0 { return lerr(EINVAL) }
+        let now = Timespec.zero()
+        let got = try { Host.clock_gettime(dclk, mut now)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        let _ = got
+        let target_ns = req.sec * 1_000_000_000 + req.nsec
+        let now_ns = now.sec * 1_000_000_000 + now.nsec
+        if target_ns <= now_ns { return 0 }
+        let diff = target_ns - now_ns
+        let rel = Timespec { sec: diff / 1_000_000_000, nsec: diff % 1_000_000_000 }
+        let rem = Timespec.zero()
+        let slept = try { Host.nanosleep(rel, rem)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+        let _ = slept
+        if remp != 0 { write_guest_timespec(remp, 0, 0) }
+        return 0
+    }
+    do_nanosleep(reqp, remp)
+}
+
+priv fn do_prlimit(pid: u64, res: u64, newp: u64, oldp: u64) -> u64 needs { Host, std.Unsafe } {
+    let _ = pid
+    let _ = newp
+    let dres = rlimit_to_darwin(res)
+    if oldp != 0 {
+        let rl = RLimit.zero()
+        let got = try { Host.getrlimit(dres, mut rl)? } catch { std.os.Errno { .. } => {
+            rl.cur = 0
+            rl.max = 0
+            0
+        } }
+        let _ = got
+        if rl.cur == 0 && rl.max == 0 {
+            if res == 3 { rl.cur = 8 * 1024 * 1024; rl.max = 8 * 1024 * 1024 }
+            else if res == 7 { rl.cur = 1024; rl.max = 65536 }
+        }
+        lysis.ffi.raw_write_u64(oldp, rl.cur)
+        lysis.ffi.raw_write_u64(oldp + 8, rl.max)
+    }
+    0
+}
+
+priv fn do_getrandom(buf: u64, len: u64, flags: u64) -> u64 needs { Host, std.Unsafe } {
+    let _ = flags
+    let done: u64 = 0
+    while done < len {
+        let chunk = if len - done > 256 { 256 } else { len - done }
+        let r = try { Host.getentropy(buf + done, chunk)? } catch { std.os.Errno { code } => {
+            if done > 0 { return done }
+            return lerr(darwin_to_linux(code))
+        } }
+        let _ = r
+        done += chunk
+    }
+    done
+}
+
+priv fn do_memfd(mut st: SyscallState, name: u64, flags: u64) -> u64 needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    let _ = name
+    let _ = flags
+    let pid = st.pid
+    let seq = st.memfd_seq
+    st.memfd_seq = seq + 1
+    let path = "/tmp/lysis-memfd-$pid-$seq"
+    let page = lysis.ffi.Libc.mmap(0, 4096, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    if page == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
+    defer lysis.ffi.Libc.munmap(page, 4096)
+    let n = path.len()
+    let i: u64 = 0
+    while i < n {
+        lysis.ffi.raw_write_u8(page + i, path.byte(i))
+        i += 1
+    }
+    lysis.ffi.raw_write_u8(page + n, 0)
+    let fl = open_flags_to_darwin(0xC2)
+    let r = try { Host.openat(AT_FDCWD_DARWIN, page, fl, 0x180)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
+    let u = try { Host.unlink(page)? } catch { std.os.Errno { .. } => 0 }
+    let _ = u
+    r.to_u64()
+}
+
+priv fn do_mremap(old: u64, oldsz: u64, newsz: u64, flags: u64, newaddr: u64) -> u64
+    needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    if newsz == 0 { return lerr(EINVAL) }
+    let move_ok = (flags & 1) != 0
+    if old == 0 { return lerr(EINVAL) }
+    if newsz <= oldsz {
+        return old
+    }
+    let fixed = (flags & 2) != 0
+    let target = newaddr
+    if !fixed {
+        let base = lysis.ffi.Libc.mmap(0, newsz, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+        if base == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
+        target = base
+    } else {
+        let base = host_page_down(newaddr)
+        let top = host_page_up(newaddr + newsz)
+        let r = lysis.ffi.Libc.mmap(base, top - base, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON | 0x10, -1, 0)
+        if r == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
+    }
+    let copy_len = if oldsz < newsz { oldsz } else { newsz }
+    lysis.ffi.raw_copy(target, old, copy_len)
+    if move_ok || fixed {
+        let obase = host_page_down(old)
+        let otop = host_page_up(old + oldsz)
+        let _ = lysis.ffi.Libc.munmap(obase, otop - obase)
+    } else {
+        let _ = lysis.ffi.Libc.munmap(target, newsz)
+        return lerr(ENOMEM)
+    }
+    target
+}

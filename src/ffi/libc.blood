@@ -18,3 +18,114 @@ extern service Libc {
 extern service Jit {
     @indirect fn call_indirect(target: u64, mut state: [u64]) -> u64
 }
+
+// W1-12 additions: raw guest-memory accessors for the ELF loader and Linux syscall bridge.
+// Kept here so `std.Unsafe` stays confined to src/ffi/ and src/runtime/jitmem.blood.
+pub fn raw_read_u8(p: u64) -> u8 needs { std.Unsafe } {
+    let v: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(p)
+    v.read()
+}
+
+pub fn raw_read_u16(p: u64) -> u16 needs { std.Unsafe } {
+    let v: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(p)
+    v.read()
+}
+
+pub fn raw_read_u32(p: u64) -> u32 needs { std.Unsafe } {
+    let v: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(p)
+    v.read()
+}
+
+pub fn raw_read_i32(p: u64) -> i32 needs { std.Unsafe } {
+    let v: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(p)
+    v.read()
+}
+
+pub fn raw_read_u64(p: u64) -> u64 needs { std.Unsafe } {
+    let v: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(p)
+    v.read()
+}
+
+pub fn raw_read_i64(p: u64) -> i64 needs { std.Unsafe } {
+    let v: std.ffi.Ptr<i64> = std.ffi.Ptr.from_raw(p)
+    v.read()
+}
+
+pub fn raw_write_u8(p: u64, x: u8) needs { std.Unsafe } {
+    let v: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(p)
+    v.write(x)
+}
+
+pub fn raw_write_u16(p: u64, x: u16) needs { std.Unsafe } {
+    let v: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(p)
+    v.write(x)
+}
+
+pub fn raw_write_u32(p: u64, x: u32) needs { std.Unsafe } {
+    let v: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(p)
+    v.write(x)
+}
+
+pub fn raw_write_u64(p: u64, x: u64) needs { std.Unsafe } {
+    let v: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(p)
+    v.write(x)
+}
+
+pub fn raw_copy(dst: u64, src: u64, n: u64) needs { std.Unsafe } {
+    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
+    let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(src)
+    let i: u64 = 0
+    while i < n {
+        d.byte_add(i).write(s.byte_add(i).read())
+        i += 1
+    }
+}
+
+pub fn raw_zero(dst: u64, n: u64) needs { std.Unsafe } {
+    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
+    let i: u64 = 0
+    while i < n {
+        d.byte_add(i).write(0)
+        i += 1
+    }
+}
+
+pub fn raw_write_from_slice(dst: u64, src: [u8], src_off: u64, n: u64) needs { std.Unsafe } {
+    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
+    let i: u64 = 0
+    while i < n {
+        d.byte_add(i).write(src[src_off + i])
+        i += 1
+    }
+}
+
+pub fn raw_read_into_slice(src: u64, mut out: [u8], n: u64) needs { std.Unsafe } {
+    let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(src)
+    let i: u64 = 0
+    while i < n {
+        out[i] = s.byte_add(i).read()
+        i += 1
+    }
+}
+
+/// Read a NUL-terminated UTF-8 string from raw memory into an owned `str` (max `max_len` bytes).
+pub fn raw_read_cstr(p: u64, max_len: u64) -> str needs { std.Unsafe } {
+    let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(p)
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let done = false
+    while !done && i < max_len {
+        let c = s.byte_add(i).read()
+        if c == 0 {
+            done = true
+        } else {
+            b.push_byte(c)
+            i += 1
+        }
+    }
+    try {
+        return b.to_str()?
+    } catch {
+        std.Malformed { .. } => { return "" }
+    }
+}

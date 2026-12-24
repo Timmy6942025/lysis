@@ -1,0 +1,134 @@
+namespace lysis.tests
+
+priv fn aux_find(rsp: u64, argc: u64, want: u64) -> u64 needs { std.Unsafe } {
+    let at = rsp + 8 * (argc + 3)
+    let i: u64 = 0
+    let found: u64 = 0
+    let done = false
+    while i < 24 && !done {
+        let k = lysis.ffi.raw_read_u64(at + i * 16)
+        let v = lysis.ffi.raw_read_u64(at + i * 16 + 8)
+        if k == 0 {
+            done = true
+        } else {
+            if k == want { found = v }
+            i += 1
+        }
+    }
+    found
+}
+
+test "elf loader maps ET_EXEC and builds stack and auxv" {
+    provide { std.sys.SystemFs } {
+        provide { lysis.ffi.Libc, lysis.syscall.Host, std.Unsafe } {
+            let args: Vec<str> = ["arg1", "arg2"]
+            let path = "tests/fixtures/hello_x86_64.elf"
+            let img = lysis.loader.elf.load_elf(path, args)?
+            assert img.entry == img.main_entry
+            assert img.entry == img.bias + 0x201130
+            assert img.phdr == img.bias + 0x200040
+            assert img.phnum == 4
+            assert img.mapped_base == img.bias + 0x200000
+            assert img.mapped_end >= img.bias + 0x202000
+            // First PT_LOAD (p_offset 0, p_vaddr 0x200000) starts with the ELF magic.
+            assert lysis.ffi.raw_read_u8(img.mapped_base) == 0x7F
+            assert lysis.ffi.raw_read_u8(img.mapped_base + 1) == 'E'
+            assert lysis.ffi.raw_read_u8(img.mapped_base + 2) == 'L'
+            assert lysis.ffi.raw_read_u8(img.mapped_base + 3) == 'F'
+            // Executable entry bytes are readable through the mapping.
+            assert lysis.ffi.raw_read_u8(img.entry) != 0
+            // Stack.
+            let argc = lysis.ffi.raw_read_u64(img.rsp)
+            assert argc == 3
+            assert img.argc == 3
+            assert img.rsp % 16 == 0
+            let a0 = lysis.ffi.raw_read_u64(img.rsp + 8)
+            let a1 = lysis.ffi.raw_read_u64(img.rsp + 16)
+            let a2 = lysis.ffi.raw_read_u64(img.rsp + 24)
+            let a3 = lysis.ffi.raw_read_u64(img.rsp + 32)
+            assert a3 == 0
+            assert lysis.ffi.raw_read_cstr(a0, 128) == path
+            assert lysis.ffi.raw_read_cstr(a1, 64) == "arg1"
+            assert lysis.ffi.raw_read_cstr(a2, 64) == "arg2"
+            // envp terminator right after argv NULL.
+            assert lysis.ffi.raw_read_u64(img.rsp + 40) == 0
+            // auxv.
+            assert aux_find(img.rsp, 3, 3) == img.phdr
+            assert aux_find(img.rsp, 3, 4) == 56
+            assert aux_find(img.rsp, 3, 5) == 4
+            assert aux_find(img.rsp, 3, 6) == 4096
+            assert aux_find(img.rsp, 3, 7) == 0
+            assert aux_find(img.rsp, 3, 9) == img.main_entry
+            assert aux_find(img.rsp, 3, 16) == 0x078b_fbff
+            assert aux_find(img.rsp, 3, 17) == 100
+            assert aux_find(img.rsp, 3, 23) == 0
+            let plat = aux_find(img.rsp, 3, 15)
+            assert lysis.ffi.raw_read_cstr(plat, 16) == "x86_64"
+            let execfn = aux_find(img.rsp, 3, 31)
+            assert lysis.ffi.raw_read_cstr(execfn, 128) == path
+            let rnd = aux_find(img.rsp, 3, 25)
+            assert rnd != 0
+            let cpu = lysis.loader.elf.init_cpu(img)
+            assert cpu.rip() == img.entry
+            assert cpu.gpr(4) == img.rsp
+            assert cpu.rflags() == 0x202
+            let _ = lysis.ffi.Libc.munmap(img.stack_base, img.stack_len)
+            let _ = lysis.ffi.Libc.munmap(img.mapped_base, img.mapped_end - img.mapped_base)
+            ()
+        }
+    }
+}
+
+test "elf loader maps ET_DYN PIE at a load bias" {
+    provide { std.sys.SystemFs } {
+        provide { lysis.ffi.Libc, lysis.syscall.Host, std.Unsafe } {
+            let args: Vec<str> = []
+            let img = lysis.loader.elf.load_elf("tests/fixtures/hello_x86_64.pie", args)?
+            assert img.bias != 0
+            assert img.entry == img.bias + 0x1210
+            assert img.main_entry == img.entry
+            assert img.mapped_base == img.bias
+            assert lysis.ffi.raw_read_u8(img.bias) == 0x7F
+            assert lysis.ffi.raw_read_u8(img.bias + 1) == 'E'
+            assert lysis.ffi.raw_read_u64(img.rsp) == 1
+            let a0 = lysis.ffi.raw_read_u64(img.rsp + 8)
+            assert lysis.ffi.raw_read_cstr(a0, 128) == "tests/fixtures/hello_x86_64.pie"
+            assert img.phdr == img.bias + 0x40
+            assert aux_find(img.rsp, 1, 3) == img.phdr
+            let _ = lysis.ffi.Libc.munmap(img.stack_base, img.stack_len)
+            let _ = lysis.ffi.Libc.munmap(img.mapped_base, img.mapped_end - img.mapped_base)
+            ()
+        }
+    }
+}
+
+test "elf loader rejects malformed headers" {
+    provide { std.sys.SystemFs } {
+        provide { lysis.ffi.Libc, lysis.syscall.Host, std.Unsafe } {
+            let bad = Vec.with_capacity<u8>(64)
+            for i in 0..64 { bad.push(0u8) }
+            bad[0] = 0x7F
+            bad[1] = 'E'
+            bad[2] = 'L'
+            bad[3] = 'F'
+            bad[4] = 2
+            bad[5] = 1
+            bad[16] = 2
+            bad[18] = 62
+            bad[52] = 64
+            bad[54] = 56
+            bad[56] = 1
+            let args: Vec<str> = []
+            let ok1 = try { let _ = lysis.loader.elf.load_elf_bytes(bad, "x", args)?; true } catch { _ => false }
+            assert !ok1
+            let bytes = try { std.sys.Fs.read("tests/fixtures/hello_x86_64.elf")? } catch { std.sys.IoError { .. } => { let e: Vec<u8> = []; e } }
+            let magic = bytes[0]
+            let _ = magic
+            // Wrong machine.
+            bytes[18] = 183
+            let ok2 = try { let _ = lysis.loader.elf.load_elf_bytes(bytes, "x", args)?; true } catch { _ => false }
+            assert !ok2
+            ()
+        }
+    }
+}
