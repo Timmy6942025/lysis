@@ -27,6 +27,10 @@ pub const CHAIN_BUDGET: u64 = 1024
 pub const PENDING_CAP: u64 = 1024
 /// W2-9: capacity of the backward-edge (loop header) candidate table.
 pub const LOOP_CAND_CAP: u64 = 64
+/// W3-2: capacity of the direct-call-target (function entry) candidate table.
+pub const FN_CAND_CAP: u64 = 64
+/// W3-2: shadow return-stack capacity in bytes (16-byte entries).
+pub const SHADOW_BYTES: u64 = 64 * 1024
 /// W2-9: Tier-2 compiled region layout (prologue: mov x28,x0 + 16 ldr + ldr nzcv + msr).
 pub const T2_BODY_OFF: u64 = 76
 
@@ -97,6 +101,9 @@ pub struct Runtime {
     pub pending: Region
     // W2-9: observed backward-edge targets (candidate loop headers) for Tier-2 promotion.
     pub loops: Region
+    // W3-2: direct call targets (candidate function entries) and shadow return stack.
+    pub fns: Region
+    pub shadow: Region
 }
 
 pub fn Runtime.open() -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
@@ -128,6 +135,23 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
         Cache.close(cache)
         return .None
     }
+    let .Some(fns) = alloc_data(FN_CAND_CAP * 8) else {
+        free_region(loops)
+        free_region(pending)
+        Ibtc.close(ibtc)
+        Meta.close(meta)
+        Cache.close(cache)
+        return .None
+    }
+    let .Some(shadow) = alloc_data(SHADOW_BYTES) else {
+        free_region(fns)
+        free_region(loops)
+        free_region(pending)
+        Ibtc.close(ibtc)
+        Meta.close(meta)
+        Cache.close(cache)
+        return .None
+    }
     match install_stubs(mut cache, ibtc) {
         .Some(stubs) => .Some(Runtime {
             cache: cache
@@ -142,8 +166,12 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
             ibtc_stub_pc: stubs.ibtc_pc
             pending: pending
             loops: loops
+            fns: fns
+            shadow: shadow
         })
         .None => {
+            free_region(shadow)
+            free_region(fns)
             free_region(loops)
             free_region(pending)
             Ibtc.close(ibtc)
@@ -303,6 +331,36 @@ priv fn loop_add(rt: Runtime, target: u64) needs { std.Unsafe } {
     }
 }
 
+/// W3-2: record a direct call target as a candidate function entry.
+priv fn fn_add(rt: Runtime, target: u64) needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < FN_CAND_CAP {
+        let v = read_u64(rt.fns, i * 8)
+        if v == target {
+            return
+        }
+        if v == 0 {
+            write_u64(rt.fns, i * 8, target)
+            return
+        }
+        i += 1
+    }
+}
+
+/// W3-2: innermost candidate function entry at or below `rip` (0 when none).
+priv fn fn_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
+    let best: u64 = 0
+    let i: u64 = 0
+    while i < FN_CAND_CAP {
+        let v = read_u64(rt.fns, i * 8)
+        if v != 0 && v <= rip && v > best {
+            best = v
+        }
+        i += 1
+    }
+    best
+}
+
 /// W2-9: innermost candidate loop header at or below `rip` (0 when none).
 priv fn loop_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
     let best: u64 = 0
@@ -377,6 +435,9 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
     }
     if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < blk.guest_rip {
         loop_add(rt, tgt)
+    }
+    if ek == END_CALL && tgt != 0 {
+        fn_add(rt, tgt)
     }
     let fall: u64 = match blk.end {
         .Branch(_, f) => f
@@ -479,8 +540,61 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
     T2Pick { pick: pick, has_loop: pick_loop, code_len: finfo.code_len }
 }
 
+/// W3-2: compile the candidate function containing `rip` into one region. Returns the
+/// emitted code length (0 when the function does not fit the fixed CFG limits).
+priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> u64
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    let raw: [u8; 1024] = [0; 1024]
+    let got: u64 = 0
+    let src: [u8] = raw[0..0]
+    if has_code {
+        if fstart < base_rip || fstart >= base_rip + code.len() {
+            return 0
+        }
+        src = code[fstart - base_rip..code.len()]
+        got = std.num.min(src.len(), 1024u64)
+    } else {
+        let page_left = 4096 - (fstart & 4095)
+        let n = std.num.min(page_left, 1024u64)
+        if n < 4 {
+            return 0
+        }
+        got = read_bytes_upto(fstart, mut raw, n)
+        src = raw[0..got]
+    }
+    if got < 4 {
+        return 0
+    }
+    let info = lysis.opt.codegen.compile_fn(src, fstart, shadow_base, shadow_limit, mut buf)
+    if !info.ok || info.code_len < 16 || info.code_len > 4096 {
+        return 0
+    }
+    info.code_len
+}
+
 priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
+    // W3-2: prefer a whole-function region when the hot block lies inside a known call target.
+    let fstart = fn_pick(rt, rip)
+    if fstart != 0 {
+        match rt.meta.find_slot(fstart) {
+            .Some(fs) => {
+                if rt.meta.host_pc(fs) != 0 && !rt.meta.is_t2(fs) {
+                    let flen = scan_fn_region(fstart, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, mut buf)
+                    if flen != 0 {
+                        return install_tier2(mut rt, fs, flen, buf)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    // W3-2: also try compiling the reachable region rooted at the hot block itself
+    // (covers the loop plus its straight-line post-loop blocks in one region).
+    let rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, mut buf)
+    if rlen != 0 {
+        return install_tier2(mut rt, slot, rlen, buf)
+    }
     // First try the block itself; if that yields a loop region, promote it.
     let p1 = scan_region(rip, has_code, code, base_rip, mut buf)
     if p1.pick != 0 && p1.has_loop {
@@ -544,6 +658,8 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
 }
 
 pub fn Runtime.close(rt: Runtime) needs { lysis.ffi.Libc } {
+    free_region(rt.shadow)
+    free_region(rt.fns)
     free_region(rt.loops)
     free_region(rt.pending)
     Ibtc.close(rt.ibtc)

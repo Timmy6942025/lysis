@@ -114,6 +114,14 @@ priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
                     return true
                 }
             }
+            .Mem(m) => {
+                if m.has_base && lysis.isa.x86.XReg.code(m.base) == r {
+                    return true
+                }
+                if m.has_index && lysis.isa.x86.XReg.code(m.index) == r {
+                    return true
+                }
+            }
             _ => {}
         }
         k += 1
@@ -135,6 +143,18 @@ priv fn subst_reads(mut i: lysis.ir.Insn, from: u64, to: u64) -> bool {
                     i.ops[k] = .Reg(tr)
                     changed = true
                 }
+            }
+            .Mem(m) => {
+                let mm = m
+                if mm.has_base && lysis.isa.x86.XReg.code(mm.base) == from {
+                    mm.base = tr
+                    changed = true
+                }
+                if mm.has_index && lysis.isa.x86.XReg.code(mm.index) == from {
+                    mm.index = tr
+                    changed = true
+                }
+                i.ops[k] = .Mem(mm)
             }
             _ => {}
         }
@@ -572,10 +592,33 @@ priv fn clear_mem(mut has: [bool; 8], mut n: u64) {
 // Register coalescing (copy propagation)
 // ---------------------------------------------------------------------------
 
+priv fn has_vector_ops(cfg: lysis.opt.ir.Cfg, b: u64) -> bool {
+    let cnt = cfg.blocks[b].count
+    let i: u64 = 0
+    while i < cnt {
+        let n = cfg.blocks[b].insns[i].insn.nops.to_u64()
+        let k: u64 = 0
+        while k < n {
+            match cfg.blocks[b].insns[i].insn.ops[k] {
+                .Xmm(_) => { return true }
+                .Ymm(_) => { return true }
+                _ => {}
+            }
+            k += 1
+        }
+        i += 1
+    }
+    false
+}
+
 pub fn coalesce(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
     let b: u64 = 0
     while b < cfg.nblocks {
         let cnt = cfg.blocks[b].count
+        if has_vector_ops(cfg, b) {
+            b += 1
+            continue
+        }
         let i: u64 = 0
         while i < cnt {
             if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
