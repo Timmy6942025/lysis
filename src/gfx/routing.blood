@@ -1,0 +1,136 @@
+/// DirectX module routing table: a requested Windows DLL name maps to the implementation that
+/// serves it (DXVK, VKD3D-Proton, our MoltenVK thunk layer, or Wine's `d3dcompiler_47`).
+namespace lysis.gfx.routing
+
+/// Who implements a routed module.
+@derive(Copy, Eq)
+pub enum Provider {
+    /// DXVK x86-64 PE (phase 1: guest under the DBT) or native arm64 build (phase 2).
+    Dxvk
+    /// VKD3D-Proton (`d3d12.dll` loader + `d3d12core.dll`).
+    Vkd3d
+    /// Our own `vulkan-1.dll`: exports the Vulkan dispatch table, thunks to MoltenVK.
+    Thunk
+    /// Wine's `d3dcompiler_47.dll` (guest PE, CPU-only).
+    D3dCompiler
+}
+
+const MODULES: [str; 10] = [
+    "d3d8.dll",
+    "d3d9.dll",
+    "d3d10core.dll",
+    "d3d11.dll",
+    "dxgi.dll",
+    "d3d12.dll",
+    "d3d12core.dll",
+    "vulkan-1.dll",
+    "d3dcompiler_47.dll",
+    "d3d9on12.dll",
+]
+
+const FILES: [str; 10] = [
+    "dxvk_d3d8.dll",
+    "dxvk_d3d9.dll",
+    "dxvk_d3d10core.dll",
+    "dxvk_d3d11.dll",
+    "dxvk_dxgi.dll",
+    "d3d12.dll",
+    "d3d12core.dll",
+    "vulkan-1.dll",
+    "d3dcompiler_47.dll",
+    "dxvk_d3d9.dll",
+]
+
+const PROVIDERS: [Provider; 10] = [
+    .Dxvk,
+    .Dxvk,
+    .Dxvk,
+    .Dxvk,
+    .Dxvk,
+    .Vkd3d,
+    .Vkd3d,
+    .Thunk,
+    .D3dCompiler,
+    .Dxvk,
+]
+
+const NATIVE: [str; 10] = [
+    "dxvk_d3d8.dylib",
+    "dxvk_d3d9.dylib",
+    "dxvk_d3d10core.dylib",
+    "dxvk_d3d11.dylib",
+    "dxvk_dxgi.dylib",
+    "vkd3d_proton_d3d12.dylib",
+    "vkd3d_proton_d3d12core.dylib",
+    "libMoltenVK.dylib",
+    "d3dcompiler_47.dylib",
+    "dxvk_d3d9.dylib",
+]
+
+pub fn count() -> u64 {
+    MODULES.len()
+}
+
+fn lower_byte(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' {
+        c + 32
+    } else {
+        c
+    }
+}
+
+fn eq_ignore_ascii_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if lower_byte(a.byte(i)) != lower_byte(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Module identity matching: ASCII case-insensitive and the trailing `.dll` may be omitted.
+fn same_module(input: str, module: str) -> bool {
+    if eq_ignore_ascii_case(input, module) {
+        return true
+    }
+    module.ends_with(".dll") && input.len() + 4 == module.len() && eq_ignore_ascii_case(input, module[..module.len() - 4])
+}
+
+/// Look up the route for a requested DLL name (`d3d11`, `D3D11.dll`, `dxgi.dll`, …).
+pub fn find(module: str) -> Option<u16> {
+    for i in 0..MODULES.len() {
+        if same_module(module, MODULES[i]) {
+            return .Some(i.to_u16())
+        }
+    }
+    .None
+}
+
+pub fn module_name(id: u16) -> str {
+    MODULES[id.to_u64()]
+}
+
+/// The file loaded to serve the module: beside the game EXE first, then `system32`.
+pub fn file_of(id: u16) -> str {
+    FILES[id.to_u64()]
+}
+
+pub fn provider_of(id: u16) -> Provider {
+    PROVIDERS[id.to_u64()]
+}
+
+/// Phase 2 native arm64 replacement for the module.
+pub fn native_of(id: u16) -> str {
+    NATIVE[id.to_u64()]
+}
+
+/// Convenience for import resolution: the file to map for `module`, if routed.
+pub fn implementation(module: str) -> Option<str> {
+    match find(module) {
+        .Some(id) => .Some(file_of(id)),
+        .None => .None,
+    }
+}

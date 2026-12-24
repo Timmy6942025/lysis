@@ -1,0 +1,240 @@
+namespace lysis.tests.gfx
+
+/// Emit the host-call thunk into a MAP_JIT page, load `state` into a `Cpu` (word 0 = target, words
+/// 1..9 = args) and branch to the native target; returns X0.
+fn invoke_host(target: u64, args: [u64; 8]) -> Option<u64> needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe } {
+    let .Some(code) = lysis.runtime.alloc_code(64) else { return .None }
+    let buf = lysis.emit.CodeBuf.new()
+    lysis.gfx.vulkan.emit_host_thunk(mut buf)
+    lysis.runtime.write_code_buf(code, 0, buf)
+    let cpu = lysis.runtime.Cpu.new()
+    lysis.runtime.Cpu.set_gpr(mut cpu, 0, target)
+    for i in 0..8 {
+        lysis.runtime.Cpu.set_gpr(mut cpu, i + 1, args[i])
+    }
+    let out = lysis.runtime.call_block(code, 0, mut cpu)
+    lysis.runtime.free_region(code)
+    .Some(out)
+}
+
+test "vk export table finds core entry points with the right call level" {
+    match lysis.gfx.vulkan.find("vkCreateInstance") {
+        .Some(id) => {
+            assert lysis.gfx.vulkan.name_of(id) == "vkCreateInstance"
+            assert lysis.gfx.vulkan.level_of(id) is .Global
+            assert lysis.gfx.vulkan.special_of(id) is .Pass
+        }
+        .None => assert false
+    }
+    match lysis.gfx.vulkan.find("vkCreateDevice") {
+        .Some(id) => assert lysis.gfx.vulkan.level_of(id) is .Instance
+        .None => assert false
+    }
+    match lysis.gfx.vulkan.find("vkQueueSubmit") {
+        .Some(id) => assert lysis.gfx.vulkan.level_of(id) is .Device
+        .None => assert false
+    }
+    assert lysis.gfx.vulkan.find("vkDefinitelyNotACall") is .None
+    assert lysis.gfx.vulkan.export_count() > 200
+}
+
+test "vk proc-address scope filtering" {
+    let .Some(create) = lysis.gfx.vulkan.find("vkCreateInstance") else { assert false; return }
+    let .Some(dev) = lysis.gfx.vulkan.find("vkCreateDevice") else { assert false; return }
+    let .Some(submit) = lysis.gfx.vulkan.find("vkQueueSubmit") else { assert false; return }
+    assert lysis.gfx.vulkan.proc_allowed(.GlobalOnly, create)
+    assert !lysis.gfx.vulkan.proc_allowed(.GlobalOnly, dev)
+    assert lysis.gfx.vulkan.proc_allowed(.Any, dev)
+    assert lysis.gfx.vulkan.proc_allowed(.Any, submit)
+    assert lysis.gfx.vulkan.proc_allowed(.DeviceOnly, submit)
+    assert !lysis.gfx.vulkan.proc_allowed(.DeviceOnly, dev)
+}
+
+test "win32 surface is translated to metal surface" {
+    assert lysis.gfx.vulkan.translated_to("vkCreateWin32SurfaceKHR") == "vkCreateMetalSurfaceEXT"
+    assert lysis.gfx.vulkan.translated_to("vkCreateInstance") == "vkCreateInstance"
+    let .Some(id) = lysis.gfx.vulkan.find("vkCreateWin32SurfaceKHR") else { assert false; return }
+    assert lysis.gfx.vulkan.special_of(id) is .Win32Surface
+    assert lysis.gfx.vulkan.translated_to(lysis.gfx.vulkan.name_of(id)) == "vkCreateMetalSurfaceEXT"
+}
+
+test "instance extension rewrite drops X11 and swaps win32 for metal" {
+    assert lysis.gfx.vulkan.rewrite_instance_extension("VK_KHR_win32_surface") is .Replace { with: "VK_EXT_metal_surface" }
+    assert lysis.gfx.vulkan.rewrite_instance_extension("VK_KHR_swapchain") is .Keep
+    assert lysis.gfx.vulkan.rewrite_instance_extension("VK_KHR_xlib_surface") is .Drop
+    assert lysis.gfx.vulkan.is_synthesized_instance_extension("VK_KHR_win32_surface")
+    assert !lysis.gfx.vulkan.is_synthesized_instance_extension("VK_KHR_surface")
+    assert lysis.gfx.vulkan.portability_flags(0) == 1
+    assert lysis.gfx.vulkan.portability_enabled(lysis.gfx.vulkan.portability_flags(4))
+}
+
+test "device extension filter removes unsupported families" {
+    assert lysis.gfx.vulkan.device_extension_supported("VK_KHR_swapchain")
+    assert lysis.gfx.vulkan.device_extension_supported("VK_EXT_descriptor_indexing")
+    assert !lysis.gfx.vulkan.device_extension_supported("VK_EXT_mesh_shader")
+    assert !lysis.gfx.vulkan.device_extension_supported("VK_NV_mesh_shader")
+    assert !lysis.gfx.vulkan.device_extension_supported("VK_AMD_shader_info")
+    assert !lysis.gfx.vulkan.device_extension_supported("VK_KHR_ray_tracing_pipeline")
+}
+
+test "metal surface plan carries the CAMetalLayer pointer" {
+    let p = lysis.gfx.vulkan.plan_win32_surface(0x1234, 0xABCD)
+    assert p.structure_type == 1000217000
+    assert p.flags == 0
+    assert p.layer == 0xABCD
+    assert p.hwnd == 0x1234
+}
+
+test "moltenvk links and resolves every export" {
+    provide { std.sys.Host, std.mem.Arena, lysis.ffi.Libc } {
+        let .Some(lib) = lysis.gfx.vulkan.open_moltenvk() else { assert false; return }
+        assert lib.resolve(lysis.gfx.vulkan.find("vkCreateInstance") ?? 0) != 0
+        assert lib.resolve(lysis.gfx.vulkan.find("vkEnumerateInstanceExtensionProperties") ?? 0) != 0
+        for i in 0..lysis.gfx.vulkan.export_count() {
+            let id = i.to_u16()
+            match lysis.gfx.vulkan.special_of(id) {
+                .Win32Present => assert true,
+                _ => assert lib.resolve(id) != 0,
+            }
+        }
+    }
+}
+
+test "moltenvk enumerates instance extension properties through the host thunk" {
+    provide { std.sys.Host, std.mem.Arena, lysis.ffi.Libc } {
+        provide { std.Unsafe } {
+            provide { lysis.ffi.Jit } {
+            let .Some(lib) = lysis.gfx.vulkan.open_moltenvk() else { assert false; return }
+            let .Some(proc) = lysis.gfx.vulkan.resolve(lib, .GlobalOnly, "vkEnumerateInstanceExtensionProperties") else { assert false; return }
+            assert proc.host() != 0
+            let .Some(buf) = lysis.runtime.alloc_data(64) else { assert false; return }
+            lysis.runtime.write_u64(buf, 0, 0)
+            let args: [u64; 8] = [0, buf.base, 0, 0, 0, 0, 0, 0]
+            match invoke_host(proc.host(), args) {
+                .None => assert false,
+                .Some(rc) => {
+                    assert rc == 0
+                    assert lysis.runtime.read_u64(buf, 0) > 0
+                }
+            }
+            lysis.runtime.free_region(buf)
+            }
+        }
+    }
+}
+
+test "dll routing table maps DirectX modules to DXVK/VKD3D and our thunk" {
+    let .Some(d11) = lysis.gfx.routing.find("d3d11.dll") else { assert false; return }
+    assert lysis.gfx.routing.module_name(d11) == "d3d11.dll"
+    assert lysis.gfx.routing.file_of(d11) == "dxvk_d3d11.dll"
+    assert lysis.gfx.routing.provider_of(d11) is .Dxvk
+    assert lysis.gfx.routing.native_of(d11) == "dxvk_d3d11.dylib"
+    assert lysis.gfx.routing.find("D3D11.DLL") == .Some(d11)
+    assert lysis.gfx.routing.find("d3d11") == .Some(d11)
+    assert lysis.gfx.routing.implementation("d3d11.dll") is .Some("dxvk_d3d11.dll")
+
+    let .Some(dxgi) = lysis.gfx.routing.find("dxgi.dll") else { assert false; return }
+    assert lysis.gfx.routing.file_of(dxgi) == "dxvk_dxgi.dll"
+    assert lysis.gfx.routing.find("DXGI") == .Some(dxgi)
+
+    let .Some(d3d9) = lysis.gfx.routing.find("d3d9.dll") else { assert false; return }
+    assert lysis.gfx.routing.file_of(d3d9) == "dxvk_d3d9.dll"
+    assert lysis.gfx.routing.provider_of(d3d9) is .Dxvk
+
+    let .Some(d12) = lysis.gfx.routing.find("d3d12.dll") else { assert false; return }
+    assert lysis.gfx.routing.file_of(d12) == "d3d12.dll"
+    assert lysis.gfx.routing.provider_of(d12) is .Vkd3d
+    let .Some(core) = lysis.gfx.routing.find("d3d12core.dll") else { assert false; return }
+    assert lysis.gfx.routing.provider_of(core) is .Vkd3d
+
+    let .Some(vk) = lysis.gfx.routing.find("VULKAN-1.DLL") else { assert false; return }
+    assert lysis.gfx.routing.provider_of(vk) is .Thunk
+    assert lysis.gfx.routing.native_of(vk) == "libMoltenVK.dylib"
+
+    assert lysis.gfx.routing.find("kernel32.dll") is .None
+    assert lysis.gfx.routing.count() == 10
+}
+
+test "dxgi COM vtable order and interface ids" {
+    assert lysis.gfx.dxgi.method_index(lysis.gfx.dxgi.IDXGIFACTORY_METHODS, "CreateSwapChain") is .Some(lysis.gfx.dxgi.IDXGIFACTORY_CREATE_SWAPCHAIN)
+    assert lysis.gfx.dxgi.IDXGIFACTORY_METHODS.len() == 12
+    assert lysis.gfx.dxgi.method_index(lysis.gfx.dxgi.IDXGISWAPCHAIN_METHODS, "Present") is .Some(lysis.gfx.dxgi.IDXGISWAPCHAIN_PRESENT)
+    assert lysis.gfx.dxgi.method_index(lysis.gfx.dxgi.IDXGISWAPCHAIN_METHODS, "GetBuffer") is .Some(lysis.gfx.dxgi.IDXGISWAPCHAIN_GET_BUFFER)
+    assert lysis.gfx.dxgi.method_index(lysis.gfx.dxgi.IDXGISWAPCHAIN_METHODS, "ResizeBuffers") is .Some(lysis.gfx.dxgi.IDXGISWAPCHAIN_RESIZE_BUFFERS)
+    assert lysis.gfx.dxgi.IDXGISWAPCHAIN_METHODS.len() == 15
+    assert lysis.gfx.dxgi.IDXGIADAPTER_METHODS.len() == 10
+    assert lysis.gfx.dxgi.method_index(lysis.gfx.dxgi.IDXGIADAPTER_METHODS, "EnumOutputs") is .Some(7)
+
+    let f1 = lysis.gfx.dxgi.iid_idxgi_factory1().to_bytes()
+    assert f1[0] == 0x78 && f1[1] == 0xae && f1[2] == 0x0a && f1[3] == 0x77
+    assert f1[4] == 0x6f && f1[5] == 0xf2 && f1[6] == 0xba && f1[7] == 0x4d
+    assert f1[8] == 0xa8 && f1[9] == 0x29 && f1[10] == 0x25 && f1[11] == 0x3c
+    assert f1[12] == 0x83 && f1[13] == 0xd1 && f1[14] == 0xb3 && f1[15] == 0x87
+}
+
+test "dxgi minimal factory and swapchain surface" {
+    let factory = lysis.gfx.dxgi.Factory.create(.V1)
+    assert factory.version() is .V1
+    let desc = lysis.gfx.dxgi.SwapchainDesc.new(0x2000, 800, 600, lysis.gfx.dxgi.DXGI_FORMAT_B8G8R8A8_UNORM)
+    let .Some(chain) = factory.create_swapchain(desc) else { assert false; return }
+    assert chain.width() == 800 && chain.height() == 600
+    assert chain.image_count() == 2
+    assert chain.hwnd() == 0x2000
+    assert chain.present() == lysis.gfx.dxgi.S_OK
+    assert chain.present() == lysis.gfx.dxgi.S_OK
+    assert chain.present_count() == 2
+    assert chain.resize(1024, 768) == lysis.gfx.dxgi.S_OK
+    assert chain.width() == 1024 && chain.height() == 768
+    assert chain.resize_count() == 1
+    assert chain.resize(0, 768) == lysis.gfx.dxgi.DXGI_ERROR_INVALID_CALL
+    chain.mark_out_of_date()
+    assert chain.state() is .OutOfDate
+    assert chain.present() == lysis.gfx.dxgi.DXGI_ERROR_INVALID_CALL
+    assert chain.resize(640, 480) == lysis.gfx.dxgi.S_OK
+    assert chain.present() == lysis.gfx.dxgi.S_OK
+    assert chain.present_count() == 3
+
+    let bad = lysis.gfx.dxgi.SwapchainDesc { buffer_count: 0, ..desc }
+    assert factory.create_swapchain(bad) is .None
+    assert lysis.gfx.dxgi.failed(lysis.gfx.dxgi.S_OK) == false
+    assert lysis.gfx.dxgi.failed(lysis.gfx.dxgi.DXGI_ERROR_DEVICE_REMOVED)
+}
+
+test "d3d11 exports, feature levels and device vtable" {
+    assert lysis.gfx.d3d11.EXPORTS[0] == "D3D11CreateDevice"
+    assert lysis.gfx.d3d11.EXPORTS[1] == "D3D11CreateDeviceAndSwapChain"
+    assert lysis.gfx.d3d11.device_method("CreateBuffer") is .Some(3)
+    assert lysis.gfx.d3d11.device_method("GetFeatureLevel") is .Some(lysis.gfx.d3d11.ID3D11DEVICE_GET_FEATURE_LEVEL)
+    assert lysis.gfx.d3d11.device_method("GetExceptionMode") is .Some(42)
+    assert lysis.gfx.d3d11.device_method("NoSuchMethod") is .None
+    assert lysis.gfx.d3d11.is_feature_level(lysis.gfx.d3d11.D3D_FEATURE_LEVEL_11_0)
+    assert !lysis.gfx.d3d11.is_feature_level(0x1234)
+    assert lysis.gfx.d3d11.implemented_by() == "dxvk_d3d11.dll"
+}
+
+test "d3d12 exports, iids and device vtable" {
+    assert lysis.gfx.d3d12.EXPORTS[0] == "D3D12CreateDevice"
+    assert lysis.gfx.d3d12.MODULES[0] == "d3d12.dll" && lysis.gfx.d3d12.MODULES[1] == "d3d12core.dll"
+    assert lysis.gfx.d3d12.device_method("CreateCommandQueue") is .Some(lysis.gfx.d3d12.ID3D12DEVICE_CREATE_COMMAND_QUEUE)
+    assert lysis.gfx.d3d12.device_method("CreateCommandList") is .Some(lysis.gfx.d3d12.ID3D12DEVICE_CREATE_COMMAND_LIST)
+    assert lysis.gfx.d3d12.device_method("CreateFence") is .Some(lysis.gfx.d3d12.ID3D12DEVICE_CREATE_FENCE)
+    assert lysis.gfx.d3d12.device_method("GetAdapterLuid") is .Some(43)
+    let b = lysis.gfx.d3d12.iid_id3d12_device().to_bytes()
+    assert b[0] == 0xf1 && b[1] == 0x19 && b[2] == 0x98 && b[3] == 0x18
+    assert b[15] == 0xf7
+    assert lysis.gfx.d3d12.implemented_by() == "d3d12.dll"
+}
+
+test "d3d9 exports, vtables and present parameters" {
+    assert lysis.gfx.d3d9.EXPORTS[0] == "Direct3DCreate9"
+    assert lysis.gfx.d3d9.EXPORTS[1] == "Direct3DCreate9Ex"
+    assert lysis.gfx.d3d9.method_index(lysis.gfx.d3d9.IDIRECT3D9_METHODS, "CreateDevice") is .Some(lysis.gfx.d3d9.IDIRECT3D9_CREATE_DEVICE)
+    assert lysis.gfx.d3d9.method_index(lysis.gfx.d3d9.IDIRECT3DDEVICE9_METHODS, "Present") is .Some(lysis.gfx.d3d9.IDIRECT3DDEVICE9_PRESENT)
+    assert lysis.gfx.d3d9.method_index(lysis.gfx.d3d9.IDIRECT3DDEVICE9_METHODS, "Reset") is .Some(lysis.gfx.d3d9.IDIRECT3DDEVICE9_RESET)
+    let pp = lysis.gfx.d3d9.PresentParameters.windowed_default(0x3000, 640, 480)
+    assert pp.valid()
+    assert pp.back_buffer_format == lysis.gfx.d3d9.D3DFMT_X8R8G8B8
+    assert pp.swap_effect == lysis.gfx.d3d9.D3DSWAPEFFECT_DISCARD
+    assert !lysis.gfx.d3d9.PresentParameters.windowed_default(0, 640, 480).valid()
+    assert lysis.gfx.d3d9.implemented_by() == "dxvk_d3d9.dll"
+}

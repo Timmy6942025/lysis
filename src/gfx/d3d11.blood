@@ -1,0 +1,118 @@
+/// Direct3D 11 module: exports, feature levels, and the `ID3D11Device` vtable order used by the
+/// COM proxy plan. The implementation is DXVK's `d3d11.dll` (routed as `dxvk_d3d11.dll`).
+namespace lysis.gfx.d3d11
+
+/// `d3d11.dll` exports (`D3D11CreateDevice`, `D3D11CreateDeviceAndSwapChain`).
+pub const EXPORTS: [str; 2] = [
+    "D3D11CreateDevice",
+    "D3D11CreateDeviceAndSwapChain",
+]
+
+/// `D3D_DRIVER_TYPE`.
+pub const D3D_DRIVER_TYPE_HARDWARE: u32 = 1
+pub const D3D_DRIVER_TYPE_REFERENCE: u32 = 2
+pub const D3D_DRIVER_TYPE_NULL: u32 = 3
+pub const D3D_DRIVER_TYPE_WARP: u32 = 5
+
+/// `D3D11_CREATE_DEVICE_FLAG`.
+pub const D3D11_CREATE_DEVICE_SINGLETHREADED: u32 = 0x1
+pub const D3D11_CREATE_DEVICE_DEBUG: u32 = 0x2
+pub const D3D11_CREATE_DEVICE_BGRA_SUPPORT: u32 = 0x20
+pub const D3D11_CREATE_DEVICE_DEBUGGABLE: u32 = 0x40
+pub const D3D11_CREATE_DEVICE_PREVENT_THREADING: u32 = 0x80
+
+/// `D3D_FEATURE_LEVEL`.
+pub const D3D_FEATURE_LEVEL_9_1: u32 = 0x9100
+pub const D3D_FEATURE_LEVEL_9_2: u32 = 0x9200
+pub const D3D_FEATURE_LEVEL_9_3: u32 = 0x9300
+pub const D3D_FEATURE_LEVEL_10_0: u32 = 0xA000
+pub const D3D_FEATURE_LEVEL_10_1: u32 = 0xA100
+pub const D3D_FEATURE_LEVEL_11_0: u32 = 0xB000
+pub const D3D_FEATURE_LEVEL_11_1: u32 = 0xB100
+pub const D3D_FEATURE_LEVEL_12_0: u32 = 0xC000
+pub const D3D_FEATURE_LEVEL_12_1: u32 = 0xC100
+
+/// Feature levels MoltenVK's Vulkan 1.3 device can serve through DXVK, in descending order.
+pub const FEATURE_LEVELS: [u32; 6] = [
+    D3D_FEATURE_LEVEL_11_1,
+    D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_9_3,
+    D3D_FEATURE_LEVEL_9_1,
+]
+
+pub fn is_feature_level(level: u32) -> bool {
+    level == D3D_FEATURE_LEVEL_9_1
+        || level == D3D_FEATURE_LEVEL_9_2
+        || level == D3D_FEATURE_LEVEL_9_3
+        || level == D3D_FEATURE_LEVEL_10_0
+        || level == D3D_FEATURE_LEVEL_10_1
+        || level == D3D_FEATURE_LEVEL_11_0
+        || level == D3D_FEATURE_LEVEL_11_1
+        || level == D3D_FEATURE_LEVEL_12_0
+        || level == D3D_FEATURE_LEVEL_12_1
+}
+
+/// `ID3D11Device` vtable order: `IUnknown` then the device methods.
+pub const ID3D11DEVICE_METHODS: [str; 43] = [
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "CreateBuffer",
+    "CreateTexture1D",
+    "CreateTexture2D",
+    "CreateTexture3D",
+    "CreateShaderResourceView",
+    "CreateUnorderedAccessView",
+    "CreateRenderTargetView",
+    "CreateDepthStencilView",
+    "CreateInputLayout",
+    "CreateVertexShader",
+    "CreateGeometryShader",
+    "CreateGeometryShaderWithStreamOutput",
+    "CreatePixelShader",
+    "CreateHullShader",
+    "CreateDomainShader",
+    "CreateComputeShader",
+    "CreateClassLinkage",
+    "CreateBlendState",
+    "CreateDepthStencilState",
+    "CreateRasterizerState",
+    "CreateSamplerState",
+    "CreateQuery",
+    "CreatePredicate",
+    "CreateCounter",
+    "CreateDeferredContext",
+    "OpenSharedResource",
+    "CheckFormatSupport",
+    "CheckMultisampleQualityLevels",
+    "CheckCounterInfo",
+    "CheckCounter",
+    "CheckCreateDeferredContext",
+    "GetPrivateData",
+    "SetPrivateData",
+    "SetPrivateDataInterface",
+    "GetFeatureLevel",
+    "GetCreationFlags",
+    "GetDeviceRemovedReason",
+    "GetImmediateContext",
+    "SetExceptionMode",
+    "GetExceptionMode",
+]
+
+pub fn device_method(name: str) -> Option<u16> {
+    for i in 0..ID3D11DEVICE_METHODS.len() {
+        if ID3D11DEVICE_METHODS[i] == name {
+            return .Some(i.to_u16())
+        }
+    }
+    .None
+}
+
+pub const ID3D11DEVICE_GET_FEATURE_LEVEL: u16 = 37
+
+/// The routed `d3d11.dll` export requested by the guest is served by DXVK's `dxvk_d3d11.dll`.
+pub fn implemented_by() -> str {
+    lysis.gfx.routing.file_of(lysis.gfx.routing.find("d3d11.dll") ?? 0)
+}

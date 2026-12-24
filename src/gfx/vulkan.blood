@@ -1,0 +1,1246 @@
+/// Vulkan routing: guest x86-64 `vulkan-1.dll` → native ARM64 MoltenVK (`libMoltenVK.dylib`).
+///
+/// The guest sees an export table of Vulkan entry points. Each entry carries its guest name,
+/// the MoltenVK symbol to `dlsym`, its Vulkan call level (used to filter `vkGetInstanceProcAddr`
+/// and `vkGetDeviceProcAddr` results per the spec), and any routing special case. Windows-only
+/// WSI names are translated (`vkCreateWin32SurfaceKHR` → `vkCreateMetalSurfaceEXT`).
+namespace lysis.gfx.vulkan
+
+/// Vulkan result codes the routing layer inspects.
+pub const VK_SUCCESS: i32 = 0
+pub const VK_INCOMPLETE: i32 = 5
+pub const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1
+pub const VK_ERROR_OUT_OF_DEVICE_MEMORY: i32 = -2
+pub const VK_ERROR_INITIALIZATION_FAILED: i32 = -3
+pub const VK_ERROR_DEVICE_LOST: i32 = -4
+pub const VK_ERROR_MEMORY_MAP_FAILED: i32 = -5
+pub const VK_ERROR_LAYER_NOT_PRESENT: i32 = -6
+pub const VK_ERROR_EXTENSION_NOT_PRESENT: i32 = -7
+pub const VK_ERROR_FEATURE_NOT_PRESENT: i32 = -8
+pub const VK_ERROR_INCOMPATIBLE_DRIVER: i32 = -9
+pub const VK_ERROR_TOO_MANY_OBJECTS: i32 = -10
+pub const VK_ERROR_FORMAT_NOT_SUPPORTED: i32 = -11
+pub const VK_ERROR_SURFACE_LOST_KHR: i32 = -1000000000
+pub const VK_ERROR_NATIVE_WINDOW_IN_USE_KHR: i32 = -1000000001
+pub const VK_ERROR_OUT_OF_DATE_KHR: i32 = -1000001004
+pub const VK_SUBOPTIMAL_KHR: i32 = 1000001003
+
+/// `VkInstanceCreateFlagBits`: bit added to `VkInstanceCreateInfo::flags` on MoltenVK.
+pub const INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR: u32 = 1
+/// `VkStructureType` for `VkMetalSurfaceCreateInfoEXT`.
+pub const STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT: u32 = 1000217000
+/// `VkStructureType` for `VkWin32SurfaceCreateInfoKHR`.
+pub const STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR: u32 = 1000009000
+
+pub const EXT_SURFACE: str = "VK_KHR_surface"
+pub const EXT_WIN32_SURFACE: str = "VK_KHR_win32_surface"
+pub const EXT_METAL_SURFACE: str = "VK_EXT_metal_surface"
+pub const EXT_PORTABILITY_ENUMERATION: str = "VK_KHR_portability_enumeration"
+pub const EXT_PORTABILITY_SUBSET: str = "VK_KHR_portability_subset"
+pub const EXT_SWAPCHAIN: str = "VK_KHR_swapchain"
+
+/// Vulkan call level of an entry point (drives proc-address filtering).
+@derive(Copy, Eq)
+pub enum ProcLevel {
+    Global
+    Instance
+    Device
+}
+
+/// Special routing for an entry point the thunk layer must intercept or rewrite.
+@derive(Copy, Eq)
+pub enum Special {
+    /// Forward straight to the MoltenVK symbol.
+    Pass
+    /// `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`: our dispatch answers, not MoltenVK's.
+    ProcAddr
+    /// `vkCreateWin32SurfaceKHR`: the thunk translates to a Metal surface creation.
+    Win32Surface
+    /// `vkGetPhysicalDeviceWin32PresentationSupportKHR`: answered true (Metal presents on every queue).
+    Win32Present
+}
+
+/// What a proc-address query is allowed to return (the `vkGetInstanceProcAddr(instance, name)`
+/// contract).
+@derive(Copy, Eq)
+pub enum ProcScope {
+    /// `vkGetInstanceProcAddr(NULL, name)`: global commands only.
+    GlobalOnly
+    /// `vkGetInstanceProcAddr(instance, name)`: every command.
+    Any
+    /// `vkGetDeviceProcAddr(device, name)`: device commands only.
+    DeviceOnly
+}
+
+/// Which instance extension names survive the Windows → Metal rewrite.
+@derive(Eq)
+pub enum ExtensionAction {
+    Keep
+    Replace { with: str }
+    Drop
+}
+
+const NAMES: [str; 229] = [
+    "vkCreateInstance",
+    "vkEnumerateInstanceExtensionProperties",
+    "vkEnumerateInstanceLayerProperties",
+    "vkEnumerateInstanceVersion",
+    "vkGetInstanceProcAddr",
+    "vkDestroyInstance",
+    "vkCreateDebugUtilsMessengerEXT",
+    "vkDestroyDebugUtilsMessengerEXT",
+    "vkSubmitDebugUtilsMessageEXT",
+    "vkEnumeratePhysicalDevices",
+    "vkEnumeratePhysicalDeviceGroups",
+    "vkGetPhysicalDeviceFeatures",
+    "vkGetPhysicalDeviceFeatures2",
+    "vkGetPhysicalDeviceFormatProperties",
+    "vkGetPhysicalDeviceFormatProperties2",
+    "vkGetPhysicalDeviceImageFormatProperties",
+    "vkGetPhysicalDeviceImageFormatProperties2",
+    "vkGetPhysicalDeviceProperties",
+    "vkGetPhysicalDeviceProperties2",
+    "vkGetPhysicalDeviceQueueFamilyProperties",
+    "vkGetPhysicalDeviceQueueFamilyProperties2",
+    "vkGetPhysicalDeviceMemoryProperties",
+    "vkGetPhysicalDeviceMemoryProperties2",
+    "vkGetPhysicalDeviceSparseImageFormatProperties",
+    "vkGetPhysicalDeviceSparseImageFormatProperties2",
+    "vkGetPhysicalDeviceExternalBufferProperties",
+    "vkGetPhysicalDeviceExternalSemaphoreProperties",
+    "vkGetPhysicalDeviceExternalFenceProperties",
+    "vkGetPhysicalDeviceSurfaceSupportKHR",
+    "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+    "vkGetPhysicalDeviceSurfaceFormatsKHR",
+    "vkGetPhysicalDeviceSurfacePresentModesKHR",
+    "vkGetPhysicalDeviceSurfaceCapabilities2KHR",
+    "vkGetPhysicalDeviceSurfaceFormats2KHR",
+    "vkGetPhysicalDeviceWin32PresentationSupportKHR",
+    "vkGetPhysicalDeviceToolProperties",
+    "vkCreateDevice",
+    "vkCreateWin32SurfaceKHR",
+    "vkDestroySurfaceKHR",
+    "vkCreateMetalSurfaceEXT",
+    "vkGetDeviceProcAddr",
+    "vkDestroyDevice",
+    "vkGetDeviceQueue",
+    "vkGetDeviceQueue2",
+    "vkDeviceWaitIdle",
+    "vkQueueSubmit",
+    "vkQueueSubmit2",
+    "vkQueueSubmit2KHR",
+    "vkQueueWaitIdle",
+    "vkQueuePresentKHR",
+    "vkQueueBindSparse",
+    "vkQueueBeginDebugUtilsLabelEXT",
+    "vkQueueEndDebugUtilsLabelEXT",
+    "vkQueueInsertDebugUtilsLabelEXT",
+    "vkCreateSwapchainKHR",
+    "vkDestroySwapchainKHR",
+    "vkGetSwapchainImagesKHR",
+    "vkAcquireNextImageKHR",
+    "vkAcquireNextImage2KHR",
+    "vkGetDeviceGroupPresentCapabilitiesKHR",
+    "vkGetDeviceGroupSurfacePresentModesKHR",
+    "vkWaitForPresentKHR",
+    "vkCreateFence",
+    "vkDestroyFence",
+    "vkResetFences",
+    "vkGetFenceStatus",
+    "vkWaitForFences",
+    "vkCreateSemaphore",
+    "vkDestroySemaphore",
+    "vkGetSemaphoreCounterValue",
+    "vkGetSemaphoreCounterValueKHR",
+    "vkWaitSemaphores",
+    "vkWaitSemaphoresKHR",
+    "vkSignalSemaphore",
+    "vkSignalSemaphoreKHR",
+    "vkCreateEvent",
+    "vkDestroyEvent",
+    "vkGetEventStatus",
+    "vkSetEvent",
+    "vkResetEvent",
+    "vkCreateQueryPool",
+    "vkDestroyQueryPool",
+    "vkGetQueryPoolResults",
+    "vkAllocateMemory",
+    "vkFreeMemory",
+    "vkMapMemory",
+    "vkUnmapMemory",
+    "vkFlushMappedMemoryRanges",
+    "vkInvalidateMappedMemoryRanges",
+    "vkGetDeviceMemoryCommitment",
+    "vkGetDeviceGroupPeerMemoryFeatures",
+    "vkCreateBuffer",
+    "vkDestroyBuffer",
+    "vkGetBufferMemoryRequirements",
+    "vkGetBufferMemoryRequirements2",
+    "vkBindBufferMemory",
+    "vkBindBufferMemory2",
+    "vkGetBufferDeviceAddress",
+    "vkGetBufferDeviceAddressKHR",
+    "vkGetBufferOpaqueCaptureAddress",
+    "vkGetBufferOpaqueCaptureAddressKHR",
+    "vkGetDeviceBufferMemoryRequirements",
+    "vkCreateImage",
+    "vkDestroyImage",
+    "vkGetImageMemoryRequirements",
+    "vkGetImageMemoryRequirements2",
+    "vkBindImageMemory",
+    "vkBindImageMemory2",
+    "vkGetImageSubresourceLayout",
+    "vkGetImageSubresourceLayout2",
+    "vkGetImageSubresourceLayout2KHR",
+    "vkGetDeviceImageMemoryRequirements",
+    "vkCreateImageView",
+    "vkDestroyImageView",
+    "vkCreateSampler",
+    "vkDestroySampler",
+    "vkCreateSamplerYcbcrConversion",
+    "vkDestroySamplerYcbcrConversion",
+    "vkCreateShaderModule",
+    "vkDestroyShaderModule",
+    "vkCreateGraphicsPipelines",
+    "vkCreateComputePipelines",
+    "vkDestroyPipeline",
+    "vkCreatePipelineLayout",
+    "vkDestroyPipelineLayout",
+    "vkCreatePipelineCache",
+    "vkDestroyPipelineCache",
+    "vkGetPipelineCacheData",
+    "vkMergePipelineCaches",
+    "vkCreateDescriptorSetLayout",
+    "vkDestroyDescriptorSetLayout",
+    "vkCreateDescriptorPool",
+    "vkDestroyDescriptorPool",
+    "vkResetDescriptorPool",
+    "vkAllocateDescriptorSets",
+    "vkFreeDescriptorSets",
+    "vkUpdateDescriptorSets",
+    "vkCreateDescriptorUpdateTemplate",
+    "vkDestroyDescriptorUpdateTemplate",
+    "vkUpdateDescriptorSetWithTemplate",
+    "vkCreateRenderPass",
+    "vkDestroyRenderPass",
+    "vkCreateRenderPass2",
+    "vkGetRenderAreaGranularity",
+    "vkCreateFramebuffer",
+    "vkDestroyFramebuffer",
+    "vkCreateCommandPool",
+    "vkDestroyCommandPool",
+    "vkResetCommandPool",
+    "vkAllocateCommandBuffers",
+    "vkFreeCommandBuffers",
+    "vkBeginCommandBuffer",
+    "vkEndCommandBuffer",
+    "vkResetCommandBuffer",
+    "vkCmdBeginRenderPass",
+    "vkCmdEndRenderPass",
+    "vkCmdBeginRenderPass2",
+    "vkCmdEndRenderPass2",
+    "vkCmdNextSubpass",
+    "vkCmdNextSubpass2",
+    "vkCmdBindPipeline",
+    "vkCmdSetViewport",
+    "vkCmdSetViewportWithCount",
+    "vkCmdSetScissor",
+    "vkCmdSetScissorWithCount",
+    "vkCmdSetLineWidth",
+    "vkCmdSetDepthBias",
+    "vkCmdSetBlendConstants",
+    "vkCmdSetDepthBounds",
+    "vkCmdSetStencilCompareMask",
+    "vkCmdSetStencilWriteMask",
+    "vkCmdSetStencilReference",
+    "vkCmdSetCullMode",
+    "vkCmdSetFrontFace",
+    "vkCmdSetPrimitiveTopology",
+    "vkCmdSetDepthTestEnable",
+    "vkCmdSetDepthWriteEnable",
+    "vkCmdSetDepthCompareOp",
+    "vkCmdSetStencilTestEnable",
+    "vkCmdSetStencilOp",
+    "vkCmdBindDescriptorSets",
+    "vkCmdBindIndexBuffer",
+    "vkCmdBindVertexBuffers",
+    "vkCmdBindVertexBuffers2",
+    "vkCmdDraw",
+    "vkCmdDrawIndexed",
+    "vkCmdDrawIndirect",
+    "vkCmdDrawIndexedIndirect",
+    "vkCmdDrawIndirectCount",
+    "vkCmdDrawIndexedIndirectCount",
+    "vkCmdDispatch",
+    "vkCmdDispatchIndirect",
+    "vkCmdCopyBuffer",
+    "vkCmdCopyImage",
+    "vkCmdBlitImage",
+    "vkCmdCopyBufferToImage",
+    "vkCmdCopyImageToBuffer",
+    "vkCmdUpdateBuffer",
+    "vkCmdFillBuffer",
+    "vkCmdClearColorImage",
+    "vkCmdClearDepthStencilImage",
+    "vkCmdClearAttachments",
+    "vkCmdResolveImage",
+    "vkCmdSetEvent",
+    "vkCmdResetEvent",
+    "vkCmdWaitEvents",
+    "vkCmdPipelineBarrier",
+    "vkCmdPipelineBarrier2",
+    "vkCmdPipelineBarrier2KHR",
+    "vkCmdSetEvent2",
+    "vkCmdResetEvent2",
+    "vkCmdWaitEvents2",
+    "vkCmdBeginQuery",
+    "vkCmdEndQuery",
+    "vkCmdResetQueryPool",
+    "vkCmdWriteTimestamp",
+    "vkCmdWriteTimestamp2",
+    "vkCmdCopyQueryPoolResults",
+    "vkCmdPushConstants",
+    "vkCmdExecuteCommands",
+    "vkCmdBeginDebugUtilsLabelEXT",
+    "vkCmdEndDebugUtilsLabelEXT",
+    "vkCmdInsertDebugUtilsLabelEXT",
+    "vkSetDebugUtilsObjectNameEXT",
+    "vkSetDebugUtilsObjectTagEXT",
+    "vkSetPrivateData",
+    "vkSetPrivateDataEXT",
+    "vkGetPrivateData",
+    "vkGetPrivateDataEXT",
+]
+
+const SYMS: [std.ffi.CStr; 229] = [
+    c"vkCreateInstance",
+    c"vkEnumerateInstanceExtensionProperties",
+    c"vkEnumerateInstanceLayerProperties",
+    c"vkEnumerateInstanceVersion",
+    c"vkGetInstanceProcAddr",
+    c"vkDestroyInstance",
+    c"vkCreateDebugUtilsMessengerEXT",
+    c"vkDestroyDebugUtilsMessengerEXT",
+    c"vkSubmitDebugUtilsMessageEXT",
+    c"vkEnumeratePhysicalDevices",
+    c"vkEnumeratePhysicalDeviceGroups",
+    c"vkGetPhysicalDeviceFeatures",
+    c"vkGetPhysicalDeviceFeatures2",
+    c"vkGetPhysicalDeviceFormatProperties",
+    c"vkGetPhysicalDeviceFormatProperties2",
+    c"vkGetPhysicalDeviceImageFormatProperties",
+    c"vkGetPhysicalDeviceImageFormatProperties2",
+    c"vkGetPhysicalDeviceProperties",
+    c"vkGetPhysicalDeviceProperties2",
+    c"vkGetPhysicalDeviceQueueFamilyProperties",
+    c"vkGetPhysicalDeviceQueueFamilyProperties2",
+    c"vkGetPhysicalDeviceMemoryProperties",
+    c"vkGetPhysicalDeviceMemoryProperties2",
+    c"vkGetPhysicalDeviceSparseImageFormatProperties",
+    c"vkGetPhysicalDeviceSparseImageFormatProperties2",
+    c"vkGetPhysicalDeviceExternalBufferProperties",
+    c"vkGetPhysicalDeviceExternalSemaphoreProperties",
+    c"vkGetPhysicalDeviceExternalFenceProperties",
+    c"vkGetPhysicalDeviceSurfaceSupportKHR",
+    c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+    c"vkGetPhysicalDeviceSurfaceFormatsKHR",
+    c"vkGetPhysicalDeviceSurfacePresentModesKHR",
+    c"vkGetPhysicalDeviceSurfaceCapabilities2KHR",
+    c"vkGetPhysicalDeviceSurfaceFormats2KHR",
+    c"",
+    c"vkGetPhysicalDeviceToolProperties",
+    c"vkCreateDevice",
+    c"vkCreateMetalSurfaceEXT",
+    c"vkDestroySurfaceKHR",
+    c"vkCreateMetalSurfaceEXT",
+    c"vkGetDeviceProcAddr",
+    c"vkDestroyDevice",
+    c"vkGetDeviceQueue",
+    c"vkGetDeviceQueue2",
+    c"vkDeviceWaitIdle",
+    c"vkQueueSubmit",
+    c"vkQueueSubmit2",
+    c"vkQueueSubmit2KHR",
+    c"vkQueueWaitIdle",
+    c"vkQueuePresentKHR",
+    c"vkQueueBindSparse",
+    c"vkQueueBeginDebugUtilsLabelEXT",
+    c"vkQueueEndDebugUtilsLabelEXT",
+    c"vkQueueInsertDebugUtilsLabelEXT",
+    c"vkCreateSwapchainKHR",
+    c"vkDestroySwapchainKHR",
+    c"vkGetSwapchainImagesKHR",
+    c"vkAcquireNextImageKHR",
+    c"vkAcquireNextImage2KHR",
+    c"vkGetDeviceGroupPresentCapabilitiesKHR",
+    c"vkGetDeviceGroupSurfacePresentModesKHR",
+    c"vkWaitForPresentKHR",
+    c"vkCreateFence",
+    c"vkDestroyFence",
+    c"vkResetFences",
+    c"vkGetFenceStatus",
+    c"vkWaitForFences",
+    c"vkCreateSemaphore",
+    c"vkDestroySemaphore",
+    c"vkGetSemaphoreCounterValue",
+    c"vkGetSemaphoreCounterValueKHR",
+    c"vkWaitSemaphores",
+    c"vkWaitSemaphoresKHR",
+    c"vkSignalSemaphore",
+    c"vkSignalSemaphoreKHR",
+    c"vkCreateEvent",
+    c"vkDestroyEvent",
+    c"vkGetEventStatus",
+    c"vkSetEvent",
+    c"vkResetEvent",
+    c"vkCreateQueryPool",
+    c"vkDestroyQueryPool",
+    c"vkGetQueryPoolResults",
+    c"vkAllocateMemory",
+    c"vkFreeMemory",
+    c"vkMapMemory",
+    c"vkUnmapMemory",
+    c"vkFlushMappedMemoryRanges",
+    c"vkInvalidateMappedMemoryRanges",
+    c"vkGetDeviceMemoryCommitment",
+    c"vkGetDeviceGroupPeerMemoryFeatures",
+    c"vkCreateBuffer",
+    c"vkDestroyBuffer",
+    c"vkGetBufferMemoryRequirements",
+    c"vkGetBufferMemoryRequirements2",
+    c"vkBindBufferMemory",
+    c"vkBindBufferMemory2",
+    c"vkGetBufferDeviceAddress",
+    c"vkGetBufferDeviceAddressKHR",
+    c"vkGetBufferOpaqueCaptureAddress",
+    c"vkGetBufferOpaqueCaptureAddressKHR",
+    c"vkGetDeviceBufferMemoryRequirements",
+    c"vkCreateImage",
+    c"vkDestroyImage",
+    c"vkGetImageMemoryRequirements",
+    c"vkGetImageMemoryRequirements2",
+    c"vkBindImageMemory",
+    c"vkBindImageMemory2",
+    c"vkGetImageSubresourceLayout",
+    c"vkGetImageSubresourceLayout2",
+    c"vkGetImageSubresourceLayout2KHR",
+    c"vkGetDeviceImageMemoryRequirements",
+    c"vkCreateImageView",
+    c"vkDestroyImageView",
+    c"vkCreateSampler",
+    c"vkDestroySampler",
+    c"vkCreateSamplerYcbcrConversion",
+    c"vkDestroySamplerYcbcrConversion",
+    c"vkCreateShaderModule",
+    c"vkDestroyShaderModule",
+    c"vkCreateGraphicsPipelines",
+    c"vkCreateComputePipelines",
+    c"vkDestroyPipeline",
+    c"vkCreatePipelineLayout",
+    c"vkDestroyPipelineLayout",
+    c"vkCreatePipelineCache",
+    c"vkDestroyPipelineCache",
+    c"vkGetPipelineCacheData",
+    c"vkMergePipelineCaches",
+    c"vkCreateDescriptorSetLayout",
+    c"vkDestroyDescriptorSetLayout",
+    c"vkCreateDescriptorPool",
+    c"vkDestroyDescriptorPool",
+    c"vkResetDescriptorPool",
+    c"vkAllocateDescriptorSets",
+    c"vkFreeDescriptorSets",
+    c"vkUpdateDescriptorSets",
+    c"vkCreateDescriptorUpdateTemplate",
+    c"vkDestroyDescriptorUpdateTemplate",
+    c"vkUpdateDescriptorSetWithTemplate",
+    c"vkCreateRenderPass",
+    c"vkDestroyRenderPass",
+    c"vkCreateRenderPass2",
+    c"vkGetRenderAreaGranularity",
+    c"vkCreateFramebuffer",
+    c"vkDestroyFramebuffer",
+    c"vkCreateCommandPool",
+    c"vkDestroyCommandPool",
+    c"vkResetCommandPool",
+    c"vkAllocateCommandBuffers",
+    c"vkFreeCommandBuffers",
+    c"vkBeginCommandBuffer",
+    c"vkEndCommandBuffer",
+    c"vkResetCommandBuffer",
+    c"vkCmdBeginRenderPass",
+    c"vkCmdEndRenderPass",
+    c"vkCmdBeginRenderPass2",
+    c"vkCmdEndRenderPass2",
+    c"vkCmdNextSubpass",
+    c"vkCmdNextSubpass2",
+    c"vkCmdBindPipeline",
+    c"vkCmdSetViewport",
+    c"vkCmdSetViewportWithCount",
+    c"vkCmdSetScissor",
+    c"vkCmdSetScissorWithCount",
+    c"vkCmdSetLineWidth",
+    c"vkCmdSetDepthBias",
+    c"vkCmdSetBlendConstants",
+    c"vkCmdSetDepthBounds",
+    c"vkCmdSetStencilCompareMask",
+    c"vkCmdSetStencilWriteMask",
+    c"vkCmdSetStencilReference",
+    c"vkCmdSetCullMode",
+    c"vkCmdSetFrontFace",
+    c"vkCmdSetPrimitiveTopology",
+    c"vkCmdSetDepthTestEnable",
+    c"vkCmdSetDepthWriteEnable",
+    c"vkCmdSetDepthCompareOp",
+    c"vkCmdSetStencilTestEnable",
+    c"vkCmdSetStencilOp",
+    c"vkCmdBindDescriptorSets",
+    c"vkCmdBindIndexBuffer",
+    c"vkCmdBindVertexBuffers",
+    c"vkCmdBindVertexBuffers2",
+    c"vkCmdDraw",
+    c"vkCmdDrawIndexed",
+    c"vkCmdDrawIndirect",
+    c"vkCmdDrawIndexedIndirect",
+    c"vkCmdDrawIndirectCount",
+    c"vkCmdDrawIndexedIndirectCount",
+    c"vkCmdDispatch",
+    c"vkCmdDispatchIndirect",
+    c"vkCmdCopyBuffer",
+    c"vkCmdCopyImage",
+    c"vkCmdBlitImage",
+    c"vkCmdCopyBufferToImage",
+    c"vkCmdCopyImageToBuffer",
+    c"vkCmdUpdateBuffer",
+    c"vkCmdFillBuffer",
+    c"vkCmdClearColorImage",
+    c"vkCmdClearDepthStencilImage",
+    c"vkCmdClearAttachments",
+    c"vkCmdResolveImage",
+    c"vkCmdSetEvent",
+    c"vkCmdResetEvent",
+    c"vkCmdWaitEvents",
+    c"vkCmdPipelineBarrier",
+    c"vkCmdPipelineBarrier2",
+    c"vkCmdPipelineBarrier2KHR",
+    c"vkCmdSetEvent2",
+    c"vkCmdResetEvent2",
+    c"vkCmdWaitEvents2",
+    c"vkCmdBeginQuery",
+    c"vkCmdEndQuery",
+    c"vkCmdResetQueryPool",
+    c"vkCmdWriteTimestamp",
+    c"vkCmdWriteTimestamp2",
+    c"vkCmdCopyQueryPoolResults",
+    c"vkCmdPushConstants",
+    c"vkCmdExecuteCommands",
+    c"vkCmdBeginDebugUtilsLabelEXT",
+    c"vkCmdEndDebugUtilsLabelEXT",
+    c"vkCmdInsertDebugUtilsLabelEXT",
+    c"vkSetDebugUtilsObjectNameEXT",
+    c"vkSetDebugUtilsObjectTagEXT",
+    c"vkSetPrivateData",
+    c"vkSetPrivateDataEXT",
+    c"vkGetPrivateData",
+    c"vkGetPrivateDataEXT",
+]
+
+const LEVELS: [ProcLevel; 229] = [
+    .Global,
+    .Global,
+    .Global,
+    .Global,
+    .Global,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Instance,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+    .Device,
+]
+
+const SPECIALS: [Special; 229] = [
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .ProcAddr,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Win32Present,
+    .Pass,
+    .Pass,
+    .Win32Surface,
+    .Pass,
+    .Pass,
+    .ProcAddr,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+    .Pass,
+]
+
+pub fn export_count() -> u64 {
+    NAMES.len()
+}
+
+/// Linear-table lookup of a guest export name. Cold path: runs only at proc-address resolution.
+pub fn find(name: str) -> Option<u16> {
+    for i in 0..NAMES.len() {
+        if NAMES[i] == name {
+            return .Some(i.to_u16())
+        }
+    }
+    .None
+}
+
+pub fn name_of(id: u16) -> str {
+    NAMES[id.to_u64()]
+}
+
+pub fn level_of(id: u16) -> ProcLevel {
+    LEVELS[id.to_u64()]
+}
+
+pub fn special_of(id: u16) -> Special {
+    SPECIALS[id.to_u64()]
+}
+
+/// The MoltenVK symbol for an export (equal to the guest name except for Win32 WSI rewrites).
+pub fn host_sym(id: u16) -> std.ffi.CStr {
+    SYMS[id.to_u64()]
+}
+
+/// Whether a proc-address query of `scope` may return entry `id`.
+pub fn proc_allowed(scope: ProcScope, id: u16) -> bool {
+    match scope {
+        .GlobalOnly => level_of(id) is .Global,
+        .Any => true,
+        .DeviceOnly => level_of(id) is .Device,
+    }
+}
+
+/// The guest-visible name translated to the MoltenVK symbol name.
+pub fn translated_to(name: str) -> view str {
+    if name == "vkCreateWin32SurfaceKHR" {
+        "vkCreateMetalSurfaceEXT"
+    } else {
+        name
+    }
+}
+
+/// `vkCreateInstance` flags: force portability enumeration so MoltenVK's portability ICD is listed.
+pub fn portability_flags(requested: u32) -> u32 {
+    requested | INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
+}
+
+pub fn portability_enabled(flags: u32) -> bool {
+    (flags & INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR) != 0
+}
+
+/// Windows surface extensions have no MoltenVK equivalent: drop them, replace win32 with metal.
+pub fn rewrite_instance_extension(ext: str) -> ExtensionAction {
+    if ext == EXT_WIN32_SURFACE {
+        .Replace { with: EXT_METAL_SURFACE }
+    } else if ext == "VK_KHR_xlib_surface" || ext == "VK_KHR_xcb_surface" || ext == "VK_KHR_wayland_surface" {
+        .Drop
+    } else {
+        .Keep
+    }
+}
+
+/// Instance extension names we synthesize in `vkEnumerateInstanceExtensionProperties` so a
+/// Windows-built DXVK/VKD3D sees the WSI it expects (its creation calls are translated).
+pub fn is_synthesized_instance_extension(name: str) -> bool {
+    name == EXT_WIN32_SURFACE
+}
+
+fn starts_with_domain(name: str) -> bool {
+    name.starts_with("VK_NV_") || name.starts_with("VK_NVX_") || name.starts_with("VK_AMD_") || name.starts_with("VK_INTEL_")
+}
+
+/// Device extensions known to have no MoltenVK implementation: removed from enabled lists and
+/// reported unavailable so DXVK/VKD3D pick their fallbacks.
+pub fn device_extension_supported(name: str) -> bool {
+    if starts_with_domain(name) {
+        return false
+    }
+    if name == "VK_EXT_mesh_shader" || name == "VK_NV_mesh_shader" {
+        return false
+    }
+    if name == "VK_KHR_ray_tracing_pipeline" || name == "VK_KHR_ray_query" || name == "VK_KHR_acceleration_structure" {
+        return false
+    }
+    if name == "VK_EXT_shader_object" || name == "VK_EXT_graphics_pipeline_library" {
+        return false
+    }
+    if name == "VK_EXT_shader_tile_image" || name == "VK_EXT_fragment_density_map" {
+        return false
+    }
+    true
+}
+
+/// A launched MoltenVK library handle.
+@derive(Copy)
+pub struct Library {
+    handle: u64
+}
+
+pub fn Library.handle(lib: Library) -> u64 {
+    lib.handle
+}
+
+/// `dlopen(path, RTLD_NOW)` with a runtime path (copied into the arena for the C ABI).
+pub fn Library.open(path: str) -> Option<Library> needs { lysis.ffi.Libc, std.mem.Arena } {
+    provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(path)?
+            Library.open_c(c)
+        } catch {
+            std.Malformed { .. } => .None
+        }
+    }
+}
+
+/// `dlopen(c_literal, RTLD_NOW)`.
+pub fn Library.open_c(path: std.ffi.CStr) -> Option<Library> needs { lysis.ffi.Libc } {
+    let h = lysis.ffi.Libc.dlopen(path, 2)
+    if h == 0 {
+        .None
+    } else {
+        .Some(Library { handle: h })
+    }
+}
+
+pub fn Library.symbol(lib: Library, c: std.ffi.CStr) -> u64 needs { lysis.ffi.Libc } {
+    lysis.ffi.Libc.dlsym(lib.handle, c)
+}
+
+pub fn Library.resolve(lib: Library, id: u16) -> u64 needs { lysis.ffi.Libc } {
+    lib.symbol(host_sym(id))
+}
+
+/// Search order for MoltenVK: `LYSIS_MOLTENVK`, vendored `./tools/gfx/`, the user-level Homebrew
+/// prefix, then `/usr/local` and the default loader path.
+pub fn open_moltenvk() -> Option<Library> needs { lysis.ffi.Libc, std.mem.Arena, std.sys.Env } {
+    if std.sys.Env.var("LYSIS_MOLTENVK") is .Some(p) {
+        if Library.open(p) is .Some(lib) {
+            return .Some(lib)
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if Library.open("${home}/.homebrew/lib/libMoltenVK.dylib") is .Some(lib) {
+            return .Some(lib)
+        }
+    }
+    if Library.open_c(c"./tools/gfx/libMoltenVK.dylib") is .Some(lib) {
+        return .Some(lib)
+    }
+    if Library.open_c(c"/usr/local/lib/libMoltenVK.dylib") is .Some(lib) {
+        return .Some(lib)
+    }
+    Library.open_c(c"libMoltenVK.dylib")
+}
+
+/// A resolved entry point: guest export id and the native AAPCS64 address to thunk to.
+@derive(Copy)
+pub struct Proc {
+    id: u16
+    host: u64
+}
+
+pub fn Proc.id(p: Proc) -> u16 {
+    p.id
+}
+
+pub fn Proc.host(p: Proc) -> u64 {
+    p.host
+}
+
+/// Resolve `name` the way `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr` must: scope filtering
+/// first, then dlsym of the mapped MoltenVK symbol. Intercepted entries (proc-address queries,
+/// win32 presentation support) carry `host == 0` and are handled by the guest stub layer.
+pub fn resolve(lib: Library, scope: ProcScope, name: str) -> Option<Proc> needs { lysis.ffi.Libc } {
+    let .Some(id) = find(name) else { return .None }
+    if !proc_allowed(scope, id) {
+        return .None
+    }
+    match special_of(id) {
+        .ProcAddr => .Some(Proc { id: id, host: 0 })
+        .Win32Present => .Some(Proc { id: id, host: 0 })
+        .Win32Surface => {
+            let h = lib.resolve(id)
+            if h == 0 { .None } else { .Some(Proc { id: id, host: h }) }
+        }
+        .Pass => {
+            let h = lib.resolve(id)
+            if h == 0 { .None } else { .Some(Proc { id: id, host: h }) }
+        }
+    }
+}
+
+/// The data for a `VkMetalSurfaceCreateInfoEXT` built from a guest `HWND` whose window view is
+/// backed by a `CAMetalLayer` (see docs/GFX-PLAN.md §surface path).
+@derive(Copy, Eq)
+pub struct MetalSurfacePlan {
+    structure_type: u32
+    flags: u32
+    layer: u64
+    hwnd: u64
+}
+
+pub fn plan_win32_surface(hwnd: u64, metal_layer: u64) -> MetalSurfacePlan {
+    MetalSurfacePlan {
+        structure_type: STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
+        flags: 0,
+        layer: metal_layer,
+        hwnd: hwnd,
+    }
+}
+
+/// Emit the native host-call thunk: `X0` holds `state[0..9]` (`target`, `arg0..arg7`); the thunk
+/// loads `arg0..arg7` into `X0..X7` and branches to `target` (AAPCS64). Vulkan's ABI is
+/// pointer/32- and 64-bit-integer neutral, so every core call forwards with the same 8-register
+/// window and the result returns in `X0`.
+pub fn emit_host_thunk(mut b: lysis.emit.CodeBuf) {
+    let s = lysis.emit.arm64.reg(0)
+    let t = lysis.emit.arm64.reg(9)
+    lysis.emit.arm64.ldr_x(mut b, t, s, 0)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(1), s, 16)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(2), s, 24)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(3), s, 32)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(4), s, 40)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(5), s, 48)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(6), s, 56)
+    lysis.emit.arm64.ldr_x(mut b, lysis.emit.arm64.reg(7), s, 64)
+    lysis.emit.arm64.ldr_x(mut b, s, s, 8)
+    lysis.emit.arm64.br(mut b, t)
+}
