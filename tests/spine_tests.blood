@@ -190,6 +190,11 @@ test "seam stubs wired (decode/sse/x87/vex/translate/flags)" {
                 cond_at: 0
                 cond: lysis.isa.arm64.Cond.Eq
                 cond_target: 0
+                taken_at: 0
+                slow_a: 0
+                slow_b: 0
+                chain_fall: false
+                fall_rip: 0
             }
             assert !lysis.translate.control.translate_control(i, mut buf2, mut st)
         }

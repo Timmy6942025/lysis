@@ -350,6 +350,34 @@ priv fn emit_shift(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpK
     }
 }
 
+/// Rotate by an immediate (x86 `rol`/`ror r, imm`). Only emitted when flags are dead.
+priv fn emit_rot(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, left: bool, dead: bool) -> bool {
+    if !dead {
+        return false
+    }
+    let w64 = n.prefix.op_size == 8
+    let width: u64 = if w64 { 64 } else { 32 }
+    match n.ops[0] {
+        .Reg(rd) => {
+            let d = arm(rd)
+            match n.ops[1] {
+                .Imm(v) => {
+                    let k = v.to_u64() & 63
+                    let r = if left { (width - k) & (width - 1) } else { k & (width - 1) }
+                    if w64 {
+                        lysis.emit.arm64.extr_x(mut b, d, d, d, r)
+                    } else {
+                        lysis.emit.arm64.extr_w(mut b, d, d, d, r)
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
 pub fn emit_ir(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn) -> bool {
     if ir.removed || ir.hoisted {
         return true
@@ -521,6 +549,9 @@ pub fn emit_ir(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn) -> bool {
             }
         }
         .Imul => {
+            if n.nops > 2 {
+                return false
+            }
             match n.ops[0] {
                 .Reg(rd) => {
                     let d = arm(rd)
@@ -550,6 +581,21 @@ pub fn emit_ir(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn) -> bool {
         .Shl => emit_shift(mut b, n, .Shl, dead),
         .Shr => emit_shift(mut b, n, .Shr, dead),
         .Sar => emit_shift(mut b, n, .Sar, dead),
+        .Rol => emit_rot(mut b, n, true, dead),
+        .Ror => emit_rot(mut b, n, false, dead),
+        .Bswap => {
+            match n.ops[0] {
+                .Reg(rd) => {
+                    if n.prefix.op_size == 8 {
+                        lysis.emit.arm64.rev_x(mut b, arm(rd), arm(rd))
+                    } else {
+                        lysis.emit.arm64.rev_w(mut b, arm(rd), arm(rd))
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
         .Nop => true,
         .Pause => true,
         .Endbr64 => true,
@@ -570,11 +616,11 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
     let stats = lysis.opt.pass.run_all(mut cfg)
     let boff: [u64; 8] = [0; 8]
     let pon: u64 = 0
-    let pat_at: [u64; 32] = [0; 32]
-    let pat_blk: [u64; 32] = [0; 32]
-    let pat_cond: [u64; 32] = [255; 32]
+    let pat_at: [u64; 64] = [0; 64]
+    let pat_blk: [u64; 64] = [0; 64]
+    let pat_cond: [u64; 64] = [255; 64]
     let epon: u64 = 0
-    let epi_patch: [u64; 32] = [0; 32]
+    let epi_patch: [u64; 64] = [0; 64]
     let x28 = rx(28)
     let x17 = rx(17)
     let x16 = rx(16)
@@ -585,6 +631,15 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
     }
     lysis.emit.arm64.ldr_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.msr_nzcv(mut buf, x17)
+    // Region extent: the loop blocks, or just the first block when there is no loop.
+    let last_in: u64 = 0
+    let li: u64 = 0
+    while li < cfg.nblocks {
+        if cfg.blocks[li].in_loop {
+            last_in = li
+        }
+        li += 1
+    }
     // Hoisted (loop-invariant) instructions execute once per region entry.
     let hi: u64 = 0
     while hi < cfg.pre_n {
@@ -594,7 +649,7 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
         hi += 1
     }
     let bi: u64 = 0
-    while bi < cfg.nblocks {
+    while bi <= last_in && bi < cfg.nblocks {
         boff[bi] = buf.len()
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
@@ -613,20 +668,25 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
         match term.op {
             .Jmp => {
                 let t = term_target(term)
+                let in_region = false
                 match find_block(cfg, t) {
                     .Some(k) => {
-                        pat_at[pon] = buf.len()
-                        pat_blk[pon] = k
-                        pat_cond[pon] = 255
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        pon += 1
+                        if k <= last_in {
+                            in_region = true
+                            pat_at[pon] = buf.len()
+                            pat_blk[pon] = k
+                            pat_cond[pon] = 255
+                            lysis.emit.arm64.b_here(mut buf, 0)
+                            pon += 1
+                        }
                     }
-                    .None => {
-                        lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
-                        epi_patch[epon] = buf.len()
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        epon += 1
-                    }
+                    .None => {}
+                }
+                if !in_region {
+                    lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
+                    epi_patch[epon] = buf.len()
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    epon += 1
                 }
             }
             .Jcc => {
@@ -636,44 +696,54 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
                 let fall = term.rip + term.len.to_u64()
                 let t = term_target(term)
                 let tb = find_block(cfg, t)
+                let t_in = false
                 match tb {
                     .Some(k) => {
-                        pat_at[pon] = buf.len()
-                        pat_blk[pon] = k
-                        pat_cond[pon] = lysis.isa.arm64.Cond.code(cond)
-                        lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
-                        pon += 1
-                    }
-                    .None => {
-                        // branch over an inline exit stub to the external target
-                        let inv = cond.invert()
-                        lysis.emit.arm64.b_cond_here(mut buf, inv, 0)
-                        let skip_at = buf.len() - 4
-                        lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
-                        epi_patch[epon] = buf.len()
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        epon += 1
-                        let skip_to = buf.len()
-                        lysis.emit.arm64.b_cond_patch(mut buf, skip_at, inv, skip_to)
-                    }
-                }
-                let fb = find_block(cfg, fall)
-                match fb {
-                    .Some(k) => {
-                        if k != bi + 1 {
+                        if k <= last_in {
+                            t_in = true
                             pat_at[pon] = buf.len()
                             pat_blk[pon] = k
-                            pat_cond[pon] = 255
-                            lysis.emit.arm64.b_here(mut buf, 0)
+                            pat_cond[pon] = lysis.isa.arm64.Cond.code(cond)
+                            lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
                             pon += 1
                         }
                     }
-                    .None => {
-                        lysis.emit.arm64.mov_imm_x(mut buf, x16, fall)
-                        epi_patch[epon] = buf.len()
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        epon += 1
+                    .None => {}
+                }
+                if !t_in {
+                    // branch over an inline exit stub to the external target
+                    let inv = cond.invert()
+                    lysis.emit.arm64.b_cond_here(mut buf, inv, 0)
+                    let skip_at = buf.len() - 4
+                    lysis.emit.arm64.mov_imm_x(mut buf, x16, t)
+                    epi_patch[epon] = buf.len()
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    epon += 1
+                    let skip_to = buf.len()
+                    lysis.emit.arm64.b_cond_patch(mut buf, skip_at, inv, skip_to)
+                }
+                let fb = find_block(cfg, fall)
+                let f_in = false
+                match fb {
+                    .Some(k) => {
+                        if k <= last_in {
+                            f_in = true
+                            if k != bi + 1 {
+                                pat_at[pon] = buf.len()
+                                pat_blk[pon] = k
+                                pat_cond[pon] = 255
+                                lysis.emit.arm64.b_here(mut buf, 0)
+                                pon += 1
+                            }
+                        }
                     }
+                    .None => {}
+                }
+                if !f_in {
+                    lysis.emit.arm64.mov_imm_x(mut buf, x16, fall)
+                    epi_patch[epon] = buf.len()
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    epon += 1
                 }
             }
             .Call => {
@@ -707,14 +777,20 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
             let next_idx = bi + 1
             if next_idx < cfg.nblocks && cfg.blocks[next_idx].guest_rip == cfg.blocks[bi].insns[cnt - 1].insn.rip + cfg.blocks[bi].insns[cnt - 1].insn.len.to_u64() {
                 // natural fallthrough: emit nothing
-            } else if next_idx < cfg.nblocks {
+            } else if next_idx <= last_in && next_idx < cfg.nblocks {
                 pat_at[pon] = buf.len()
                 pat_blk[pon] = next_idx
                 pat_cond[pon] = 255
                 lysis.emit.arm64.b_here(mut buf, 0)
                 pon += 1
             } else {
-                return CompileInfo.fail(rip)
+                // Region ends on a straight-line block: return the next RIP to the runtime.
+                let lastn = cfg.blocks[bi].insns[cnt - 1].insn
+                let exit_rip = lastn.rip + lastn.len.to_u64()
+                lysis.emit.arm64.mov_imm_x(mut buf, x16, exit_rip)
+                epi_patch[epon] = buf.len()
+                lysis.emit.arm64.b_here(mut buf, 0)
+                epon += 1
             }
         }
         bi += 1

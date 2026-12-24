@@ -46,7 +46,9 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     let starts: [u64; 16] = [0; 16]
     let ns: u64 = 1
     starts[0] = start_rip
-    // Pass 1: linear sweep to discover block starts.
+    // Pass 1: linear sweep to discover block starts. Undecodable trailing bytes end the
+    // decoded region (the caller may pass a page-sized window past the hot code).
+    let lim: u64 = code.len()
     let off: u64 = 0
     while off < code.len() {
         let cur = start_rip + off
@@ -90,7 +92,10 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                 }
                 off = next - start_rip
             }
-            .Err(_) => { return false }
+            .Err(_) => {
+                lim = off
+                off = code.len()
+            }
         }
     }
     // Insertion sort + dedupe the start list.
@@ -124,6 +129,10 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         let b = lysis.opt.ir.BlockIr.blank()
         b.guest_rip = s
         let o0 = s - start_rip
+        if o0 >= lim {
+            bi += 1
+            continue
+        }
         let o = o0
         let n: u64 = 0
         let done = false
@@ -131,9 +140,13 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
             if n >= lysis.opt.ir.MAX_BLOCK_INSNS {
                 return false
             }
-            if o >= code.len() {
-                return false
-            }
+            if o >= lim {
+                b.end = .Fallthrough
+                b.target_rip = start_rip + lim
+                b.fall_rip = start_rip + lim
+                b.nsucc = 0
+                done = true
+            } else {
             let cur = start_rip + o
             if n > 0 && bi + 1 < uniq && cur == starts[bi + 1] {
                 b.end = .Fallthrough
@@ -200,6 +213,11 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                     .Err(_) => { return false }
                 }
             }
+            }
+        }
+        if n == 0 {
+            bi += 1
+            continue
         }
         b.count = n
         out.blocks[out.nblocks] = b

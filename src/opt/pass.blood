@@ -45,6 +45,8 @@ pub fn op_writes_flags(op: lysis.ir.OpKind) -> bool {
         .Btc => true
         .Rcl => true
         .Rcr => true
+        .Rol => true
+        .Ror => true
         .Shld => true
         .Shrd => true
         _ => false

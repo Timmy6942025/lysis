@@ -187,6 +187,15 @@ pub fn Cpu.x87_top(c: Cpu) -> u64 {
     c.words[W_X87_TOP] & 7
 }
 
+// W2-9 additions: per-chain block budget counter (decremented by chained block exits;
+// the exit path returns to the runtime when it reaches 0 so step limits and hotness still fire).
+pub const W_CHAIN_BUDGET: u64 = 105
+pub const OFF_CHAIN_BUDGET: u64 = 840
+
+// W2-9 additions: scratch NZCV spill used by the shared inline IBTC probe stub.
+pub const W_TMP_NZCV: u64 = 104
+pub const OFF_TMP_NZCV: u64 = 832
+
 // W2-8 additions: x87 register file (8 x 80-bit slots as 2 words each), status/control/tag
 // words and two scratch words. Appended after the original 106 words.
 pub const W_X87_SLOTS: u64 = 106
@@ -238,3 +247,4 @@ pub fn Cpu.x87_cw(c: Cpu) -> u64 {
 pub fn Cpu.set_x87_cw(mut c: Cpu, v: u64) {
     c.words[W_X87_CW] = v
 }
+

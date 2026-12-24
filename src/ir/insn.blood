@@ -898,4 +898,10 @@ pub struct Block {
     code_len: u32
     insn_count: u16
     end: EndKind
+    // W2-9 additions: patch offsets for direct block chaining (0 = none).
+    body_at: u32
+    exit_at: u32
+    taken_at: u32
+    // W2-9: next guest RIP for a split/fallthrough block (0 = not chainable).
+    fall_rip: u64
 }
