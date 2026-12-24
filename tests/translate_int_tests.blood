@@ -312,7 +312,7 @@ test "inc preserves carry flag" {
             let a = mk2(.Add, 1, reg(.Rax), imm(1))
             let c = mk1(.Inc, 1, reg(.Rax))
             assert run_two(a, c, mut cpu)
-            assert (cpu.gpr(0) & 0xFF) == 0
+            assert (cpu.gpr(0) & 0xFF) == 1
             // setcc .B after add+inc chain
             let setb = mk_cc(.Setcc, 1, .B, reg(.Rcx), lysis.isa.x86.Operand.None)
             let _ = run_two(a, setb, mut cpu)

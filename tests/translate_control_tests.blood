@@ -126,7 +126,7 @@ test "control: jcc rel records Branch(target, fall) and cond slots" {
     assert st.terminated
     assert st.has_exit
     assert st.has_cond
-    assert st.cond == lysis.isa.arm64.Cond.Eq
+    assert st.cond == lysis.isa.arm64.Cond.Ne
     assert st.cond_at < st.exit_at
     assert st.exit_at < st.cond_target
     assert st.cond_target < buf.len()

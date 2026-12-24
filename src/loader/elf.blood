@@ -323,6 +323,27 @@ priv fn map_exec_bias(bytes: [u8], phdrs: [Phdr]) -> Result<u64, LoadError>
     .Err(.MapFailed)
 }
 
+/// ET_EXEC images linked at low vaddrs contain absolute pointers in data tables; when the
+/// image is mapped with a bias, rebase every aligned qword in non-executable load segments
+/// that points back into the image's own vaddr range.
+priv fn relocate_exec_pointers(phdrs: [Phdr], bias: u64)
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    let rng = segment_range(phdrs)
+    for p in phdrs {
+        if p.p_type == PT_LOAD && (p.p_flags & PF_X) == 0 && p.p_filesz >= 8 {
+            let off: u64 = 0
+            while off + 8 <= p.p_filesz {
+                let at = bias + p.p_vaddr + off
+                let q = lysis.ffi.raw_read_u64(at)
+                if q >= rng.min_vaddr && q < rng.max_vaddr {
+                    lysis.ffi.raw_write_u64(at, q + bias)
+                }
+                off += 8
+            }
+        }
+    }
+}
+
 /// Pick a free base by trying candidate PIE addresses with the real MAP_FIXED mmap.
 priv fn map_pie(bytes: [u8], phdrs: [Phdr]) -> Result<u64, LoadError>
     needs { lysis.ffi.Libc, std.Unsafe } {
@@ -438,7 +459,9 @@ pub fn load_elf_bytes(bytes: [u8], path: str, args: Vec<str>) -> LoadedImage nee
             .Ok(()) => 0
             .Err(e) => {
                 if e == .MapFailed {
-                    map_exec_bias(bytes, phdrs)?
+                    let b = map_exec_bias(bytes, phdrs)?
+                    relocate_exec_pointers(phdrs, b)
+                    b
                 } else {
                     fail e
                 }

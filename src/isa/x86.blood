@@ -20,6 +20,10 @@ pub enum XReg {
     R13
     R14
     R15
+    Ah
+    Ch
+    Dh
+    Bh
 }
 
 pub fn XReg.code(r: XReg) -> u64 {
@@ -40,6 +44,17 @@ pub fn XReg.code(r: XReg) -> u64 {
         .R13 => 13
         .R14 => 14
         .R15 => 15
+        .Ah => 0
+        .Ch => 1
+        .Dh => 2
+        .Bh => 3
+    }
+}
+
+pub fn XReg.high_byte(r: XReg) -> bool {
+    match r {
+        .Ah | .Ch | .Dh | .Bh => true
+        _ => false
     }
 }
 
@@ -112,6 +127,7 @@ pub struct MemOperand {
     vsib: bool = false
     vindex: u8 = 0
     vindex_ymm: bool = false
+    has_base: bool = true
 }
 
 /// A flat operand value stored inside `lysis.ir.Insn.ops`.

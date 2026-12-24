@@ -10,6 +10,7 @@ extern service Libc {
     fn sys_icache_invalidate(start: u64, len: u64) = "sys_icache_invalidate"
     fn dlopen(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen"
     fn dlsym(handle: u64, sym: std.ffi.CStr) -> u64 = "dlsym"
+    fn write(fd: i32, buf: [u8]) -> i64 = "write"
 }
 
 /// Raw native call: the first parameter is the target address, which is not passed to the

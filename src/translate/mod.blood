@@ -57,8 +57,13 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     let count: u64 = 0
     while !st.terminated {
         if off >= code.len() {
-            return BlockResult.Err(.NoTerminator)
-        }
+            if count == 0 {
+                return BlockResult.Err(.NoTerminator)
+            }
+            emit_fallthrough(mut buf, mut st, rip + off)
+        } else if off > 0 && buf.remaining() < 1536 {
+            emit_fallthrough(mut buf, mut st, rip + off)
+        } else {
         let sub = code[off..code.len()]
         match lysis.decode.decode_one(sub, rip + off) {
             .Ok(insn) => {
@@ -84,7 +89,18 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
                 off += insn.len.to_u64()
                 count += 1
             }
-            .Err(e) => { return BlockResult.Err(.Decode(e)) }
+            .Err(e) => {
+                match e.kind {
+                    .Truncated => {
+                        if count == 0 {
+                            return BlockResult.Err(.Decode(e))
+                        }
+                        emit_fallthrough(mut buf, mut st, rip + off)
+                    }
+                    _ => { return BlockResult.Err(.Decode(e)) }
+                }
+            }
+        }
         }
     }
     let epi = buf.len()
@@ -96,6 +112,9 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), lysis.runtime.OFF_RIP)
     lysis.emit.arm64.mov_reg_x(mut buf, rx(0), rx(16))
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(21), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(20), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(19), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(28), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ret_default(mut buf)
     if st.has_exit {
@@ -112,6 +131,15 @@ pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> Blo
     })
 }
 
+priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u64) {
+    lysis.emit.arm64.mov_imm_x(mut b, rx(16), next_rip)
+    st.exit_at = b.len()
+    lysis.emit.arm64.b_here(mut b, 0)
+    st.has_exit = true
+    st.end = .Fallthrough
+    st.terminated = true
+}
+
 priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
     let x0 = rx(0)
     let x16 = rx(16)
@@ -124,6 +152,9 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf) {
     }
     lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
+    lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
+    lysis.emit.arm64.str_x_pre(mut b, rx(20), lysis.isa.arm64.sp(), -16)
+    lysis.emit.arm64.str_x_pre(mut b, rx(21), lysis.isa.arm64.sp(), -16)
     let _ = x16
 }
 
@@ -463,6 +494,86 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                 }
                 _ => .Err(.Unsupported(.Pop)),
             }
+        }
+        .Pushf => {
+            lysis.translate.flags.store_rflags(mut b)
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+            .Ok(())
+        }
+        .Popf => {
+            lysis.emit.arm64.ldr_x_post(mut b, x16, x4, 8)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.translate.flags.load_rflags(mut b)
+            .Ok(())
+        }
+        .Lahf => {
+            lysis.translate.flags.store_rflags(mut b)
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 0xD5)
+            lysis.emit.arm64.and_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 0x02)
+            lysis.emit.arm64.orr_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.lsl_imm_x(mut b, x16, x16, 8)
+            lysis.emit.arm64.mov_reg_x(mut b, x17, rx(0))
+            lysis.emit.arm64.lsl_imm_x(mut b, x17, x17, 56)
+            lysis.emit.arm64.lsr_imm_x(mut b, x17, x17, 56)
+            lysis.emit.arm64.orr_reg_x(mut b, rx(0), x17, x16)
+            .Ok(())
+        }
+        .Sahf => {
+            lysis.emit.arm64.mov_reg_x(mut b, x16, rx(0))
+            lysis.emit.arm64.lsr_imm_x(mut b, x16, x16, 8)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 0xD5)
+            lysis.emit.arm64.and_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.ldr_x(mut b, x17, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, rx(19), 0xFFFFFFFFFFFFFF2A)
+            lysis.emit.arm64.and_reg_x(mut b, x17, x17, rx(19))
+            lysis.emit.arm64.orr_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.translate.flags.load_rflags(mut b)
+            .Ok(())
+        }
+        .Clc => {
+            lysis.translate.flags.store_rflags(mut b)
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 0xFFFFFFFFFFFFFFFE)
+            lysis.emit.arm64.and_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.translate.flags.load_rflags(mut b)
+            .Ok(())
+        }
+        .Stc => {
+            lysis.translate.flags.store_rflags(mut b)
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 1)
+            lysis.emit.arm64.orr_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.translate.flags.load_rflags(mut b)
+            .Ok(())
+        }
+        .Cmc => {
+            lysis.translate.flags.store_rflags(mut b)
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 1)
+            lysis.emit.arm64.eor_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.translate.flags.load_rflags(mut b)
+            .Ok(())
+        }
+        .Cld => {
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 0xFFFFFFFFFFFFFBFF)
+            lysis.emit.arm64.and_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            .Ok(())
+        }
+        .Std => {
+            lysis.emit.arm64.ldr_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            lysis.emit.arm64.mov_imm_x(mut b, x17, 0x400)
+            lysis.emit.arm64.orr_reg_x(mut b, x16, x16, x17)
+            lysis.emit.arm64.str_x(mut b, x16, rx(28), lysis.runtime.OFF_RFLAGS)
+            .Ok(())
         }
         .Xchg => {
             match n.ops[0] {

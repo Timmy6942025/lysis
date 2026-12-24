@@ -26,13 +26,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     }
     let cmd = argv[0]
     if cmd == "run" {
-        if argv.len() < 2 {
-            say("usage: lysis run <x86-64-elf> [args...]\n")
+        let trace = false
+        let path_idx: u64 = 1
+        if argv.len() >= 2 && argv[1] == "--trace" {
+            trace = true
+            path_idx = 2
+        }
+        if argv.len() <= path_idx {
+            say("usage: lysis run [--trace] <x86-64-elf> [args...]\n")
             return 2
         }
-        let path = argv[1]
+        let path = argv[path_idx]
         let prog_args: Vec<str> = []
-        let i: u64 = 2
+        let i: u64 = path_idx + 1
         while i < argv.len() {
             prog_args.push(argv[i].clone())
             i += 1
@@ -53,7 +59,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
                 let rt = rt0
                 defer lysis.runtime.Runtime.close(rt)
                 let st = lysis.syscall.SyscallState.new()
-                let res = lysis.runtime.run_elf(mut rt, mut cpu, mut st, 200000000)
+                let res = if trace { lysis.runtime.run_elf_trace(mut rt, mut cpu, mut st, 200000000, true) } else { lysis.runtime.run_elf(mut rt, mut cpu, mut st, 200000000) }
                 exit_code = st.exit_code
                 exited = lysis.syscall.SyscallState.is_exited(st)
                 ran_ok = res.ok
@@ -64,6 +70,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         }
         if ran_ok { return 0 }
         return 1
+    }
+    if cmd == "eval" {
+        let code: Vec<u8> = []
+        let i: u64 = 1
+        while i < argv.len() {
+            let v = std.num.parse_u64(argv[i]) ?? 256
+            if v > 255 { return 2 }
+            code.push(v.to_u8())
+            i += 1
+        }
+        let cpu = lysis.runtime.Cpu.new()
+        let steps: u64 = 0
+        let fault: u8 = 255
+        provide { std.Unsafe } {
+            provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+                let r = lysis.runtime.run_snippet(code.view_of(), 0x1000, mut cpu, 1024)
+                steps = r.steps
+                fault = r.fault
+            }
+        }
+        say("steps=$steps fault=$fault rax=${cpu.gpr(0)} rcx=${cpu.gpr(1)} rdx=${cpu.gpr(2)} rbx=${cpu.gpr(3)} rsp=${cpu.gpr(4)} rbp=${cpu.gpr(5)} rsi=${cpu.gpr(6)} rdi=${cpu.gpr(7)}\n")
+        return 0
     }
     if cmd == "--bench-emit" {
         if argv.len() < 2 {
