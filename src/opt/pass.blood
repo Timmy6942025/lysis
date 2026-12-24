@@ -923,6 +923,24 @@ pub fn small_simple(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                     if c == 2 || c == 3 || c == 4 || c == 5 || c == 6 || c == 7 {
                         cfg.blocks[b].insns[i].simple_flags = true
                     }
+                    if op is .Test && (c == 8 || c == 9) {
+                        match cfg.blocks[b].insns[i].insn.ops[0] {
+                            .Reg(r0) => {
+                                match cfg.blocks[b].insns[i].insn.ops[1] {
+                                    .Reg(r1) => {
+                                        if lysis.isa.x86.XReg.code(r0) == lysis.isa.x86.XReg.code(r1) {
+                                            let bit: u64 = if w == 1 { 0x80 } else { 0x8000 }
+                                            cfg.blocks[b].insns[i].insn.ops[1] = .Imm(bit.to_i64())
+                                            cfg.blocks[b].insns[i].simple_flags = true
+                                            if c == 8 { cfg.blocks[b].insns[i + 1].insn.cc = .Ne } else { cfg.blocks[b].insns[i + 1].insn.cc = .E }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             i += 1
@@ -1032,6 +1050,44 @@ pub fn fuse_mov_alu(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     stats
 }
 
+
+/// Combine adjacent register pushes/pops into paired stp/ldp operations.
+pub fn pair_stack(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
+    let stats = OptStats.zero()
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i + 1 < cnt {
+            if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i + 1].removed {
+                let a = cfg.blocks[b].insns[i].insn
+                let bb = cfg.blocks[b].insns[i + 1].insn
+                if a.op is .Push && bb.op is .Push && a.ops[0] is .Reg(_) && bb.ops[0] is .Reg(_) {
+                    cfg.blocks[b].insns[i].insn.ops[1] = bb.ops[0]
+                    cfg.blocks[b].insns[i].insn.nops = 2
+                    cfg.blocks[b].insns[i].paired = true
+                    cfg.blocks[b].insns[i + 1].removed = true
+                    stats.coalesced += 1
+                    i += 2
+                    continue
+                }
+                if a.op is .Pop && bb.op is .Pop && a.ops[0] is .Reg(_) && bb.ops[0] is .Reg(_) {
+                    cfg.blocks[b].insns[i].insn.ops[1] = bb.ops[0]
+                    cfg.blocks[b].insns[i].insn.nops = 2
+                    cfg.blocks[b].insns[i].paired = true
+                    cfg.blocks[b].insns[i + 1].removed = true
+                    stats.coalesced += 1
+                    i += 2
+                    continue
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    stats
+}
+
 pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
     stats = dead_flags(mut cfg, mut stats)
@@ -1044,5 +1100,6 @@ pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let extra = small_simple(mut cfg)
     let extra2 = fuse_mov_shift(mut cfg)
     let extra3 = fuse_mov_alu(mut cfg)
+    let extra4 = pair_stack(mut cfg)
     stats
 }

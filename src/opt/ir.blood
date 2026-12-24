@@ -31,6 +31,7 @@ pub struct IrInsn {
     removed: bool
     hoisted: bool
     simple_flags: bool
+    paired: bool
     fusion: PairKind
 }
 
@@ -41,6 +42,7 @@ pub fn IrInsn.from(insn: lysis.ir.Insn) -> IrInsn {
         removed: false
         hoisted: false
         simple_flags: false
+        paired: false
         fusion: .None
     }
 }
