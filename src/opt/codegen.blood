@@ -2290,6 +2290,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                 let dmaxs: [i64; 4] = [0; 4]
                 let lastis: [u64; 4] = [0; 4]
                 let used: u64 = 0
+                let nonzero: u64 = 0
                 // Find the single induction register advanced by an aligned immediate add.
                 let j0: u64 = 0
                 while j0 < cnt - 1 && ok {
@@ -2301,7 +2302,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                 let rc = lysis.isa.x86.XReg.code(rd)
                                 match ins.ops[1] {
                                     .Imm(v) => {
-                                        if v > 0 && v <= 1008 && (v % 16) == 0 {
+                                        if v > 0 && v <= 4095 {
                                             if idxc == 64 { idxc = rc } else if idxc != rc { ok = false }
                                         }
                                     }
@@ -2329,9 +2330,10 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                     let ix = lysis.isa.x86.XReg.code(m.index)
                                     used |= (1u64 << b) | (1u64 << ix)
                                     let key = if b == idxc { ix } else if ix == idxc { b } else { 64 }
-                                    if key == 64 || key == idxc || (m.disp % 16) != 0 {
+                                    if key == 64 || key == idxc {
                                         ok = false
                                     }
+                                    if m.disp != 0 { nonzero += 1 }
                                     if ok {
                                         let slot = ptr_slot_of(bases, nb, key)
                                         if slot == 64 {
@@ -2367,7 +2369,7 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                     if lysis.isa.x86.XReg.code(rd) == idxc {
                                         match ins.ops[1] {
                                             .Imm(v) => {
-                                                if v > 0 && v <= 1008 && (v % 16) == 0 { step = v.to_u64() }
+                                                if v > 0 && v <= 4095 { step = v.to_u64() }
                                             }
                                             _ => {}
                                         }
@@ -2379,6 +2381,23 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                         j4 += 1
                     }
                     if step == 0 { ok = false }
+                    if ok {
+                        let old_shape = step <= 1008 && (step % 16) == 0
+                        let jn: u64 = 0
+                        while jn < cnt - 1 && old_shape {
+                            let ijn = cfg.blocks[bi].insns[jn].insn
+                            let kn: u64 = 0
+                            while kn < ijn.nops.to_u64() && old_shape {
+                                match ijn.ops[kn] {
+                                    .Mem(m) => { if (m.disp % 16) != 0 { old_shape = false } }
+                                    _ => {}
+                                }
+                                kn += 1
+                            }
+                            jn += 1
+                        }
+                        if !old_shape && nonzero <= nb { ok = false }
+                    }
                 }
                 // Key (pointer) registers must not be written inside the loop body.
                 if ok {
