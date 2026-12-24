@@ -1957,7 +1957,7 @@ void lysis_dyn_warn(const char *name) {
 // Fast-path lookup used by the translator: for a dyn import index return the cached
 // AAPCS64 host thunk pointer when the entry is a plain host call, or 0 for startup/exit
 // sentinels and unresolved entries that must go through the interpreter.
-uint64_t lysis_dyn_thunk_for_guest(uint64_t stub) {
+static uint64_t dyn_thunk_for_stub(uint64_t stub) {
   if (!g_ctx || stub == 0) return 0;
   for (uint64_t i = 0; i < 1000; i++) {
     uint64_t e = g_ctx + 256 + i * 32;
@@ -1965,6 +1965,22 @@ uint64_t lysis_dyn_thunk_for_guest(uint64_t stub) {
       if (*(uint64_t *)(uintptr_t)(e + 24) != 0) return 0;
       return *(uint64_t *)(uintptr_t)(e + 8);
     }
+  }
+  return 0;
+}
+
+uint64_t lysis_dyn_thunk_for_guest(uint64_t stub) {
+  if (!g_ctx) return 0;
+  uint64_t t = dyn_thunk_for_stub(stub);
+  if (t) return t;
+  if (!stub) return 0;
+  const uint8_t *p = (const uint8_t *)(uintptr_t)stub;
+  if (p[0] == 0xff && p[1] == 0x25) {
+    int32_t disp = 0;
+    memcpy(&disp, p + 2, 4);
+    uint64_t got = stub + 6 + (int64_t)disp;
+    uint64_t target = *(uint64_t *)(uintptr_t)got;
+    if (target != stub) return dyn_thunk_for_stub(target);
   }
   return 0;
 }
