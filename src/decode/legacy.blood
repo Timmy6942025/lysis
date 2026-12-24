@@ -38,7 +38,16 @@ priv fn err(kind: lysis.ir.DecodeErrorKind, at: u64) -> lysis.ir.DecodeResult {
 }
 
 priv fn xreg(c: u8) -> lysis.isa.x86.XReg {
-    lysis.isa.x86.XReg.from_code(c.to_u64() & 15) ?? .Rax
+    if c >= 16 && c <= 19 {
+        match c {
+            16 => .Ah
+            17 => .Ch
+            18 => .Dh
+            _ => .Bh
+        }
+    } else {
+        lysis.isa.x86.XReg.from_code(c.to_u64() & 15) ?? .Rax
+    }
 }
 
 priv fn u8_at(code: [u8], pos: u64) -> Option<u8> {
@@ -151,7 +160,8 @@ pub fn decode_modrm(code: [u8], pos: u64, prefix: lysis.isa.x86.Prefix, size: u8
     let rm = b & 7
     if md == 3 {
         let rmfull = rm | prefix.rex_b()
-        return .Some(ModRm { reg: regf, rm: rmfull, is_mem: false, mem: blank_mem(size), len: 1 })
+        let rmcode: u8 = if size == 1 && prefix.rex == 0 && rmfull >= 4 && rmfull <= 7 { rmfull + 12 } else { rmfull }
+        return .Some(ModRm { reg: regf, rm: rmcode, is_mem: false, mem: blank_mem(size), len: 1 })
     }
     let p = pos + 1
     let base: u8 = rm | prefix.rex_b()
@@ -197,6 +207,7 @@ pub fn decode_modrm(code: [u8], pos: u64, prefix: lysis.isa.x86.Prefix, size: u8
                         seg: prefix.seg
                         size: size
                         rip_rel: false
+                        has_base: false
                     }
                     len: p3 + 4 - pos
                 })
@@ -867,7 +878,7 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
     }
     if opc == 0x80 || opc == 0x81 || opc == 0x83 {
         let size: u8 = if opc == 0x80 { 1 } else { prefix.op_size }
-        return alu_imm_group(code, pos, prefix, size, opc == 0x83, rip)
+        return alu_imm_group(code, pos, prefix, size, opc == 0x83 || opc == 0x80, rip)
     }
     if opc == 0x84 || opc == 0x85 {
         let size: u8 = if opc == 0x84 { 1 } else { prefix.op_size }

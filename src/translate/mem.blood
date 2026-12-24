@@ -264,11 +264,20 @@ priv fn emit_ea_full(
                 lysis.emit.arm64.add_reg_w(mut b, out, out, scr)
             }
         } else {
-            if m.has_index {
+            if m.has_base && m.has_index {
                 let idx = r(lysis.isa.x86.XReg.code(m.index))
                 lysis.emit.arm64.add_reg_lsl_x(mut b, out, base, idx, m.scale.to_u64())
-            } else {
+            } else if m.has_base {
                 lysis.emit.arm64.mov_reg_x(mut b, out, base)
+            } else if m.has_index {
+                let idx = r(lysis.isa.x86.XReg.code(m.index))
+                if m.scale == 0 {
+                    lysis.emit.arm64.mov_reg_x(mut b, out, idx)
+                } else {
+                    lysis.emit.arm64.lsl_imm_x(mut b, out, idx, m.scale.to_u64())
+                }
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, out, 0)
             }
             if m.disp > 0 {
                 if m.disp <= 4095 {
@@ -984,15 +993,15 @@ priv fn tr_locked_loop(n: lysis.ir.Insn, a32: bool, op: lysis.ir.OpKind, m: lysi
 // ---------------------------------------------------------------------------
 
 /// Emit one string-op iteration. kind: 0 movs, 1 stos, 2 lods, 3 scas, 4 cmps.
-priv fn emit_string_body(mut b: lysis.emit.CodeBuf, kind: u8, w: u8) -> () {
+priv fn emit_string_body(mut b: lysis.emit.CodeBuf, kind: u8, w: u8, step: lysis.isa.arm64.ArmReg) -> () {
     if kind == 0 {
         e_ldar(mut b, r(17), r(6), w)
         e_stlr(mut b, r(17), r(7), w)
-        lysis.emit.arm64.add_imm_x(mut b, r(6), r(6), w.to_u64())
-        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+        lysis.emit.arm64.add_reg_x(mut b, r(6), r(6), step)
+        lysis.emit.arm64.add_reg_x(mut b, r(7), r(7), step)
     } else if kind == 1 {
         e_stlr(mut b, r(0), r(7), w)
-        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+        lysis.emit.arm64.add_reg_x(mut b, r(7), r(7), step)
     } else if kind == 2 {
         e_ldar(mut b, r(17), r(6), w)
         if w == 8 {
@@ -1005,10 +1014,10 @@ priv fn emit_string_body(mut b: lysis.emit.CodeBuf, kind: u8, w: u8) -> () {
             lysis.emit.arm64.lsl_imm_x(mut b, r(0), r(0), sh)
             lysis.emit.arm64.orr_reg_x(mut b, r(0), r(0), r(17))
         }
-        lysis.emit.arm64.add_imm_x(mut b, r(6), r(6), w.to_u64())
+        lysis.emit.arm64.add_reg_x(mut b, r(6), r(6), step)
     } else if kind == 3 {
         e_ldar(mut b, r(17), r(7), w)
-        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+        lysis.emit.arm64.add_reg_x(mut b, r(7), r(7), step)
         let xzr = lysis.isa.arm64.xzr()
         if w == 8 {
             lysis.emit.arm64.subs_reg_x(mut b, xzr, r(0), r(17))
@@ -1031,17 +1040,17 @@ priv fn emit_string_body(mut b: lysis.emit.CodeBuf, kind: u8, w: u8) -> () {
         } else {
             lysis.emit.arm64.subs_reg_w(mut b, lysis.isa.arm64.xzr(), r(16), r(17))
         }
-        lysis.emit.arm64.add_imm_x(mut b, r(6), r(6), w.to_u64())
-        lysis.emit.arm64.add_imm_x(mut b, r(7), r(7), w.to_u64())
+        lysis.emit.arm64.add_reg_x(mut b, r(6), r(6), step)
+        lysis.emit.arm64.add_reg_x(mut b, r(7), r(7), step)
     }
 }
 
 /// Emit the REP counter loop wrapper. stop is None for plain REP, or Some(cond) where the
 /// loop stops when cond holds after an iteration (REPE/REPNE).
-priv fn emit_rep_loop(mut b: lysis.emit.CodeBuf, kind: u8, w: u8, stop: u8) -> () {
+priv fn emit_rep_loop(mut b: lysis.emit.CodeBuf, kind: u8, w: u8, stop: u8, step: lysis.isa.arm64.ArmReg) -> () {
     let x1 = r(1)
     let at = emit_cbz_at(mut b, x1)
-    emit_string_body(mut b, kind, w)
+    emit_string_body(mut b, kind, w, step)
     lysis.emit.arm64.sub_imm_x(mut b, x1, x1, 1)
     if stop != 0 {
         let c: lysis.isa.arm64.Cond = if stop == 1 { .Ne } else { .Eq }
@@ -1065,16 +1074,30 @@ priv fn tr_string(n: lysis.ir.Insn, kind: u8, mut b: lysis.emit.CodeBuf) -> bool
     }
     let rep = n.prefix.rep
     let uses_cond = kind == 3 || kind == 4
+    let step = lysis.isa.arm64.r(19)
+    lysis.emit.arm64.str_x_pre(mut b, r(19), lysis.isa.arm64.sp(), -16)
+    lysis.emit.arm64.str_x_pre(mut b, r(20), lysis.isa.arm64.sp(), -16)
+    lysis.emit.arm64.ldr_x(mut b, r(19), r(28), lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.lsr_imm_x(mut b, r(19), r(19), 10)
+    lysis.emit.arm64.lsl_imm_x(mut b, r(19), r(19), 63)
+    lysis.emit.arm64.lsr_imm_x(mut b, r(19), r(19), 63)
+    lysis.emit.arm64.mov_imm_x(mut b, r(20), 1)
+    lysis.emit.arm64.sub_reg_x(mut b, r(20), r(20), r(19))
+    lysis.emit.arm64.sub_reg_x(mut b, r(20), r(20), r(19))
+    lysis.emit.arm64.mov_imm_x(mut b, r(19), w.to_u64())
+    lysis.emit.arm64.mul_x(mut b, r(19), r(19), r(20))
     if rep == 0xF3 {
         if uses_cond {
-            emit_rep_loop(mut b, kind, w, 1)
+            emit_rep_loop(mut b, kind, w, 1, step)
         } else {
-            emit_rep_loop(mut b, kind, w, 0)
+            emit_rep_loop(mut b, kind, w, 0, step)
         }
     } else if rep == 0xF2 && uses_cond {
-        emit_rep_loop(mut b, kind, w, 2)
+        emit_rep_loop(mut b, kind, w, 2, step)
     } else {
-        emit_string_body(mut b, kind, w)
+        emit_string_body(mut b, kind, w, step)
     }
+    lysis.emit.arm64.ldr_x_post(mut b, r(20), lysis.isa.arm64.sp(), 16)
+    lysis.emit.arm64.ldr_x_post(mut b, r(19), lysis.isa.arm64.sp(), 16)
     true
 }

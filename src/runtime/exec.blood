@@ -110,7 +110,75 @@ pub enum Fetch {
     BadTarget
 }
 
-priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf) -> Fetch needs { std.Unsafe } {
+priv fn trace_line(on: bool, msg: str) needs { lysis.ffi.Libc } {
+    if on {
+        let b = std.bytes.of_str(msg)
+        let _ = lysis.ffi.Libc.write(2, b.view_of())
+    }
+}
+
+priv fn trace_err(rip: u64, e: lysis.translate.TranslateError, trace: bool) needs { lysis.ffi.Libc } {
+    if trace {
+        match e {
+            .Decode(d) => {
+                let kn = match d.kind {
+                    .Truncated => "truncated"
+                    .BadPrefix => "bad_prefix"
+                    .InvalidOpcode => "invalid_opcode"
+                    .Unsupported => "unsupported_opcode"
+                    .TooLong => "too_long"
+                }
+                trace_line(true, "TRANSLATE ERR rip=$rip decode $kn at=${d.at}\n")
+            }
+            .Unsupported(_) => trace_line(true, "TRANSLATE ERR rip=$rip unsupported op\n")
+            .BufferFull => trace_line(true, "TRANSLATE ERR rip=$rip buffer_full\n")
+            .NoTerminator => trace_line(true, "TRANSLATE ERR rip=$rip no_terminator\n")
+        }
+    }
+}
+
+priv fn probe_failure(sub: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) needs { lysis.ffi.Libc } {
+    let off: u64 = 0
+    while off < sub.len() {
+        match lysis.decode.decode_one(sub[off..sub.len()], rip + off) {
+            .Ok(insn) => {
+                let ln = insn.len.to_u64()
+                if ln == 0 || off + ln > sub.len() {
+                    trace_line(true, "PROBE overrun at ${rip + off} len=$ln\n")
+                    return
+                }
+                let one = sub[off..off + ln]
+                match lysis.translate.translate_block(one, rip + off, mut buf) {
+                    .Ok(_) => {}
+                    .Err(e) => {
+                        match e {
+                            .NoTerminator => {}
+                            .Unsupported(_) => {
+                                trace_line(true, "PROBE unsupported at ${rip + off} len=$ln b0=${one[0]} b1=${if ln > 1 { one[1] } else { 0 }} b2=${if ln > 2 { one[2] } else { 0 }} b3=${if ln > 3 { one[3] } else { 0 }}\n")
+                                return
+                            }
+                            .Decode(_) => {
+                                trace_line(true, "PROBE decode err at ${rip + off} len=$ln\n")
+                                return
+                            }
+                            .BufferFull => {
+                                trace_line(true, "PROBE buffer_full at ${rip + off} len=$ln\n")
+                                return
+                            }
+                        }
+                    }
+                }
+                off += ln
+            }
+            .Err(e) => {
+                trace_line(true, "PROBE decode stopped at ${rip + off} at=${e.at}\n")
+                return
+            }
+        }
+    }
+}
+
+priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf, trace: bool) -> Fetch needs { std.Unsafe, lysis.ffi.Libc } {
     if has_code {
         if rip < base_rip || rip >= base_rip + code.len() {
             return Fetch.BadTarget
@@ -118,11 +186,12 @@ priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool,
         let sub = code[rip - base_rip..code.len()]
         match lysis.translate.translate_block(sub, rip, mut buf) {
             .Ok(blk) => Fetch.Ok(blk)
-            .Err(e) => Fetch.Translate
+            .Err(e) => { trace_err(rip, e, trace); if trace { probe_failure(sub, rip, mut buf) }; Fetch.Translate }
         }
     } else {
         let page_left = 4096 - (rip & 4095)
-        let n = std.num.min(page_left, DIRECT_FETCH_MAX)
+        let window = if page_left >= 15 { page_left } else { DIRECT_FETCH_MAX }
+        let n = std.num.min(window, DIRECT_FETCH_MAX)
         if n == 0 {
             return Fetch.BadTarget
         }
@@ -131,7 +200,7 @@ priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool,
         let view = raw[0..got]
         match lysis.translate.translate_block(view, rip, mut buf) {
             .Ok(blk) => Fetch.Ok(blk)
-            .Err(e) => Fetch.Translate
+            .Err(e) => { trace_err(rip, e, trace); if trace { probe_failure(view, rip, mut buf) }; Fetch.Translate }
         }
     }
 }
@@ -191,7 +260,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 }
             }
             if !have {
-                match fetch_and_translate(rip, code, base_rip, has_code, mut buf) {
+                match fetch_and_translate(rip, code, base_rip, has_code, mut buf, false) {
                     .Ok(blk) => {
                         let clen = blk.code_len.to_u64()
                         if clen == 0 || clen > rt.cache.mem.len {
@@ -385,6 +454,17 @@ pub fn run_snippet(code: [u8], base_rip: u64, mut cpu: Cpu, max_steps: u64) -> R
 /// or at `max_steps`.
 pub fn run_elf(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState, max_steps: u64) -> RunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.syscall.Host } {
+    run_elf_inner(mut rt, mut cpu, mut st, max_steps, false)
+}
+
+/// Same as `run_elf`, with block tracing on stderr when `trace` is true.
+pub fn run_elf_trace(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState, max_steps: u64, trace: bool) -> RunResult
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.syscall.Host } {
+    run_elf_inner(mut rt, mut cpu, mut st, max_steps, trace)
+}
+
+pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState, max_steps: u64, trace: bool) -> RunResult
+    needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.syscall.Host } {
     let stack: Region = Region { base: 0, len: 0 }
     let have_stack = false
     if cpu.gpr(4) == 0 {
@@ -440,7 +520,7 @@ pub fn run_elf(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState
                 }
             }
             if !have {
-                match fetch_and_translate(rip, code_empty(), 0, false, mut buf) {
+                match fetch_and_translate(rip, code_empty(), 0, false, mut buf, trace) {
                     .Ok(blk) => {
                         let clen = blk.code_len.to_u64()
                         if clen == 0 || clen > rt.cache.mem.len {
@@ -457,6 +537,9 @@ pub fn run_elf(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState
                                 .Some(s) => {
                                     match rt.cache.alloc_block(clen, s) {
                                         .Some(al) => {
+                                            if trace {
+                                                trace_line(true, "BLOCK rip=$rip off=${al.code_off} clen=$clen insns=${blk.insn_count}\n")
+                                            }
                                             Cache.write_block(rt.cache, al.code_off, buf)
                                             rt.meta.set_host(s, al.host_pc)
                                             rt.ibtc.put(rip, al.host_pc)
@@ -480,16 +563,25 @@ pub fn run_elf(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.SyscallState
                         }
                     }
                     .Translate => {
+                        if trace {
+                            trace_line(true, "FAULT translate rip=$rip\n")
+                        }
                         fault = FAULT_TRANSLATE
                         running = false
                     }
                     .BadTarget => {
+                        if trace {
+                            trace_line(true, "FAULT bad_target rip=$rip\n")
+                        }
                         fault = FAULT_BAD_TARGET
                         running = false
                     }
                 }
             }
             if running && have {
+                if trace {
+                    trace_line(true, "CALL rip=$rip host_off=${host - rt.cache.mem.base}\n")
+                }
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 steps += 1
                 cpu.set_rip(next)

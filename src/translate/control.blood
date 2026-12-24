@@ -195,16 +195,11 @@ priv fn ret_imm(n: lysis.ir.Insn) -> u64 {
 /// Map a Jcc condition to an ARM64 condition. NZCV-expressible conditions map directly;
 /// parity conditions materialize through the flags seam into X17 and branch on X17 != 0.
 priv fn jcc_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode) -> lysis.isa.arm64.Cond {
-    if lysis.translate.flags.is_nzcv_cond(cc) {
-        match lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(cc)) {
-            .Some(c) => c
-            .None => lysis.isa.arm64.Cond.Eq
-        }
-    } else {
-        lysis.translate.flags.eval_cond(mut b, cc, rx(17))
-        lysis.emit.arm64.cmp_imm_w(mut b, rx(17), 0)
-        lysis.isa.arm64.Cond.Ne
-    }
+    lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
+    lysis.translate.flags.eval_cond(mut b, cc, rx(19))
+    lysis.emit.arm64.cmp_imm_w(mut b, rx(19), 0)
+    lysis.emit.arm64.ldr_x_post(mut b, rx(19), lysis.isa.arm64.sp(), 16)
+    lysis.isa.arm64.Cond.Ne
 }
 
 pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {

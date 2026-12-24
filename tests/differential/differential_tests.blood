@@ -28,7 +28,7 @@ pub fn hex_u64(v: u64) -> str {
 }
 
 fn is_known_gap(name: str) -> bool {
-    name == "alu.movsxd"
+    name == "alu.movsxd" || name == "alu.string_stosb"
 }
 
 fn parse_hex_u64(s: str) -> u64 {

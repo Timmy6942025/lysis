@@ -1,10 +1,10 @@
-/// Guest CPU state layout: a flat 96-word (768-byte) array of u64 slots.
+/// Guest CPU state layout: a flat 106-word (848-byte) array of u64 slots.
 /// Byte offset of word N is N * 8. The JIT block receives a pointer to `words[0]` in X0
 /// (moved to X28 in the prologue) and accesses every field with LDR/STR at these offsets.
 namespace lysis.runtime
 
 /// Number of 64-bit words in a `Cpu`.
-pub const CPU_WORDS: u64 = 96
+pub const CPU_WORDS: u64 = 106
 
 /// Word indices (byte offset = index * 8).
 pub const W_RAX: u64 = 0
@@ -54,6 +54,9 @@ pub const OFF_FLAGS_RESULT: u64 = 712
 pub const OFF_FLAGS_LHS: u64 = 720
 pub const OFF_FLAGS_RHS: u64 = 728
 pub const OFF_X87_TOP: u64 = 736
+pub const OFF_VSCRATCH0: u64 = 768
+pub const OFF_VSCRATCH1: u64 = 784
+pub const OFF_SCALAR_TMP: u64 = 800
 
 /// Lazy-EFLAGS tag stored in `W_FLAGS_KIND` (0 = none materialized).
 pub const FLAGS_NONE: u64 = 0
@@ -64,15 +67,17 @@ pub const FLAGS_INC: u64 = 4
 pub const FLAGS_DEC: u64 = 5
 pub const FLAGS_CMP: u64 = 6
 pub const FLAGS_TEST: u64 = 7
+pub const FLAGS_ADC: u64 = 8
+pub const FLAGS_SBB: u64 = 9
 
 /// The guest CPU state. Flat, `Copy`, no heap.
 @derive(Copy)
 pub struct Cpu {
-    words: [u64; 96]
+    words: [u64; 106]
 }
 
 pub fn Cpu.new() -> Cpu {
-    Cpu { words: [0; 96] }
+    Cpu { words: [0; 106] }
 }
 
 pub fn Cpu.gpr(c: Cpu, i: u64) -> u64 {
