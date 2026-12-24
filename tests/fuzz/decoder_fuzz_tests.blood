@@ -1,0 +1,82 @@
+/// Decoder fuzzing: arbitrary byte streams must never trap, must terminate, must report a
+/// length within the input slice, and must be deterministic. Prefix-heavy streams exercise the
+/// legacy/REX/VEX scanners.
+namespace lysis.tests.fuzz
+
+fn check_decode(code: [u8]) {
+    match lysis.decode.decode_one(code, 0x1000) {
+        .Ok(i) => {
+            assert i.len >= 1
+            assert i.len.to_u64() <= code.len()
+            assert i.prefix.rex == 0 || i.prefix.vex == 0
+            match lysis.decode.decode_one(code, 0x1000) {
+                .Ok(j) => {
+                    assert i.len == j.len
+                    assert i.op == j.op
+                    assert i.imm == j.imm
+                    assert i.nops == j.nops
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(e) => {
+            assert e.at.to_u64() <= code.len() + 1
+            match lysis.decode.decode_one(code, 0x1000) {
+                .Ok(_) => assert false
+                .Err(e2) => assert e.at == e2.at
+            }
+        }
+    }
+}
+
+test "decoder fuzz: random bytes never trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n = t.uint_span(1, 15)
+    let raw = t.bytes(n)
+    check_decode(raw.view_of())
+}
+
+test "decoder fuzz: prefix-heavy streams never trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let prefixes: [u8; 14] = [0x66, 0x67, 0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x40, 0x48, 0x4F]
+    let len = t.uint_span(2, 15)
+    let buf = Vec.new<u8>()
+    let npre = t.uint_span(0, len - 1)
+    for i in 0..npre {
+        let _ = i
+        let p = prefixes[t.uint_span(0, 13)]
+        buf.push(p)
+    }
+    let tail_len = len - npre
+    for i in 0..tail_len {
+        let _ = i
+        let b = t.uint_span(0, 255).to_u8()
+        buf.push(b)
+    }
+    check_decode(buf.view_of())
+}
+
+test "decoder fuzz: VEX/EVEX heads" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let heads: [u8; 3] = [0xC4, 0xC5, 0x62]
+    let len = t.uint_span(2, 15)
+    let buf = Vec.new<u8>()
+    buf.push(heads[t.uint_span(0, 2)])
+    for i in 0..(len - 1) {
+        let _ = i
+        buf.push(t.uint_span(0, 255).to_u8())
+    }
+    check_decode(buf.view_of())
+}
+
+test "decoder fuzz: verify.property random streams" {
+    verify.property(seed: 1777, trials: 400) { mut t =>
+        let n = t.uint_span(1, 15)
+        let raw = t.bytes(n)
+        let code = raw.view_of()
+        match lysis.decode.decode_one(code, 0x4000) {
+            .Ok(i) => i.len >= 1 && i.len.to_u64() <= code.len()
+            .Err(e) => e.at.to_u64() <= code.len() + 1
+        }
+    }
+}

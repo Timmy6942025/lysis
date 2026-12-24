@@ -1,0 +1,38 @@
+namespace lysis.verify.tso_tests
+
+test "verify.spec TSO store-buffering model proves safety invariants" {
+    let m = lysis.verify.tso_model.TsoModel { sc: false }
+    let sp = verify.spec<lysis.verify.tso_model.TsoModel, lysis.verify.tso_model.TsoState, lysis.verify.tso_model.TsoAct>(m)
+    let opts = verify.ExploreOptions { name: "tso_sb", deadlock: false }
+    let space = sp.explore(opts)
+    assert space.states_len() > 0
+    // The relaxed (0, 0) outcome must be reachable under TSO.
+    let found = false
+    for i in 0..space.states_len() {
+        match space.get_cloned(i) {
+            .Some(s) => {
+                if lysis.verify.tso_model.is_relaxed_outcome(s) { found = true }
+            }
+            .None => {}
+        }
+    }
+    assert found
+}
+
+test "verify.spec SC store-buffering model rejects the relaxed outcome" {
+    let m = lysis.verify.tso_model.TsoModel { sc: true }
+    let sp = verify.spec<lysis.verify.tso_model.TsoModel, lysis.verify.tso_model.TsoState, lysis.verify.tso_model.TsoAct>(m)
+    let opts = verify.ExploreOptions { name: "sc_sb", deadlock: false }
+    let space = sp.explore(opts)
+    assert space.states_len() > 0
+    let found = false
+    for i in 0..space.states_len() {
+        match space.get_cloned(i) {
+            .Some(s) => {
+                if lysis.verify.tso_model.is_relaxed_outcome(s) { found = true }
+            }
+            .None => {}
+        }
+    }
+    assert !found
+}

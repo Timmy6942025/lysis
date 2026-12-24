@@ -65,4 +65,6 @@ Package {
             "madvise",
         ]
     }
+    // W1-17 addition: verify.spec model checking and let/verify.property for tests.
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

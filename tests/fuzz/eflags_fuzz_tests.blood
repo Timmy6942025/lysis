@@ -1,0 +1,60 @@
+/// Lazy-EFLAGS fuzzing: random operands and widths compared between the direct x86 reference
+/// and the lazy materializer, plus condition-code consistency.
+namespace lysis.tests.fuzz.eflags
+
+fn width_of(sel: u64) -> u8 {
+    match sel % 4 {
+        0 => 8
+        1 => 16
+        2 => 32
+        _ => 64
+    }
+}
+
+test "eflags fuzz: lazy materializer equals reference" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let kind = t.uint_span(1, 7).to_u8()
+    let w = width_of(t.uint_span(0, 3))
+    let a = t.draw<u64>()
+    let b = t.draw<u64>()
+    let res = lysis.verify.eflags.masked_result(kind, w, a, b)
+    let direct = lysis.verify.eflags.ref_flags(kind, w, a, b)
+    let lazy = lysis.verify.eflags.lazy_flags(kind, w, res, a, b)
+    assert (direct & lysis.verify.eflags.ARITH_MASK) == (lazy & lysis.verify.eflags.ARITH_MASK)
+    assert (res & ~lysis.verify.eflags.width_mask(w)) == 0
+    // eval_cond must be deterministic and stable under x86 bit layout.
+    let cc = t.uint_span(0, 15).to_u8()
+    assert lysis.verify.eflags.eval_cond(cc, direct) == lysis.verify.eflags.eval_cond(cc, lazy)
+}
+
+test "eflags fuzz: verify.property over 500 random flag operations" {
+    verify.property(seed: 90210, trials: 500) { mut t =>
+        let kind = t.uint_span(1, 7).to_u8()
+        let w = width_of(t.uint_span(0, 3))
+        let a = t.draw<u64>()
+        let b = t.draw<u64>()
+        let res = lysis.verify.eflags.masked_result(kind, w, a, b)
+        let direct = lysis.verify.eflags.ref_flags(kind, w, a, b)
+        let lazy = lysis.verify.eflags.lazy_flags(kind, w, res, a, b)
+        (direct & lysis.verify.eflags.ARITH_MASK) == (lazy & lysis.verify.eflags.ARITH_MASK)
+    }
+}
+
+test "eflags fuzz: condition codes partition complementary pairs" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0..64 {
+        let kind = t.uint_span(1, 7).to_u8()
+        let w = width_of(t.uint_span(0, 3))
+        let a = t.draw<u64>()
+        let b = t.draw<u64>()
+        let flags = lysis.verify.eflags.ref_flags(kind, w, a, b)
+        // Every even/odd pair (O/NO, B/AE, E/NE, BE/A, S/NS, P/NP, L/GE, LE/G) is complementary.
+        for pair in 0..8u64 {
+            let even = (pair * 2).to_u8()
+            let odd = even + 1
+            let e = lysis.verify.eflags.eval_cond(even, flags)
+            let o = lysis.verify.eflags.eval_cond(odd, flags)
+            assert e != o
+        }
+    }
+}

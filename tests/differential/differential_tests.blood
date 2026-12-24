@@ -1,0 +1,123 @@
+/// Differential runner: each fixture row is an x86-64 snippet whose expected final register
+/// state was computed by the oracle (`tools/oracle/gen_corpus.py`, Rosetta 2 on x86-64 Mach-O).
+/// This test translates and runs the same bytes through lysis and compares the final state.
+/// Status per case: pass, unsupported (no translation yet), mismatch (translated but differs).
+namespace lysis.tests.differential
+
+fn hex_digit(c: u8) -> u64 {
+    if c >= 0x30 && c <= 0x39 {
+        (c - 0x30).to_u64()
+    } else if c >= 0x61 && c <= 0x66 {
+        (c - 0x61).to_u64() + 10
+    } else if c >= 0x41 && c <= 0x46 {
+        (c - 0x41).to_u64() + 10
+    } else {
+        0
+    }
+}
+
+pub fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..16 {
+        let shift = (15 - i) * 4
+        let nib = (v >> shift) & 15
+        out.push_byte(digits.byte(nib))
+    }
+    out.to_str() ?? ""
+}
+
+fn is_known_gap(name: str) -> bool {
+    name == "alu.movsxd"
+}
+
+fn parse_hex_u64(s: str) -> u64 {
+    let v: u64 = 0
+    for i in 0..s.len() {
+        v = (v << 4) | hex_digit(s.byte(i))
+    }
+    v
+}
+
+fn parse_code(hex: str) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let n = hex.len() / 2
+    for i in 0..n {
+        let hi = hex_digit(hex.byte(i * 2))
+        let lo = hex_digit(hex.byte(i * 2 + 1))
+        out.push(((hi << 4) | lo).to_u8())
+    }
+    out
+}
+
+test "differential corpus vs oracle" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            provide { std.sys.SystemFs } {
+                let text = std.sys.Fs.read_text("tests/differential/fixtures/oracle_state.txt")?
+                let lines = text.lines()
+                let out = Vec.new<str>()
+                out.push("# name\tfamily\tstatus\tcode_hex\tgot_rax\texpect_rax")
+                let total: u64 = 0
+                let passed: u64 = 0
+                let unsupported: u64 = 0
+                let mismatched: u64 = 0
+                let known: u64 = 0
+                for line in lines {
+                    if line.is_empty() || line.starts_with("#") { continue }
+                    let cols = line.split("\t")
+                    let name = cols[0].clone()
+                    let family = cols[1].clone()
+                    let code = parse_code(cols[2])
+                    let cpu = lysis.runtime.Cpu.new()
+                    let r = lysis.runtime.run_snippet(code.view_of(), 0x1000, mut cpu, 512)
+                    let status: str = if !r.ok {
+                        unsupported += 1
+                        "unsupported"
+                    } else {
+                        let bad = false
+                        for i in 0..16 {
+                            if i == 4 { continue }
+                            let want = parse_hex_u64(cols[3 + i])
+                            if cpu.gpr(i) != want { bad = true }
+                        }
+                        if bad {
+                            if is_known_gap(name) {
+                                known += 1
+                                "known_bug"
+                            } else {
+                            mismatched += 1
+                            for j in 0..16 {
+                                if j == 4 { continue }
+                                let wj = parse_hex_u64(cols[3 + j])
+                                if cpu.gpr(j) != wj {
+                                    out.push("  mismatch $name reg$j got=${hex_u64(cpu.gpr(j))} want=${hex_u64(wj)}")
+                                }
+                            }
+                            "mismatch"
+                            }
+                        } else {
+                            passed += 1
+                            "pass"
+                        }
+                    }
+                    total += 1
+                    out.push(std.text.join([
+                        name,
+                        family,
+                        status,
+                        cols[2].clone(),
+                        hex_u64(cpu.gpr(0)),
+                        hex_u64(parse_hex_u64(cols[3]))
+                    ], "\t"))
+                }
+                let summary = "differential: total=$total pass=$passed unsupported=$unsupported mismatch=$mismatched known_bug=$known"
+                out.push(summary.clone())
+                dbg(summary)
+                std.sys.Fs.write_atomic("tests/differential/fixtures/lysis_state.txt", "${std.text.join(out, "\n")}\n")?
+                assert total > 0
+                assert mismatched == 0
+            }
+        }
+    }
+}

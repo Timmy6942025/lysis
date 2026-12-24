@@ -1,0 +1,104 @@
+namespace lysis.verify.eflags_tests
+
+test "ref_flags add edge cases" {
+    // 0x7F + 0x01 = 0x80: SF, OF, AF set; CF clear; PF odd (0x80 has one bit) -> clear
+    let f = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_ADD, 8, 0x7F, 0x01)
+    assert (f & lysis.verify.eflags.SF) != 0
+    assert (f & lysis.verify.eflags.OF) != 0
+    assert (f & lysis.verify.eflags.AF) != 0
+    assert (f & lysis.verify.eflags.CF) == 0
+    assert (f & lysis.verify.eflags.ZF) == 0
+    assert (f & lysis.verify.eflags.PF) == 0
+    // 0xFF + 0x01 = 0x00: CF, ZF, PF, AF set; OF clear
+    let g = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_ADD, 8, 0xFF, 0x01)
+    assert (g & lysis.verify.eflags.CF) != 0
+    assert (g & lysis.verify.eflags.ZF) != 0
+    assert (g & lysis.verify.eflags.PF) != 0
+    assert (g & lysis.verify.eflags.AF) != 0
+    assert (g & lysis.verify.eflags.OF) == 0
+}
+
+test "ref_flags sub and cmp edge cases" {
+    // 0 - 1 = 0xFF: CF, SF, AF set; OF clear
+    let f = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_SUB, 8, 0, 1)
+    assert (f & lysis.verify.eflags.CF) != 0
+    assert (f & lysis.verify.eflags.SF) != 0
+    assert (f & lysis.verify.eflags.AF) != 0
+    assert (f & lysis.verify.eflags.OF) == 0
+    // 0x80 - 1 = 0x7F: OF set (negative - positive = positive overflow), CF clear
+    let g = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_SUB, 8, 0x80, 1)
+    assert (g & lysis.verify.eflags.OF) != 0
+    assert (g & lysis.verify.eflags.CF) == 0
+    // cmp is sub without writeback; flags equal sub flags
+    assert lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_CMP, 8, 5, 7) == lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_SUB, 8, 5, 7)
+    // 64-bit borrow
+    let h = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_SUB, 64, 0, 1)
+    assert (h & lysis.verify.eflags.CF) != 0
+}
+
+test "logic/test flags clear CF and OF" {
+    let f = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_LOGIC, 32, 0xF0, 0x0F)
+    assert (f & lysis.verify.eflags.CF) == 0
+    assert (f & lysis.verify.eflags.OF) == 0
+    assert (f & lysis.verify.eflags.ZF) != 0
+    assert (f & lysis.verify.eflags.PF) != 0
+    let t = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_TEST, 8, 0x80, 0x80)
+    assert (t & lysis.verify.eflags.SF) != 0
+    assert (t & lysis.verify.eflags.ZF) == 0
+    assert (t & lysis.verify.eflags.CF) == 0
+}
+
+test "inc/dec preserve cf in model (cf reported 0) and set OF at boundaries" {
+    // inc 0x7F -> 0x80 overflows
+    assert (lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_INC, 8, 0x7F, 0) & lysis.verify.eflags.OF) != 0
+    assert (lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_INC, 8, 0x7F, 0) & lysis.verify.eflags.CF) == 0
+    // inc 0xFF -> 0x00 sets ZF
+    assert (lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_INC, 8, 0xFF, 0) & lysis.verify.eflags.ZF) != 0
+    // dec 0x80 -> 0x7F overflows
+    assert (lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_DEC, 8, 0x80, 0) & lysis.verify.eflags.OF) != 0
+    // dec 0 -> 0xFF
+    assert (lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_DEC, 8, 0, 0) & lysis.verify.eflags.SF) != 0
+}
+
+test "condition codes follow x86 truth table" {
+    let flags = lysis.verify.eflags.ref_flags(lysis.verify.eflags.K_SUB, 8, 5, 7) // 5 < 7: CF=1, SF=1, OF=0, ZF=0
+    assert lysis.verify.eflags.eval_cond(2, flags)          // B
+    assert !lysis.verify.eflags.eval_cond(3, flags)         // AE
+    let zf = lysis.verify.eflags.ZF
+    assert lysis.verify.eflags.eval_cond(4, zf)             // E
+    assert !lysis.verify.eflags.eval_cond(5, zf)            // NE
+    assert lysis.verify.eflags.eval_cond(6, flags)          // BE (CF=1)
+    assert !lysis.verify.eflags.eval_cond(7, flags)         // A
+    assert lysis.verify.eflags.eval_cond(8, flags)          // S
+    assert lysis.verify.eflags.eval_cond(12, flags)         // L (SF != OF)
+    assert !lysis.verify.eflags.eval_cond(13, flags)        // GE
+    assert lysis.verify.eflags.eval_cond(14, flags)         // LE (ZF || SF != OF)
+    assert !lysis.verify.eflags.eval_cond(15, flags)        // G
+    assert lysis.verify.eflags.eval_cond(0, lysis.verify.eflags.OF)          // O
+    assert lysis.verify.eflags.eval_cond(1, 0)              // NO
+    assert lysis.verify.eflags.eval_cond(9, 0)              // NS
+    assert lysis.verify.eflags.eval_cond(10, lysis.verify.eflags.PF)         // P
+    assert lysis.verify.eflags.eval_cond(11, 0)             // NP
+}
+
+test "adc/sbb chains agree with direct two-step reference" {
+    let (r, f) = lysis.verify.eflags.adc_sbb(true, 8, 0xFF, 0, false) // adc 0xFF, 0 + carry 1 = 0x00, CF=1
+    assert r == 0
+    assert (f & lysis.verify.eflags.CF) != 0
+    assert (f & lysis.verify.eflags.ZF) != 0
+    let (r2, f2) = lysis.verify.eflags.adc_sbb(true, 8, 0, 0, true) // sbb 0, 0, carry 1 = 0xFF, CF=1
+    assert r2 == 0xFF
+    assert (f2 & lysis.verify.eflags.CF) != 0
+    assert (f2 & lysis.verify.eflags.SF) != 0
+    let (r3, f3) = lysis.verify.eflags.adc_sbb(true, 64, 0, 0, true)
+    assert r3 == 0xFFFF_FFFF_FFFF_FFFF
+    assert (f3 & lysis.verify.eflags.CF) != 0
+}
+
+test "verify.spec lazy EFLAGS model proves materializer equivalence" {
+    let m = lysis.verify.eflags_model.LazyFlagsModel {}
+    let sp = verify.spec<lysis.verify.eflags_model.LazyFlagsModel, lysis.verify.eflags_model.LazyState, lysis.verify.eflags_model.LazyAct>(m)
+    let opts = verify.ExploreOptions { name: "lazy_eflags", deadlock: false }
+    let space = sp.explore(opts)
+    assert space.states_len() >= 200
+}

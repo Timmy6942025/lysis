@@ -1,0 +1,129 @@
+/// verify.spec model of x86-64 legacy/REX/VEX prefix grammar.
+/// Tokens mirror the decoder's prefix scanner: legacy prefixes and REX, or a VEX2/VEX3 prefix
+/// followed directly by the opcode. The model proves every reachable prefix state obeys the
+/// invariants lysis relies on: REX and VEX are mutually exclusive, a REX not immediately before
+/// the opcode is dropped by a later legacy prefix, VEX is only 2 or 3 bytes, and the prefix
+/// bytes never exceed the 15-byte instruction limit.
+namespace lysis.verify.prefix_model
+
+@derive(Copy, Eq, Hash)
+pub struct PrefixState {
+    pub len: u8
+    pub rex: u8
+    pub vex: u8
+    pub op_size: u8
+    pub lock: bool
+    pub rep: bool
+    pub done: bool
+}
+
+@derive(Copy, Eq)
+pub enum PrefixAct {
+    RexW,
+    RexR,
+    Legacy66,
+    LegacyF3,
+    Lock,
+    Vex2,
+    Vex3,
+    Opcode
+}
+
+impl verify.Named<PrefixAct> for PrefixModel {
+    fn action_name(m: PrefixModel, a: PrefixAct) -> str {
+        let _ = m
+        match a {
+            .RexW => "rex.w"
+            .RexR => "rex.r"
+            .Legacy66 => "66"
+            .LegacyF3 => "f3"
+            .Lock => "lock"
+            .Vex2 => "vex2"
+            .Vex3 => "vex3"
+            .Opcode => "opcode"
+        }
+    }
+}
+
+@derive(Copy)
+pub struct PrefixModel {}
+
+impl verify.Model<PrefixState, PrefixAct> for PrefixModel {
+    fn init(m: PrefixModel, mut out: Vec<PrefixState>) {
+        let _ = m
+        out.push(PrefixState { len: 0, rex: 0, vex: 0, op_size: 1, lock: false, rep: false, done: false })
+    }
+
+    fn actions(m: PrefixModel, s: PrefixState, mut out: Vec<PrefixAct>) {
+        let _ = m
+        if s.done { return }
+        if s.vex == 0 {
+            out.push(.RexW)
+            out.push(.RexR)
+        }
+        out.push(.Legacy66)
+        out.push(.LegacyF3)
+        out.push(.Lock)
+        if s.rex == 0 && s.len == 0 {
+            out.push(.Vex2)
+            out.push(.Vex3)
+        }
+        out.push(.Opcode)
+    }
+
+    fn step(m: PrefixModel, s: PrefixState, a: PrefixAct) -> Option<PrefixState> {
+        let _ = m
+        if s.done { return .None }
+        match a {
+            .Opcode => {
+                if s.len + 1 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 1, rex: s.rex, vex: s.vex, op_size: s.op_size, lock: s.lock, rep: s.rep, done: true })
+            }
+            .RexW => {
+                if s.vex != 0 || s.len + 2 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 1, rex: 0x48, vex: 0, op_size: 8, lock: s.lock, rep: s.rep, done: false })
+            }
+            .RexR => {
+                if s.vex != 0 || s.len + 2 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 1, rex: 0x44, vex: 0, op_size: s.op_size, lock: s.lock, rep: s.rep, done: false })
+            }
+            .Legacy66 => {
+                if s.vex != 0 || s.len + 2 > 15 { return .None }
+                // A legacy prefix after an effective REX clears it (REX must be last).
+                .Some(PrefixState { len: s.len + 1, rex: 0, vex: 0, op_size: 2, lock: s.lock, rep: s.rep, done: false })
+            }
+            .LegacyF3 => {
+                if s.vex != 0 || s.len + 2 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 1, rex: 0, vex: 0, op_size: s.op_size, lock: s.lock, rep: true, done: false })
+            }
+            .Lock => {
+                if s.vex != 0 || s.len + 2 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 1, rex: 0, vex: 0, op_size: s.op_size, lock: true, rep: s.rep, done: false })
+            }
+            .Vex2 => {
+                if s.len + 3 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 2, rex: 0, vex: 2, op_size: 1, lock: s.lock, rep: s.rep, done: false })
+            }
+            .Vex3 => {
+                if s.len + 4 > 15 { return .None }
+                .Some(PrefixState { len: s.len + 3, rex: 0, vex: 3, op_size: 1, lock: s.lock, rep: s.rep, done: false })
+            }
+        }
+    }
+
+    fn check(m: PrefixModel, s: PrefixState, mut broken: Vec<verify.FailureId>) {
+        let _ = m
+        if s.rex != 0 && s.vex != 0 {
+            broken.push(verify.FailureId.invariant("prefix.rex_vex", verify.FailureKind.Custom("REX and VEX both active")))
+        }
+        if s.vex != 0 && s.vex != 2 && s.vex != 3 {
+            broken.push(verify.FailureId.invariant("prefix.vex_kind", verify.FailureKind.Custom("unknown VEX kind")))
+        }
+        if s.len > 15 {
+            broken.push(verify.FailureId.invariant("prefix.length", verify.FailureKind.Custom("instruction length outside 1..=15")))
+        }
+        if s.op_size != 1 && s.op_size != 2 && s.op_size != 4 && s.op_size != 8 {
+            broken.push(verify.FailureId.invariant("prefix.op_size", verify.FailureKind.Custom("operand size is not 1/2/4/8")))
+        }
+            }
+}
