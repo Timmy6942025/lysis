@@ -1,0 +1,1562 @@
+/// Windows PE32+ (x86-64) loader: header parse, section mapping, ASLR DIR64 base
+/// relocations, import resolution (IAT), exports (EAT + forwarders), TLS directory,
+/// exception directory (.pdata/.xdata), TEB/PEB/PEB_LDR_DATA/ProcessParameters setup,
+/// initial thread stack, DLL loading hooks and `get_proc_address`.
+/// Reference: docs/PE32-LOADER.md. No module-level mutable state: everything lives in the
+/// `PeProcess` value passed explicitly.
+namespace lysis.loader.pe
+
+pub const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D
+pub const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550
+pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664
+pub const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020B
+
+pub const IMAGE_FILE_RELOCS_STRIPPED: u16 = 0x0001
+pub const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002
+pub const IMAGE_FILE_DLL: u16 = 0x2000
+
+pub const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2
+pub const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3
+
+pub const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020
+pub const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040
+pub const IMAGE_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080
+pub const IMAGE_SCN_MEM_DISCARDABLE: u32 = 0x0200_0000
+pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000
+pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000
+pub const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000
+
+pub const DIR_EXPORT: u64 = 0
+pub const DIR_IMPORT: u64 = 1
+pub const DIR_RESOURCE: u64 = 2
+pub const DIR_EXCEPTION: u64 = 3
+pub const DIR_SECURITY: u64 = 4
+pub const DIR_BASERELOC: u64 = 5
+pub const DIR_DEBUG: u64 = 6
+pub const DIR_ARCHITECTURE: u64 = 7
+pub const DIR_GLOBALPTR: u64 = 8
+pub const DIR_TLS: u64 = 9
+pub const DIR_LOAD_CONFIG: u64 = 10
+pub const DIR_BOUND_IMPORT: u64 = 11
+pub const DIR_IAT: u64 = 12
+pub const DIR_DELAY_IMPORT: u64 = 13
+pub const DIR_CLR: u64 = 14
+pub const DIR_RESERVED: u64 = 15
+
+pub const IMAGE_REL_BASED_ABSOLUTE: u16 = 0
+pub const IMAGE_REL_BASED_HIGH: u16 = 1
+pub const IMAGE_REL_BASED_LOW: u16 = 2
+pub const IMAGE_REL_BASED_HIGHLOW: u16 = 3
+pub const IMAGE_REL_BASED_DIR64: u16 = 10
+
+pub const IMAGE_ORDINAL_FLAG64: u64 = 0x8000_0000_0000_0000
+
+pub const MAX_SECTIONS: u64 = 32
+pub const NUM_DIRS: u64 = 16
+pub const MAX_MODULES: u64 = 16
+
+pub const TEB_SIZE: u64 = 0x2000
+pub const PEB_SIZE: u64 = 0x400
+pub const LDR_SIZE: u64 = 0x100
+pub const PARAMS_SIZE: u64 = 0x400
+pub const TLS_ARRAY_SLOTS: u64 = 64
+pub const TLS_ARRAY_BYTES: u64 = 512
+pub const ENV_ARENA_SIZE: u64 = 0x10000
+pub const DEFAULT_STACK_SIZE: u64 = 0x100000
+pub const ENV_ARENA_OFF_TEB: u64 = 0x0000
+pub const ENV_ARENA_OFF_PEB: u64 = 0x2000
+pub const ENV_ARENA_OFF_LDR: u64 = 0x2400
+pub const ENV_ARENA_OFF_PARAMS: u64 = 0x2500
+pub const ENV_ARENA_OFF_TLS_ARRAY: u64 = 0x2900
+pub const ENV_ARENA_OFF_HEAP: u64 = 0x2A00
+pub const ENV_ARENA_OFF_HEAPS: u64 = 0x2A40
+pub const ENV_ARENA_OFF_ENV: u64 = 0x2A80
+pub const ENV_ARENA_OFF_FREE: u64 = 0x2B00
+
+pub const OS_MAJOR: u32 = 10
+pub const OS_MINOR: u32 = 0
+pub const OS_BUILD: u16 = 19045
+pub const NUM_PROCESSORS: u32 = 12
+pub const DEFAULT_LOCALE: u32 = 0x0409
+
+// TEB key offsets (x64).
+pub const TEB_EXCEPTION_LIST: u64 = 0x00
+pub const TEB_STACK_BASE: u64 = 0x08
+pub const TEB_STACK_LIMIT: u64 = 0x10
+pub const TEB_SELF: u64 = 0x30
+pub const TEB_CLIENT_ID_PROCESS: u64 = 0x40
+pub const TEB_CLIENT_ID_THREAD: u64 = 0x48
+pub const TEB_TLS_POINTER: u64 = 0x58
+pub const TEB_PEB: u64 = 0x60
+pub const TEB_LAST_ERROR: u64 = 0x68
+pub const TEB_CURRENT_LOCALE: u64 = 0x118
+pub const TEB_DEALLOCATION_STACK: u64 = 0x1478
+
+// PEB key offsets (x64).
+pub const PEB_BEING_DEBUGGED: u64 = 0x02
+pub const PEB_IMAGE_BASE: u64 = 0x10
+pub const PEB_LDR: u64 = 0x18
+pub const PEB_PROCESS_PARAMS: u64 = 0x20
+pub const PEB_PROCESS_HEAP: u64 = 0x30
+pub const PEB_NUMBER_OF_PROCESSORS: u64 = 0xB8
+pub const PEB_NT_GLOBAL_FLAG: u64 = 0xBC
+pub const PEB_CRITICAL_SECTION_TIMEOUT: u64 = 0xC0
+pub const PEB_HEAP_SEGMENT_RESERVE: u64 = 0xC8
+pub const PEB_HEAP_SEGMENT_COMMIT: u64 = 0xD0
+pub const PEB_HEAP_DECOMMIT_TOTAL: u64 = 0xD8
+pub const PEB_HEAP_DECOMMIT_FREE: u64 = 0xE0
+pub const PEB_NUMBER_OF_HEAPS: u64 = 0xE8
+pub const PEB_MAX_HEAPS: u64 = 0xEC
+pub const PEB_PROCESS_HEAPS: u64 = 0xF0
+pub const PEB_OS_MAJOR_VERSION: u64 = 0x118
+pub const PEB_OS_MINOR_VERSION: u64 = 0x11C
+pub const PEB_OS_BUILD_NUMBER: u64 = 0x120
+pub const PEB_OS_CSD_VERSION: u64 = 0x122
+pub const PEB_OS_PLATFORM_ID: u64 = 0x124
+pub const PEB_IMAGE_SUBSYSTEM: u64 = 0x128
+pub const PEB_IMAGE_SUBSYSTEM_MAJOR: u64 = 0x12C
+pub const PEB_IMAGE_SUBSYSTEM_MINOR: u64 = 0x130
+pub const PEB_AFFINITY_MASK: u64 = 0x138
+pub const PEB_SESSION_ID: u64 = 0x258
+
+// PEB_LDR_DATA and LDR_DATA_TABLE_ENTRY offsets (x64).
+pub const LDR_LENGTH: u64 = 0x00
+pub const LDR_INITIALIZED: u64 = 0x04
+pub const LDR_LOAD_LIST: u64 = 0x10
+pub const LDR_MEMORY_LIST: u64 = 0x20
+pub const LDR_INIT_LIST: u64 = 0x30
+
+pub const LDR_IN_LOAD_LINKS: u64 = 0x00
+pub const LDR_IN_MEMORY_LINKS: u64 = 0x10
+pub const LDR_IN_INIT_LINKS: u64 = 0x20
+pub const LDR_DLL_BASE: u64 = 0x30
+pub const LDR_ENTRY_POINT: u64 = 0x38
+pub const LDR_SIZE_OF_IMAGE: u64 = 0x40
+pub const LDR_FULL_DLL_NAME: u64 = 0x48
+pub const LDR_BASE_DLL_NAME: u64 = 0x58
+pub const LDR_ENTRY_BYTES: u64 = 0x120
+
+@derive(Copy, Eq, Show)
+pub enum PeError {
+    NotPe
+    UnsupportedMachine
+    UnsupportedFormat
+    Truncated
+    BadOptionalHeader
+    TooManySections
+    BadSectionTable
+    SectionOutOfImage
+    RelocsMissing
+    BadRelocation
+    BadDirectory
+    BadTls
+    BadForwarder
+    MmapFailed
+    ArenaExhausted
+    TooManyModules
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExportTarget {
+    Address(u64)
+    Forwarder(u64)
+    Missing
+}
+
+@derive(Copy)
+pub enum Lookup {
+    Found(u64)
+    Fwd(u64)
+    Miss
+}
+
+@derive(Copy)
+pub struct DataDir {
+    pub rva: u32
+    pub size: u32
+}
+
+@derive(Copy)
+pub struct Section {
+    pub name: [u8; 8]
+    pub virtual_size: u32
+    pub virtual_address: u32
+    pub size_of_raw_data: u32
+    pub pointer_to_raw_data: u32
+    pub characteristics: u32
+}
+
+@derive(Copy)
+pub struct PeInfo {
+    pub machine: u16
+    pub num_sections: u16
+    pub characteristics: u16
+    pub entry_rva: u32
+    pub image_base: u64
+    pub section_alignment: u32
+    pub file_alignment: u32
+    pub os_major: u16
+    pub os_minor: u16
+    pub subsystem_version_major: u16
+    pub size_of_image: u32
+    pub size_of_headers: u32
+    pub subsystem: u16
+    pub dll_characteristics: u16
+    pub stack_reserve: u64
+    pub stack_commit: u64
+    pub heap_reserve: u64
+    pub heap_commit: u64
+    pub num_dirs: u32
+    pub dirs: [DataDir; 16]
+    pub sections: [Section; 32]
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+pub fn align_up(v: u64, align: u64) -> u64 {
+    if align == 0 { return v }
+    ((v + align - 1) / align) * align
+}
+
+priv fn ru16(b: [u8], off: u64) -> u16 {
+    if off + 2 > b.len() { return 0 }
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+priv fn ru32(b: [u8], off: u64) -> u32 {
+    if off + 4 > b.len() { return 0 }
+    let v: u32 = 0
+    v = b[off].to_u32()
+    v = v | (b[off + 1].to_u32() << 8)
+    v = v | (b[off + 2].to_u32() << 16)
+    v = v | (b[off + 3].to_u32() << 24)
+    v
+}
+
+priv fn ru64(b: [u8], off: u64) -> u64 {
+    if off + 8 > b.len() { return 0 }
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = v | (b[off + i].to_u64() << (i * 8))
+        i += 1
+    }
+    v
+}
+
+/// Mapped-in-memory size of a section (VirtualSize, or SizeOfRawData when VirtualSize is 0
+/// or smaller).
+pub fn section_mapped_size(s: Section) -> u64 {
+    let vs = s.virtual_size.to_u64()
+    let raw = s.size_of_raw_data.to_u64()
+    if vs == 0 { raw } else { max_u64(vs, raw) }
+}
+
+/// Bytes copied from the file for a section: min(SizeOfRawData, VirtualSize or SizeOfRawData).
+pub fn section_copy_size(s: Section) -> u64 {
+    let vs = s.virtual_size.to_u64()
+    let raw = s.size_of_raw_data.to_u64()
+    if vs == 0 { raw } else { min_u64(raw, vs) }
+}
+
+pub fn section_name_is(s: Section, name: str) -> bool {
+    let n = name.len()
+    if n > 8 { return false }
+    let i: u64 = 0
+    while i < 8 {
+        let c = s.name[i]
+        let e = if i < n { name.byte(i) } else { 0 }
+        if c != e { return false }
+        i += 1
+    }
+    true
+}
+
+/// Parse DOS + COFF + PE32+ optional headers and the section table from file bytes.
+pub fn parse(bytes: [u8]) -> PeInfo fails { PeError } {
+    if bytes.len() < 64 { fail .Truncated }
+    let lfanew: u64 = 0
+    if ru16(bytes, 0) == IMAGE_DOS_SIGNATURE {
+        lfanew = ru32(bytes, 60).to_u64()
+    } else if ru32(bytes, 0) == IMAGE_NT_SIGNATURE {
+        lfanew = 0
+    } else {
+        fail .NotPe
+    }
+    if lfanew + 24 > bytes.len() { fail .Truncated }
+    if ru32(bytes, lfanew) != IMAGE_NT_SIGNATURE { fail .NotPe }
+    let machine = ru16(bytes, lfanew + 4)
+    if machine != IMAGE_FILE_MACHINE_AMD64 { fail .UnsupportedMachine }
+    let num_sections = ru16(bytes, lfanew + 6)
+    if num_sections.to_u64() > MAX_SECTIONS { fail .TooManySections }
+    let characteristics = ru16(bytes, lfanew + 18)
+    let size_of_opt = ru16(bytes, lfanew + 20).to_u64()
+    if size_of_opt < 240 { fail .BadOptionalHeader }
+    let opt = lfanew + 24
+    if opt + size_of_opt > bytes.len() { fail .Truncated }
+    if ru16(bytes, opt) != IMAGE_NT_OPTIONAL_HDR64_MAGIC { fail .UnsupportedFormat }
+
+    let entry_rva = ru32(bytes, opt + 16)
+    let image_base = ru64(bytes, opt + 24)
+    let section_alignment = ru32(bytes, opt + 32)
+    let file_alignment = ru32(bytes, opt + 36)
+    let os_major = ru16(bytes, opt + 40)
+    let os_minor = ru16(bytes, opt + 42)
+    let subver_major = ru16(bytes, opt + 48)
+    let size_of_image = ru32(bytes, opt + 56)
+    let size_of_headers = ru32(bytes, opt + 60)
+    let subsystem = ru16(bytes, opt + 68)
+    let dll_characteristics = ru16(bytes, opt + 70)
+    let stack_reserve = ru64(bytes, opt + 72)
+    let stack_commit = ru64(bytes, opt + 80)
+    let heap_reserve = ru64(bytes, opt + 88)
+    let heap_commit = ru64(bytes, opt + 96)
+    let num_dirs_raw = ru32(bytes, opt + 108)
+
+    if section_alignment == 0 || file_alignment == 0 { fail .BadOptionalHeader }
+    if section_alignment < file_alignment { fail .BadOptionalHeader }
+    if size_of_image == 0 { fail .BadOptionalHeader }
+    if size_of_headers.to_u64() > bytes.len() { fail .Truncated }
+
+    let nd = if num_dirs_raw > 16 { 16 } else { num_dirs_raw.to_u64() }
+    let dirs: [DataDir; 16] = [DataDir { rva: 0, size: 0 }; 16]
+    let di: u64 = 0
+    while di < nd {
+        if opt + 112 + di * 8 + 8 > bytes.len() { fail .Truncated }
+        dirs[di] = DataDir { rva: ru32(bytes, opt + 112 + di * 8), size: ru32(bytes, opt + 116 + di * 8) }
+        di += 1
+    }
+
+    let sec_off = opt + size_of_opt
+    if sec_off + num_sections.to_u64() * 40 > bytes.len() { fail .BadSectionTable }
+    let sections: [Section; 32] = [Section { name: [0, 0, 0, 0, 0, 0, 0, 0], virtual_size: 0, virtual_address: 0, size_of_raw_data: 0, pointer_to_raw_data: 0, characteristics: 0 }; 32]
+    let si: u64 = 0
+    while si < num_sections.to_u64() {
+        let o = sec_off + si * 40
+        let name: [u8; 8] = [bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3], bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]]
+        let sec = Section {
+            name: name
+            virtual_size: ru32(bytes, o + 8)
+            virtual_address: ru32(bytes, o + 12)
+            size_of_raw_data: ru32(bytes, o + 16)
+            pointer_to_raw_data: ru32(bytes, o + 20)
+            characteristics: ru32(bytes, o + 36)
+        }
+        let mapped = section_mapped_size(sec)
+        if sec.virtual_address.to_u64() + mapped > size_of_image.to_u64() { fail .SectionOutOfImage }
+        if sec.size_of_raw_data != 0 && sec.pointer_to_raw_data.to_u64() + sec.size_of_raw_data.to_u64() > bytes.len() { fail .SectionOutOfImage }
+        sections[si] = sec
+        si += 1
+    }
+
+    PeInfo {
+        machine: machine
+        num_sections: num_sections
+        characteristics: characteristics
+        entry_rva: entry_rva
+        image_base: image_base
+        section_alignment: section_alignment
+        file_alignment: file_alignment
+        os_major: os_major
+        os_minor: os_minor
+        subsystem_version_major: subver_major
+        size_of_image: size_of_image
+        size_of_headers: size_of_headers
+        subsystem: subsystem
+        dll_characteristics: dll_characteristics
+        stack_reserve: stack_reserve
+        stack_commit: stack_commit
+        heap_reserve: heap_reserve
+        heap_commit: heap_commit
+        num_dirs: nd.to_u32()
+        dirs: dirs
+        sections: sections
+    }
+}
+
+/// Translate an RVA to a file offset when it lies in the raw part of a section.
+pub fn rva_to_offset(info: PeInfo, rva: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < info.num_sections.to_u64() {
+        let s = info.sections[i]
+        let mapped = section_mapped_size(s)
+        if rva >= s.virtual_address && rva.to_u64() < s.virtual_address.to_u64() + mapped {
+            let delta = rva - s.virtual_address
+            if delta < s.size_of_raw_data {
+                return .Some(s.pointer_to_raw_data.to_u64() + delta.to_u64())
+            }
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn data_dir(info: PeInfo, index: u64) -> DataDir {
+    if index >= NUM_DIRS { return DataDir { rva: 0, size: 0 } }
+    info.dirs[index]
+}
+
+// ---- Mapping ----
+
+@derive(Copy)
+pub struct Mapping {
+    pub base: u64
+    pub len: u64
+    pub preferred_base: u64
+    pub delta: i64
+    pub relocated: bool
+}
+
+/// Map the whole `SizeOfImage` range RW at the preferred base (or `base_hint` when nonzero,
+/// used to force relocation in tests). Never MAP_FIXED: the kernel picks another base when
+/// the hint is taken, in which case `delta` must be applied by the relocation pass.
+pub fn map_image(info: PeInfo, base_hint: u64) -> Mapping needs { lysis.ffi.Libc } fails { PeError } {
+    let hint = if base_hint != 0 { base_hint } else { info.image_base }
+    let len = align_up(info.size_of_image.to_u64(), 4096)
+    let .Some(regv) = lysis.runtime.map_hint(hint, len) else { fail .MmapFailed }
+    let base = regv.base
+    let delta = base.to_i64() - info.image_base.to_i64()
+    Mapping { base: base, len: regv.len, preferred_base: info.image_base, delta: delta, relocated: base != info.image_base }
+}
+
+/// Copy headers and section contents into the mapped image, zeroing BSS tails.
+pub fn copy_image(info: PeInfo, bytes: [u8], base: u64) needs { std.Unsafe } {
+    let hdr = min_u64(info.size_of_headers.to_u64(), bytes.len())
+    lysis.runtime.write_mem_bytes(base, bytes, 0, hdr)
+    let i: u64 = 0
+    while i < info.num_sections.to_u64() {
+        let s = info.sections[i]
+        let mapped = section_mapped_size(s)
+        let copy_n = section_copy_size(s)
+        let dst = base + s.virtual_address.to_u64()
+        let copied: u64 = 0
+        if s.pointer_to_raw_data != 0 && copy_n > 0 {
+            let off = s.pointer_to_raw_data.to_u64()
+            if off < bytes.len() {
+                copied = min_u64(copy_n, bytes.len() - off)
+                lysis.runtime.write_mem_bytes(dst, bytes, off, copied)
+            }
+        }
+        if mapped > copied {
+            lysis.runtime.zero_mem(dst + copied, mapped - copied)
+        }
+        i += 1
+    }
+}
+
+/// Apply base relocations from `dir` (the `.reloc` directory) at the mapped image `base`.
+/// Returns the number of fixups applied. Supports ABSOLUTE, HIGH, LOW, HIGHLOW and DIR64.
+pub fn apply_relocations(base: u64, size_of_image: u32, dir: DataDir, delta: i64) -> u64 needs { std.Unsafe } fails { PeError } {
+    if dir.rva == 0 || dir.size == 0 { return 0 }
+    let start = base + dir.rva.to_u64()
+    let end = start + dir.size.to_u64()
+    let cursor = start
+    let applied: u64 = 0
+    let blocks: u64 = 0
+    while cursor + 8 <= end {
+        let page_rva = lysis.runtime.read_mem_u32(cursor)
+        let block_size = lysis.runtime.read_mem_u32(cursor + 4)
+        if page_rva == 0 && block_size == 0 { break }
+        if block_size < 8 || block_size % 4 != 0 { fail .BadRelocation }
+        let bsize = block_size.to_u64()
+        if cursor + bsize > end { fail .BadRelocation }
+        let count = (block_size - 8) / 2
+        let i: u64 = 0
+        while i < count.to_u64() {
+            let e = lysis.runtime.read_mem_u16(cursor + 8 + i * 2)
+            let ty = e >> 12
+            let off = (e & 0x0FFF).to_u64()
+            let target_rva = page_rva.to_u64() + off
+            if ty != IMAGE_REL_BASED_ABSOLUTE {
+                if target_rva >= size_of_image.to_u64() { fail .BadRelocation }
+                let addr = base + target_rva
+                if ty == IMAGE_REL_BASED_DIR64 {
+                    let v = lysis.runtime.read_mem_u64(addr)
+                    lysis.runtime.write_mem_u64(addr, (v.to_i64() + delta).to_u64())
+                    applied += 1
+                } else if ty == IMAGE_REL_BASED_HIGHLOW {
+                    let v = lysis.runtime.read_mem_u32(addr)
+                    let nv = (v.to_i64() + delta).to_u64()
+                    lysis.runtime.write_mem_u32(addr, nv.to_u32())
+                    applied += 1
+                } else if ty == IMAGE_REL_BASED_HIGH {
+                    let v = lysis.runtime.read_mem_u16(addr)
+                    let d = ((delta >> 16) & 0xFFFF).to_u64()
+                    lysis.runtime.write_mem_u16(addr, ((v.to_u64() + d) & 0xFFFF).to_u16())
+                    applied += 1
+                } else if ty == IMAGE_REL_BASED_LOW {
+                    let v = lysis.runtime.read_mem_u16(addr)
+                    let d = (delta & 0xFFFF).to_u64()
+                    lysis.runtime.write_mem_u16(addr, ((v.to_u64() + d) & 0xFFFF).to_u16())
+                    applied += 1
+                } else {
+                    fail .BadRelocation
+                }
+            }
+            i += 1
+        }
+        cursor += bsize
+        blocks += 1
+        if blocks > 65536 { fail .BadRelocation }
+    }
+    applied
+}
+
+// ---- Exports (EAT) ----
+
+@derive(Copy)
+pub struct ExportDir {
+    pub dir_rva: u32
+    pub dir_size: u32
+    pub name_rva: u32
+    pub base: u32
+    pub num_functions: u32
+    pub num_names: u32
+    pub functions_rva: u32
+    pub names_rva: u32
+    pub ordinals_rva: u32
+}
+
+pub fn parse_export_dir(base: u64, dir: DataDir) -> Option<ExportDir> needs { std.Unsafe } {
+    if dir.rva == 0 || dir.size < 40 { return .None }
+    let a = base + dir.rva.to_u64()
+    let name_rva = lysis.runtime.read_mem_u32(a + 12)
+    let ord_base = lysis.runtime.read_mem_u32(a + 16)
+    let num_functions = lysis.runtime.read_mem_u32(a + 20)
+    let num_names = lysis.runtime.read_mem_u32(a + 24)
+    let functions_rva = lysis.runtime.read_mem_u32(a + 28)
+    let names_rva = lysis.runtime.read_mem_u32(a + 32)
+    let ordinals_rva = lysis.runtime.read_mem_u32(a + 36)
+    if functions_rva == 0 || names_rva == 0 || ordinals_rva == 0 { return .None }
+    .Some(ExportDir {
+        dir_rva: dir.rva
+        dir_size: dir.size
+        name_rva: name_rva
+        base: ord_base
+        num_functions: num_functions
+        num_names: num_names
+        functions_rva: functions_rva
+        names_rva: names_rva
+        ordinals_rva: ordinals_rva
+    })
+}
+
+priv fn mem_cstr_cmp(addr: u64, s: str) -> i64 needs { std.Unsafe } {
+    let n = s.len()
+    let i: u64 = 0
+    while i <= n {
+        let c = lysis.runtime.read_mem_u8(addr + i)
+        let d = if i < n { s.byte(i) } else { 0 }
+        if c < d { return -1 }
+        if c > d { return 1 }
+        i += 1
+    }
+    0
+}
+
+priv fn export_by_index(base: u64, ed: ExportDir, idx: u64) -> ExportTarget needs { std.Unsafe } {
+    if idx >= ed.num_functions.to_u64() { return .Missing }
+    let rva = lysis.runtime.read_mem_u32(base + ed.functions_rva.to_u64() + idx * 4)
+    if rva == 0 { return .Missing }
+    if rva >= ed.dir_rva && rva.to_u64() < ed.dir_rva.to_u64() + ed.dir_size.to_u64() {
+        return .Forwarder(base + rva.to_u64())
+    }
+    .Address(base + rva.to_u64())
+}
+
+pub fn export_by_name(base: u64, ed: ExportDir, name: str) -> ExportTarget needs { std.Unsafe } {
+    let lo: u64 = 0
+    let hi: u64 = ed.num_names.to_u64()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let nrva = lysis.runtime.read_mem_u32(base + ed.names_rva.to_u64() + mid * 4)
+        let ord = mem_cstr_cmp(base + nrva.to_u64(), name)
+        if ord == 0 {
+            let oi = lysis.runtime.read_mem_u16(base + ed.ordinals_rva.to_u64() + mid * 2).to_u64()
+            return export_by_index(base, ed, oi)
+        } else if ord < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    .Missing
+}
+
+pub fn export_by_ordinal(base: u64, ed: ExportDir, ordinal: u32) -> ExportTarget needs { std.Unsafe } {
+    if ordinal < ed.base { return .Missing }
+    let idx = (ordinal - ed.base).to_u64()
+    export_by_index(base, ed, idx)
+}
+
+// ---- Resolver table (host API implementations) ----
+
+pub const RESOLVER_CAP: u64 = 64
+pub const API_DLL_MAX: u64 = 32
+pub const API_NAME_MAX: u64 = 64
+
+@derive(Copy)
+pub struct ApiEntry {
+    pub dll: [u8; 32]
+    pub dll_len: u64
+    pub name: [u8; 64]
+    pub name_len: u64
+    pub ordinal: u32
+    pub addr: u64
+}
+
+@derive(Copy)
+pub struct Resolver {
+    pub entries: [ApiEntry; 64]
+    pub count: u64
+}
+
+pub fn Resolver.new() -> Resolver {
+    Resolver {
+        entries: [ApiEntry {
+            dll: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            dll_len: 0
+            name: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            name_len: 0
+            ordinal: 0
+            addr: 0
+        }; 64]
+        count: 0
+    }
+}
+
+/// Add an API entry. Give `name` for a name import, or `ordinal != 0` for an ordinal import
+/// (or both).
+pub fn Resolver.add(mut r: Resolver, dll: str, name: str, ordinal: u32, addr: u64) {
+    if r.count >= RESOLVER_CAP { return }
+    let e = ApiEntry {
+        dll: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        dll_len: 0
+        name: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        name_len: 0
+        ordinal: ordinal
+        addr: addr
+    }
+    let dl = min_u64(dll.len(), API_DLL_MAX)
+    let i: u64 = 0
+    while i < dl {
+        e.dll[i] = dll.byte(i)
+        i += 1
+    }
+    e.dll_len = dl
+    let nl = min_u64(name.len(), API_NAME_MAX)
+    let j: u64 = 0
+    while j < nl {
+        e.name[j] = name.byte(j)
+        j += 1
+    }
+    e.name_len = nl
+    r.entries[r.count] = e
+    r.count += 1
+}
+
+priv fn lower_ascii(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+priv fn core_len_bytes(buf: [u8], len: u64) -> u64 {
+    if len >= 4 && buf[len - 4] == '.' && lower_ascii(buf[len - 3]) == 'd' && lower_ascii(buf[len - 2]) == 'l' && lower_ascii(buf[len - 1]) == 'l' {
+        len - 4
+    } else {
+        len
+    }
+}
+
+priv fn core_len_str(s: str) -> u64 {
+    let len = s.len()
+    if len >= 4 && s.byte(len - 4) == '.' && lower_ascii(s.byte(len - 3)) == 'd' && lower_ascii(s.byte(len - 2)) == 'l' && lower_ascii(s.byte(len - 1)) == 'l' {
+        len - 4
+    } else {
+        len
+    }
+}
+
+priv fn dll_buf_eq_str(buf: [u8], len: u64, dll: str) -> bool {
+    let a = core_len_bytes(buf, len)
+    let b = core_len_str(dll)
+    if a != b { return false }
+    let i: u64 = 0
+    while i < a {
+        if lower_ascii(buf[i]) != lower_ascii(dll.byte(i)) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn name_eq(entry: ApiEntry, name: str) -> bool {
+    if entry.name_len != name.len() { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        if entry.name[i] != name.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn Resolver.resolve_name(r: Resolver, dll: str, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < r.count {
+        let e = r.entries[i]
+        if dll_buf_eq_str(e.dll, e.dll_len, dll) && e.name_len > 0 && name_eq(e, name) {
+            return .Some(e.addr)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn Resolver.resolve_ordinal(r: Resolver, dll: str, ordinal: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < r.count {
+        let e = r.entries[i]
+        if dll_buf_eq_str(e.dll, e.dll_len, dll) && e.ordinal == ordinal {
+            return .Some(e.addr)
+        }
+        i += 1
+    }
+    .None
+}
+
+// ---- TLS directory ----
+
+@derive(Copy)
+pub struct TlsDirectory {
+    pub start: u64
+    pub end: u64
+    pub index_addr: u64
+    pub callbacks: u64
+    pub zero_fill: u32
+    pub characteristics: u32
+    pub template_size: u64
+}
+
+@derive(Copy)
+pub struct TlsInit {
+    pub tls_index: i32
+    pub data: u64
+    pub callback_count: u64
+    pub callbacks: [u64; 8]
+}
+
+pub fn parse_tls_directory(base: u64, dir: DataDir) -> Option<TlsDirectory> needs { std.Unsafe } {
+    if dir.rva == 0 || dir.size < 40 { return .None }
+    let a = base + dir.rva.to_u64()
+    let start = lysis.runtime.read_mem_u64(a)
+    let end = lysis.runtime.read_mem_u64(a + 8)
+    let index_addr = lysis.runtime.read_mem_u64(a + 16)
+    let callbacks = lysis.runtime.read_mem_u64(a + 24)
+    let zero_fill = lysis.runtime.read_mem_u32(a + 32)
+    let characteristics = lysis.runtime.read_mem_u32(a + 36)
+    let template_size = if end > start { end - start } else { 0 }
+    .Some(TlsDirectory {
+        start: start
+        end: end
+        index_addr: index_addr
+        callbacks: callbacks
+        zero_fill: zero_fill
+        characteristics: characteristics
+        template_size: template_size
+    })
+}
+
+/// Set the module TLS index, allocate this thread's TLS block from the template plus
+/// zero-fill, store it in `tls_array[index]`, and collect the NULL-terminated callback VAs.
+pub fn init_tls(t: TlsDirectory, index: u32, tls_array: u64) -> TlsInit needs { lysis.ffi.Libc, std.Unsafe } fails { PeError } {
+    if t.index_addr == 0 { fail .BadTls }
+    lysis.runtime.write_mem_u32(t.index_addr, index)
+    let total = t.template_size + t.zero_fill.to_u64()
+    let alloc_size = if total == 0 { 4096 } else { total }
+    let .Some(regv) = lysis.runtime.alloc_data(alloc_size) else { fail .MmapFailed }
+    let i: u64 = 0
+    while i < t.template_size {
+        lysis.runtime.write_mem_u8(regv.base + i, lysis.runtime.read_mem_u8(t.start + i))
+        i += 1
+    }
+    if t.zero_fill > 0 {
+        lysis.runtime.zero_mem(regv.base + t.template_size, t.zero_fill.to_u64())
+    }
+    if index.to_u64() < TLS_ARRAY_SLOTS {
+        lysis.runtime.write_mem_u64(tls_array + index.to_u64() * 8, regv.base)
+    }
+    let cbs: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let count: u64 = 0
+    if t.callbacks != 0 {
+        while count < 8 {
+            let p = lysis.runtime.read_mem_u64(t.callbacks + count * 8)
+            if p == 0 { break }
+            cbs[count] = p
+            count += 1
+        }
+    }
+    TlsInit { tls_index: index.to_i32(), data: regv.base, callback_count: count, callbacks: cbs }
+}
+
+// ---- Exception directory (.pdata RUNTIME_FUNCTION + UNWIND_INFO) ----
+
+@derive(Copy)
+pub struct RuntimeFunction {
+    pub begin: u32
+    pub end: u32
+    pub unwind: u32
+}
+
+@derive(Copy)
+pub struct UnwindInfo {
+    pub version: u8
+    pub flags: u8
+    pub size_of_prolog: u8
+    pub count_of_codes: u8
+    pub frame_register: u8
+    pub frame_offset: u64
+    pub handler_rva: u32
+    pub has_handler: bool
+    pub codes_addr: u64
+}
+
+/// Binary-search the sorted `.pdata` table for the function covering `rva`.
+pub fn lookup_runtime_function(base: u64, dir: DataDir, rva: u32) -> Option<RuntimeFunction> needs { std.Unsafe } {
+    if dir.rva == 0 || dir.size < 12 { return .None }
+    let count = dir.size.to_u64() / 12
+    let lo: u64 = 0
+    let hi: u64 = count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let a = base + dir.rva.to_u64() + mid * 12
+        let b = lysis.runtime.read_mem_u32(a)
+        let e = lysis.runtime.read_mem_u32(a + 4)
+        let u = lysis.runtime.read_mem_u32(a + 8)
+        if rva < b {
+            hi = mid
+        } else if rva >= e {
+            lo = mid + 1
+        } else {
+            return .Some(RuntimeFunction { begin: b, end: e, unwind: u })
+        }
+    }
+    .None
+}
+
+pub fn parse_unwind_info(base: u64, rf: RuntimeFunction) -> Option<UnwindInfo> needs { std.Unsafe } {
+    if rf.unwind == 0 { return .None }
+    let a = base + rf.unwind.to_u64()
+    let vf = lysis.runtime.read_mem_u8(a)
+    let version = vf & 7
+    if version != 1 && version != 2 { return .None }
+    let flags = vf >> 3
+    let size_of_prolog = lysis.runtime.read_mem_u8(a + 1)
+    let count_of_codes = lysis.runtime.read_mem_u8(a + 2)
+    let frame = lysis.runtime.read_mem_u8(a + 3)
+    let frame_register = frame & 0x0F
+    let frame_offset = (frame >> 4).to_u64() * 16
+    let codes = count_of_codes.to_u64()
+    let has_handler = (flags & 3) != 0
+    let handler_rva: u32 = 0
+    if has_handler {
+        let pad = if codes % 2 == 1 { 2 } else { 0 }
+        handler_rva = lysis.runtime.read_mem_u32(a + 4 + codes * 2 + pad)
+    }
+    .Some(UnwindInfo {
+        version: version
+        flags: flags
+        size_of_prolog: size_of_prolog
+        count_of_codes: count_of_codes
+        frame_register: frame_register
+        frame_offset: frame_offset
+        handler_rva: handler_rva
+        has_handler: has_handler
+        codes_addr: a + 4
+    })
+}
+
+/// Read the raw `UNWIND_CODE` slot at `index`.
+pub fn unwind_code_at(ui: UnwindInfo, index: u64) -> u16 needs { std.Unsafe } {
+    lysis.runtime.read_mem_u16(ui.codes_addr + index * 2)
+}
+
+// ---- Process (TEB / PEB / loader data / stack) ----
+
+@derive(Copy)
+pub struct Module {
+    pub base: u64
+    pub size: u64
+    pub entry: u64
+    pub ldr_entry: u64
+    pub export_dir: DataDir
+    pub tls_dir: DataDir
+    pub reloc_dir: DataDir
+    pub exc_dir: DataDir
+    pub tls_index: i32
+    pub is_dll: bool
+    pub name: [u8; 32]
+    pub name_len: u64
+    pub image_region: lysis.runtime.Region
+}
+
+@derive(Copy)
+pub struct LoadedImage {
+    pub entry: u64
+    pub image_base: u64
+    pub image_size: u64
+    pub preferred_base: u64
+    pub delta: i64
+    pub relocated: bool
+    pub stack_top: u64
+    pub stack_limit: u64
+    pub teb: u64
+    pub peb: u64
+    pub ldr: u64
+    pub process_params: u64
+    pub tls_index: i32
+    pub tls_data: u64
+    pub tls_callback_count: u64
+    pub tls_callbacks: [u64; 8]
+    pub resolved_imports: u64
+    pub unresolved_imports: u64
+    pub relocs_applied: u64
+    pub is_dll: bool
+    pub module_index: u64
+    pub ldr_entry: u64
+    pub export_dir: DataDir
+    pub exc_dir: DataDir
+}
+
+@derive(Copy)
+pub struct ImportStats {
+    pub resolved: u64
+    pub unresolved: u64
+}
+
+pub struct PeProcess {
+    pub arena: lysis.runtime.Region
+    pub stack: lysis.runtime.Region
+    pub teb: u64
+    pub peb: u64
+    pub ldr: u64
+    pub params: u64
+    pub tls_array: u64
+    pub stack_limit: u64
+    pub stack_top: u64
+    pub arena_next: u64
+    pub next_tls_index: u32
+    pub module_count: u64
+    pub modules: [Module; 16]
+}
+
+priv fn zero_module() -> Module {
+    Module {
+        base: 0
+        size: 0
+        entry: 0
+        ldr_entry: 0
+        export_dir: DataDir { rva: 0, size: 0 }
+        tls_dir: DataDir { rva: 0, size: 0 }
+        reloc_dir: DataDir { rva: 0, size: 0 }
+        exc_dir: DataDir { rva: 0, size: 0 }
+        tls_index: -1
+        is_dll: false
+        name: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        name_len: 0
+        image_region: lysis.runtime.Region { base: 0, len: 0 }
+    }
+}
+
+priv fn list_init(head: u64) needs { std.Unsafe } {
+    lysis.runtime.write_mem_u64(head, head)
+    lysis.runtime.write_mem_u64(head + 8, head)
+}
+
+priv fn list_insert_tail(head: u64, node: u64) needs { std.Unsafe } {
+    let blink = lysis.runtime.read_mem_u64(head + 8)
+    lysis.runtime.write_mem_u64(node, head)
+    lysis.runtime.write_mem_u64(node + 8, blink)
+    lysis.runtime.write_mem_u64(blink, node)
+    lysis.runtime.write_mem_u64(head + 8, node)
+}
+
+/// Allocate the process environment: TEB, PEB, PEB_LDR_DATA, RTL_USER_PROCESS_PARAMETERS,
+/// the thread TLS pointer array and the guest thread stack (zeroed, RW).
+pub fn create_process(stack_size: u64) -> PeProcess needs { lysis.ffi.Libc, std.Unsafe } fails { PeError } {
+    let .Some(arena) = lysis.runtime.alloc_data(ENV_ARENA_SIZE) else { fail .MmapFailed }
+    let slen = if stack_size == 0 { DEFAULT_STACK_SIZE } else { stack_size }
+    let .Some(stack) = lysis.runtime.alloc_data(slen) else { fail .MmapFailed }
+    let teb = arena.base + ENV_ARENA_OFF_TEB
+    let peb = arena.base + ENV_ARENA_OFF_PEB
+    let ldr = arena.base + ENV_ARENA_OFF_LDR
+    let params = arena.base + ENV_ARENA_OFF_PARAMS
+    let tls_array = arena.base + ENV_ARENA_OFF_TLS_ARRAY
+    let heap_obj = arena.base + ENV_ARENA_OFF_HEAP
+    let heaps = arena.base + ENV_ARENA_OFF_HEAPS
+    let env = arena.base + ENV_ARENA_OFF_ENV
+    let stack_limit = stack.base
+    let stack_top = stack.base + stack.len
+
+    // TEB
+    lysis.runtime.write_mem_u64(teb + TEB_EXCEPTION_LIST, 0xFFFFFFFFFFFFFFFF)
+    lysis.runtime.write_mem_u64(teb + TEB_STACK_BASE, stack_top)
+    lysis.runtime.write_mem_u64(teb + TEB_STACK_LIMIT, stack_limit)
+    lysis.runtime.write_mem_u64(teb + TEB_SELF, teb)
+    lysis.runtime.write_mem_u64(teb + TEB_CLIENT_ID_PROCESS, 1000)
+    lysis.runtime.write_mem_u64(teb + TEB_CLIENT_ID_THREAD, 1001)
+    lysis.runtime.write_mem_u64(teb + TEB_TLS_POINTER, tls_array)
+    lysis.runtime.write_mem_u64(teb + TEB_PEB, peb)
+    lysis.runtime.write_mem_u32(teb + TEB_LAST_ERROR, 0)
+    lysis.runtime.write_mem_u32(teb + TEB_CURRENT_LOCALE, DEFAULT_LOCALE)
+    lysis.runtime.write_mem_u64(teb + TEB_DEALLOCATION_STACK, stack_limit)
+
+    // PEB
+    lysis.runtime.write_mem_u8(peb + PEB_BEING_DEBUGGED, 0)
+    lysis.runtime.write_mem_u64(peb + PEB_LDR, ldr)
+    lysis.runtime.write_mem_u64(peb + PEB_PROCESS_PARAMS, params)
+    lysis.runtime.write_mem_u64(peb + PEB_PROCESS_HEAP, heap_obj)
+    lysis.runtime.write_mem_u32(peb + PEB_NUMBER_OF_PROCESSORS, NUM_PROCESSORS)
+    lysis.runtime.write_mem_u32(peb + PEB_NT_GLOBAL_FLAG, 0)
+    lysis.runtime.write_mem_u64(peb + PEB_CRITICAL_SECTION_TIMEOUT, 0xFFFFFFFFE0000000)
+    lysis.runtime.write_mem_u64(peb + PEB_HEAP_SEGMENT_RESERVE, 0x100000)
+    lysis.runtime.write_mem_u64(peb + PEB_HEAP_SEGMENT_COMMIT, 0x2000)
+    lysis.runtime.write_mem_u64(peb + PEB_HEAP_DECOMMIT_TOTAL, 0x10000)
+    lysis.runtime.write_mem_u64(peb + PEB_HEAP_DECOMMIT_FREE, 0x1000)
+    lysis.runtime.write_mem_u32(peb + PEB_NUMBER_OF_HEAPS, 1)
+    lysis.runtime.write_mem_u32(peb + PEB_MAX_HEAPS, 16)
+    lysis.runtime.write_mem_u64(peb + PEB_PROCESS_HEAPS, heaps)
+    lysis.runtime.write_mem_u64(heaps, heap_obj)
+    lysis.runtime.write_mem_u32(peb + PEB_OS_MAJOR_VERSION, OS_MAJOR)
+    lysis.runtime.write_mem_u32(peb + PEB_OS_MINOR_VERSION, OS_MINOR)
+    lysis.runtime.write_mem_u16(peb + PEB_OS_BUILD_NUMBER, OS_BUILD)
+    lysis.runtime.write_mem_u16(peb + PEB_OS_CSD_VERSION, 0)
+    lysis.runtime.write_mem_u32(peb + PEB_OS_PLATFORM_ID, 2)
+    lysis.runtime.write_mem_u32(peb + PEB_IMAGE_SUBSYSTEM, IMAGE_SUBSYSTEM_WINDOWS_CUI.to_u32())
+    lysis.runtime.write_mem_u32(peb + PEB_IMAGE_SUBSYSTEM_MAJOR, 6)
+    lysis.runtime.write_mem_u32(peb + PEB_IMAGE_SUBSYSTEM_MINOR, 0)
+    lysis.runtime.write_mem_u64(peb + PEB_AFFINITY_MASK, 0xFFF)
+    lysis.runtime.write_mem_u32(peb + PEB_SESSION_ID, 1)
+
+    // PEB_LDR_DATA
+    lysis.runtime.write_mem_u32(ldr + LDR_LENGTH, 0x58)
+    lysis.runtime.write_mem_u32(ldr + LDR_INITIALIZED, 1)
+    list_init(ldr + LDR_LOAD_LIST)
+    list_init(ldr + LDR_MEMORY_LIST)
+    list_init(ldr + LDR_INIT_LIST)
+
+    // RTL_USER_PROCESS_PARAMETERS
+    lysis.runtime.write_mem_u32(params, PARAMS_SIZE.to_u32())
+    lysis.runtime.write_mem_u32(params + 4, PARAMS_SIZE.to_u32())
+    lysis.runtime.write_mem_u32(params + 8, 0x4001)
+    lysis.runtime.write_mem_u32(params + 12, 0)
+    lysis.runtime.write_mem_u64(params + 0x10, 0)
+    lysis.runtime.write_mem_u64(params + 0x18, 0)
+    lysis.runtime.write_mem_u64(params + 0x20, 0xFFFFFFFFFFFFFFF6)
+    lysis.runtime.write_mem_u64(params + 0x28, 0xFFFFFFFFFFFFFFF7)
+    lysis.runtime.write_mem_u64(params + 0x30, 0xFFFFFFFFFFFFFFF8)
+    lysis.runtime.write_mem_u64(params + 0x48, 0)
+    lysis.runtime.write_mem_u64(params + 0x80, env)
+    lysis.runtime.write_mem_u32(params + 0xA4, 0)
+    lysis.runtime.write_mem_u32(params + 0xA8, 1)
+    lysis.runtime.write_mem_u16(env, 0)
+    lysis.runtime.write_mem_u16(env + 2, 0)
+
+    let modules: [Module; 16] = [zero_module(); 16]
+    PeProcess {
+        arena: arena
+        stack: stack
+        teb: teb
+        peb: peb
+        ldr: ldr
+        params: params
+        tls_array: tls_array
+        stack_limit: stack_limit
+        stack_top: stack_top
+        arena_next: arena.base + ENV_ARENA_OFF_FREE
+        next_tls_index: 0
+        module_count: 0
+        modules: modules
+    }
+}
+
+priv fn arena_alloc(mut proc: PeProcess, size: u64) -> Option<u64> {
+    let aligned = align_up(size, 16)
+    let addr = proc.arena_next
+    if addr + aligned > proc.arena.base + proc.arena.len { return .None }
+    proc.arena_next = addr + aligned
+    .Some(addr)
+}
+
+priv fn write_utf16(mut proc: PeProcess, s: str) -> Option<u64> needs { std.Unsafe } {
+    let n = s.len()
+    let .Some(addr) = arena_alloc(mut proc, (n + 1) * 2) else { return .None }
+    let i: u64 = 0
+    while i < n {
+        lysis.runtime.write_mem_u16(addr + i * 2, s.byte(i).to_u16())
+        i += 1
+    }
+    lysis.runtime.write_mem_u16(addr + n * 2, 0)
+    .Some(addr)
+}
+
+priv fn write_unicode_string(at: u64, buf: u64, chars: u64) needs { std.Unsafe } {
+    lysis.runtime.write_mem_u16(at, (chars * 2).to_u16())
+    lysis.runtime.write_mem_u16(at + 2, ((chars + 1) * 2).to_u16())
+    lysis.runtime.write_mem_u32(at + 4, 0)
+    lysis.runtime.write_mem_u64(at + 8, buf)
+}
+
+priv fn last_sep(s: str) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        let c = s.byte(i)
+        if c == '/' || c == '\\' { return .Some(i) }
+    }
+    .None
+}
+
+pub fn basename(path: str) -> view str {
+    match last_sep(path) {
+        .Some(i) => path[i + 1..path.len()]
+        .None => path
+    }
+}
+
+priv fn dirname(path: str) -> view str {
+    match last_sep(path) {
+        .Some(i) => path[0..i]
+        .None => "."
+    }
+}
+
+priv fn write_name_field(dst: [u8; 32], s: str) -> ([u8; 32], u64) {
+    let out = dst
+    let n = min_u64(s.len(), 32)
+    let i: u64 = 0
+    while i < n {
+        out[i] = s.byte(i)
+        i += 1
+    }
+    (out, n)
+}
+
+priv fn alloc_ldr_entry(mut proc: PeProcess, base: u64, entry: u64, size: u64, path: str) -> Option<u64> needs { std.Unsafe } {
+    let .Some(e) = arena_alloc(mut proc, LDR_ENTRY_BYTES) else { return .None }
+    let .Some(full_buf) = write_utf16(mut proc, path) else { return .None }
+    let bn = basename(path)
+    let .Some(base_buf) = write_utf16(mut proc, bn) else { return .None }
+    lysis.runtime.write_mem_u64(e + LDR_DLL_BASE, base)
+    lysis.runtime.write_mem_u64(e + LDR_ENTRY_POINT, entry)
+    lysis.runtime.write_mem_u64(e + LDR_SIZE_OF_IMAGE, size)
+    write_unicode_string(e + LDR_FULL_DLL_NAME, full_buf, path.len())
+    write_unicode_string(e + LDR_BASE_DLL_NAME, base_buf, bn.len())
+    .Some(e)
+}
+
+priv fn setup_process_params(mut proc: PeProcess, path: str) needs { std.Unsafe } {
+    let p = proc.params
+    let full = write_utf16(mut proc, path)
+    match full {
+        .Some(buf) => write_unicode_string(p + 0x60, buf, path.len())
+        .None => {}
+    }
+    let quoted = "\"${path}\""
+    let cl = write_utf16(mut proc, quoted)
+    match cl {
+        .Some(buf) => write_unicode_string(p + 0x70, buf, quoted.len())
+        .None => {}
+    }
+    let dn = dirname(path)
+    let dd = write_utf16(mut proc, dn)
+    match dd {
+        .Some(buf) => {
+            write_unicode_string(p + 0x38, buf, dn.len())
+            write_unicode_string(p + 0x50, buf, dn.len())
+        }
+        .None => {}
+    }
+}
+
+// ---- Imports ----
+
+priv fn read_cstr(addr: u64, max: u64) -> str needs { std.Unsafe } {
+    let b: Vec<u8> = []
+    let i: u64 = 0
+    while i < max {
+        let c = lysis.runtime.read_mem_u8(addr + i)
+        if c == 0 { break }
+        b.push(c)
+        i += 1
+    }
+    std.text.from_utf8_slice(b.view_of()) ?? ""
+}
+
+priv fn str_find_dot(s: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '.' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_ordinal_digits(s: str) -> u32 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return v.to_u32() }
+        v = v * 10 + (c - '0').to_u64()
+        i += 1
+    }
+    v.to_u32()
+}
+
+priv fn lookup_symbol_once(proc: PeProcess, r: Resolver, dll: str, name: str, ordinal: u32, by_ordinal: bool) -> Lookup needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < proc.module_count {
+        let m = proc.modules[i]
+        if dll_buf_eq_str(m.name, m.name_len, dll) && m.export_dir.rva != 0 {
+            match parse_export_dir(m.base, m.export_dir) {
+                .Some(ed) => {
+                    let t = if by_ordinal { export_by_ordinal(m.base, ed, ordinal) } else { export_by_name(m.base, ed, name) }
+                    match t {
+                        .Address(a) => return .Found(a)
+                        .Forwarder(va) => return .Fwd(va)
+                        .Missing => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+    if by_ordinal {
+        match r.resolve_ordinal(dll, ordinal) {
+            .Some(a) => return .Found(a)
+            .None => {}
+        }
+    } else {
+        match r.resolve_name(dll, name) {
+            .Some(a) => return .Found(a)
+            .None => {}
+        }
+    }
+    .Miss
+}
+
+priv fn resolve_target(proc: PeProcess, r: Resolver, t: ExportTarget, depth: u64) -> Option<u64> needs { std.Unsafe } {
+    if depth > 8 { return .None }
+    match t {
+        .Address(a) => .Some(a)
+        .Forwarder(va) => {
+            let s = read_cstr(va, 256)
+            let dot = str_find_dot(s)
+            match dot {
+                .Some(i) => {
+                    let d = s[0..i]
+                    let rest = s[i + 1..s.len()]
+                    let t2 = if rest.len() > 0 && rest.byte(0) == '#' {
+                        let ord = parse_ordinal_digits(rest[1..rest.len()])
+                        lookup_symbol_once(proc, r, d, "", ord, true)
+                    } else {
+                        lookup_symbol_once(proc, r, d, rest, 0, false)
+                    }
+                    let t3 = match t2 {
+                        .Found(a) => ExportTarget.Address(a)
+                        .Fwd(v) => ExportTarget.Forwarder(v)
+                        .Miss => ExportTarget.Missing
+                    }
+                    resolve_target(proc, r, t3, depth + 1)
+                }
+                .None => .None
+            }
+        }
+        .Missing => .None
+    }
+}
+
+/// Resolve a DLL symbol (by name or ordinal) against loaded modules' export tables first,
+/// then the host resolver table, following forwarders up to depth 8.
+pub fn resolve_symbol(proc: PeProcess, r: Resolver, dll: str, name: str, ordinal: u32, by_ordinal: bool) -> Option<u64> needs { std.Unsafe } {
+    let t = match lookup_symbol_once(proc, r, dll, name, ordinal, by_ordinal) {
+        .Found(a) => ExportTarget.Address(a)
+        .Fwd(v) => ExportTarget.Forwarder(v)
+        .Miss => ExportTarget.Missing
+    }
+    resolve_target(proc, r, t, 0)
+}
+
+pub fn resolve_imports(proc: PeProcess, base: u64, dir: DataDir, resolver: Resolver) -> ImportStats needs { std.Unsafe } fails { PeError } {
+    let resolved: u64 = 0
+    let unresolved: u64 = 0
+    if dir.rva == 0 || dir.size < 20 { return ImportStats { resolved: 0, unresolved: 0 } }
+    let off = base + dir.rva.to_u64()
+    let end = off + dir.size.to_u64()
+    let descs: u64 = 0
+    while off + 20 <= end && descs < 1024 {
+        let oft = lysis.runtime.read_mem_u32(off)
+        let ts = lysis.runtime.read_mem_u32(off + 4)
+        let fwd = lysis.runtime.read_mem_u32(off + 8)
+        let name_rva = lysis.runtime.read_mem_u32(off + 12)
+        let ft = lysis.runtime.read_mem_u32(off + 16)
+        if oft == 0 && ts == 0 && fwd == 0 && name_rva == 0 && ft == 0 { break }
+        if name_rva == 0 || ft == 0 { fail .BadDirectory }
+        let dll = read_cstr(base + name_rva.to_u64(), 128)
+        let ilt = if oft != 0 { base + oft.to_u64() } else { base + ft.to_u64() }
+        let iat = base + ft.to_u64()
+        let idx: u64 = 0
+        while idx < 65536 {
+            let thunk = lysis.runtime.read_mem_u64(ilt + idx * 8)
+            if thunk == 0 { break }
+            let hit = if (thunk & IMAGE_ORDINAL_FLAG64) != 0 {
+                let ord = (thunk & 0xFFFF).to_u32()
+                resolve_symbol(proc, resolver, dll, "", ord, true)
+            } else {
+                let nrva = thunk & 0x7FFF_FFFF_FFFF_FFFF
+                let name = read_cstr(base + nrva + 2, 256)
+                resolve_symbol(proc, resolver, dll, name, 0, false)
+            }
+            match hit {
+                .Some(a) => {
+                    lysis.runtime.write_mem_u64(iat + idx * 8, a)
+                    resolved += 1
+                }
+                .None => {
+                    lysis.runtime.write_mem_u64(iat + idx * 8, 0)
+                    unresolved += 1
+                }
+            }
+            idx += 1
+        }
+        off += 20
+        descs += 1
+    }
+    ImportStats { resolved: resolved, unresolved: unresolved }
+}
+
+// ---- Loading ----
+
+/// Map, relocate, TLS-init, register in the loader lists and import-resolve one PE image.
+/// `base_hint` 0 loads at the preferred ImageBase; a nonzero hint requests that base
+/// (used to exercise the DIR64 relocation path when the kernel honors it).
+pub fn load_image(mut proc: PeProcess, bytes: [u8], path: str, resolver: Resolver, is_exe: bool, base_hint: u64) -> LoadedImage needs { lysis.ffi.Libc, std.Unsafe } fails { PeError } {
+    let info = parse(bytes)?
+    if proc.module_count >= MAX_MODULES { fail .TooManyModules }
+    let mapping = map_image(info, base_hint)?
+    let base = mapping.base
+    copy_image(info, bytes, base)
+
+    let relocs_applied: u64 = 0
+    if mapping.relocated {
+        let rdir = info.dirs[DIR_BASERELOC]
+        if (info.characteristics & IMAGE_FILE_RELOCS_STRIPPED) != 0 || rdir.rva == 0 || rdir.size == 0 { fail .RelocsMissing }
+        relocs_applied = apply_relocations(base, info.size_of_image, rdir, mapping.delta)?
+    }
+
+    let tdir = info.dirs[DIR_TLS]
+    let tls_index: i32 = -1
+    let tls_data: u64 = 0
+    let tls_cbs: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let tls_cb_count: u64 = 0
+    match parse_tls_directory(base, tdir) {
+        .Some(t) => {
+            let idx = proc.next_tls_index
+            proc.next_tls_index = idx + 1
+            let ti = init_tls(t, idx, proc.tls_array)?
+            tls_index = ti.tls_index
+            tls_data = ti.data
+            tls_cb_count = ti.callback_count
+            tls_cbs = ti.callbacks
+        }
+        .None => {}
+    }
+
+    let entry_va = if info.entry_rva != 0 { base + info.entry_rva.to_u64() } else { 0 }
+    let mod_idx = proc.module_count
+    let m = zero_module()
+    m.base = base
+    m.size = align_up(info.size_of_image.to_u64(), 4096)
+    m.entry = entry_va
+    m.export_dir = info.dirs[DIR_EXPORT]
+    m.tls_dir = tdir
+    m.reloc_dir = info.dirs[DIR_BASERELOC]
+    m.exc_dir = info.dirs[DIR_EXCEPTION]
+    m.tls_index = tls_index
+    m.is_dll = (info.characteristics & IMAGE_FILE_DLL) != 0 || !is_exe
+    m.image_region = lysis.runtime.Region { base: mapping.base, len: mapping.len }
+    let named = write_name_field(m.name, basename(path))
+    m.name = named.0
+    m.name_len = named.1
+    match alloc_ldr_entry(mut proc, base, entry_va, m.size, path) {
+        .Some(e) => {
+            m.ldr_entry = e
+            list_insert_tail(proc.ldr + LDR_LOAD_LIST, e + LDR_IN_LOAD_LINKS)
+            list_insert_tail(proc.ldr + LDR_MEMORY_LIST, e + LDR_IN_MEMORY_LINKS)
+            list_insert_tail(proc.ldr + LDR_INIT_LIST, e + LDR_IN_INIT_LINKS)
+        }
+        .None => fail .ArenaExhausted
+    }
+    proc.modules[mod_idx] = m
+    proc.module_count = mod_idx + 1
+
+    let stats = ImportStats { resolved: 0, unresolved: 0 }
+    if info.dirs[DIR_IMPORT].rva != 0 {
+        let s = resolve_imports(proc, base, info.dirs[DIR_IMPORT], resolver)?
+        stats.resolved = s.resolved
+        stats.unresolved = s.unresolved
+    }
+
+    if is_exe {
+        lysis.runtime.write_mem_u64(proc.peb + PEB_IMAGE_BASE, base)
+        lysis.runtime.write_mem_u32(proc.peb + PEB_IMAGE_SUBSYSTEM, info.subsystem.to_u32())
+        setup_process_params(mut proc, path)
+    }
+
+    LoadedImage {
+        entry: base + info.entry_rva.to_u64()
+        image_base: base
+        image_size: m.size
+        preferred_base: info.image_base
+        delta: mapping.delta
+        relocated: mapping.relocated
+        stack_top: proc.stack_top
+        stack_limit: proc.stack_limit
+        teb: proc.teb
+        peb: proc.peb
+        ldr: proc.ldr
+        process_params: proc.params
+        tls_index: tls_index
+        tls_data: tls_data
+        tls_callback_count: tls_cb_count
+        tls_callbacks: tls_cbs
+        resolved_imports: stats.resolved
+        unresolved_imports: stats.unresolved
+        relocs_applied: relocs_applied
+        is_dll: m.is_dll
+        module_index: mod_idx
+        ldr_entry: m.ldr_entry
+        export_dir: m.export_dir
+        exc_dir: m.exc_dir
+    }
+}
+
+/// Load a standalone PE32+ executable from `path`: creates a process (TEB/PEB/stack),
+/// maps the image at its preferred base (relocating when needed), resolves imports through
+/// `resolver`, initializes TLS and fills the PEB.
+pub fn load_pe(path: str, resolver: Resolver) -> LoadedImage needs { std.sys.Fs, lysis.ffi.Libc, std.Unsafe } fails { PeError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let info = parse(bytes)?
+    let sr = info.stack_reserve
+    let stack_size = if sr == 0 { DEFAULT_STACK_SIZE } else if sr < 0x10000 { 0x10000 } else if sr > 0x800000 { 0x800000 } else { sr }
+    let proc = create_process(stack_size)?
+    load_image(mut proc, bytes.view_of(), path, resolver, true, 0)?
+}
+
+/// Load a PE32+ DLL into an existing process.
+pub fn load_dll(mut proc: PeProcess, path: str, resolver: Resolver) -> LoadedImage needs { std.sys.Fs, lysis.ffi.Libc, std.Unsafe } fails { PeError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    load_image(mut proc, bytes.view_of(), path, resolver, false, 0)?
+}
+
+/// LoadLibrary hook: return the base of an already-loaded module or load the DLL now.
+pub fn load_library(mut proc: PeProcess, path: str, resolver: Resolver) -> Option<u64> needs { std.sys.Fs, lysis.ffi.Libc, std.Unsafe } {
+    let bn = basename(path)
+    match find_module(proc, bn) {
+        .Some(b) => return .Some(b)
+        .None => {}
+    }
+    let img = try {
+        load_dll(mut proc, path, resolver)?
+    } catch {
+        lysis.loader.pe.PeError.NotPe | lysis.loader.pe.PeError.UnsupportedMachine | lysis.loader.pe.PeError.UnsupportedFormat | lysis.loader.pe.PeError.Truncated | lysis.loader.pe.PeError.BadOptionalHeader | lysis.loader.pe.PeError.TooManySections | lysis.loader.pe.PeError.BadSectionTable | lysis.loader.pe.PeError.SectionOutOfImage | lysis.loader.pe.PeError.RelocsMissing | lysis.loader.pe.PeError.BadRelocation | lysis.loader.pe.PeError.BadDirectory | lysis.loader.pe.PeError.BadTls | lysis.loader.pe.PeError.BadForwarder | lysis.loader.pe.PeError.MmapFailed | lysis.loader.pe.PeError.ArenaExhausted | lysis.loader.pe.PeError.TooManyModules => return .None
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(img.image_base)
+}
+
+/// GetProcAddress hook: resolve a named export of the loaded module at `module_base`.
+pub fn get_proc_address(proc: PeProcess, module_base: u64, name: str) -> Option<u64> needs { std.Unsafe } {
+    let r = Resolver.new()
+    let i: u64 = 0
+    while i < proc.module_count {
+        let m = proc.modules[i]
+        if m.base == module_base {
+            if m.export_dir.rva == 0 { return .None }
+            let .Some(ed) = parse_export_dir(m.base, m.export_dir) else { return .None }
+            return resolve_target(proc, r, export_by_name(m.base, ed, name), 0)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// GetProcAddress by ordinal.
+pub fn get_proc_address_ordinal(proc: PeProcess, module_base: u64, ordinal: u32) -> Option<u64> needs { std.Unsafe } {
+    let r = Resolver.new()
+    let i: u64 = 0
+    while i < proc.module_count {
+        let m = proc.modules[i]
+        if m.base == module_base {
+            if m.export_dir.rva == 0 { return .None }
+            let .Some(ed) = parse_export_dir(m.base, m.export_dir) else { return .None }
+            return resolve_target(proc, r, export_by_ordinal(m.base, ed, ordinal), 0)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// GetModuleHandle hook: find a loaded module by base name (case-insensitive, `.dll` optional).
+pub fn find_module(proc: PeProcess, name: str) -> Option<u64> {
+    let bn = basename(name)
+    let i: u64 = 0
+    while i < proc.module_count {
+        let m = proc.modules[i]
+        if dll_buf_eq_str(m.name, m.name_len, bn) {
+            return .Some(m.base)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn has_tls(info: PeInfo) -> bool {
+    info.dirs[DIR_TLS].rva != 0 && info.dirs[DIR_TLS].size >= 40
+}
+
+/// GetProcAddress with a host resolver (needed when a forwarder leaves the loaded modules).
+pub fn get_proc_address_r(proc: PeProcess, module_base: u64, name: str, r: Resolver) -> Option<u64> needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < proc.module_count {
+        let m = proc.modules[i]
+        if m.base == module_base {
+            if m.export_dir.rva == 0 { return .None }
+            let .Some(ed) = parse_export_dir(m.base, m.export_dir) else { return .None }
+            return resolve_target(proc, r, export_by_name(m.base, ed, name), 0)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// GetProcAddress by ordinal with a host resolver.
+pub fn get_proc_address_ordinal_r(proc: PeProcess, module_base: u64, ordinal: u32, r: Resolver) -> Option<u64> needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < proc.module_count {
+        let m = proc.modules[i]
+        if m.base == module_base {
+            if m.export_dir.rva == 0 { return .None }
+            let .Some(ed) = parse_export_dir(m.base, m.export_dir) else { return .None }
+            return resolve_target(proc, r, export_by_ordinal(m.base, ed, ordinal), 0)
+        }
+        i += 1
+    }
+    .None
+}

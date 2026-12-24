@@ -1,0 +1,535 @@
+/// Tests for the PE32+ loader: parsing, section mapping, imports, exports, relocations,
+/// TLS, exception directory and TEB/PEB layout. Fixtures are embedded hex strings:
+/// - `exe_hex`: synthetic EXE with .text/.rdata/.data(+BSS)/.reloc/.pdata/.xdata,
+///   two imports by name (kernel32), two by ordinal (ws2_32), DIR64 relocs, TLS dir +
+///   callbacks, two RUNTIME_FUNCTION/UNWIND_INFO entries.
+/// - `dll_hex`: synthetic DLL with an EAT (named, ordinal-only, forwarder).
+/// - `real_hex`: `clang --target=x86_64-pc-windows-msvc -nostdlib ...` PE32+ executable.
+namespace lysis.tests
+
+const EXE_HEX: str = "4d5a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005045000064860600000000000000000000000000f00022000b020e000002000000040000001000000010000000100000000000400100000000100000000200000600000000000000060000000000000000700000000400000000000003006081000010000000000000100000000000000000100000000000001000000000000000000000100000000000000000000000002000003c0000000000000000000000005000001800000000000000000000000040000020000000000000000000000000000000000000000000000000000000e0200000280000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002e7465787400000040000000001000000002000000040000000000000000000000000000200000602e7264617461000040010000002000000002000000060000000000000000000000000000400000402e6461746100000040100000003000000002000000080000000000000000000000000000400000c02e72656c6f630000200000000040000000020000000a0000000000000000000000000000400000422e70646174610000180000000050000000020000000c0000000000000000000000000000400000402e78646174610000200000000060000000020000000e0000000000000000000000000000400000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b82a000000c300000000000000000000b801000000c300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000402000000000000000000000c020000058200000702000000000000000000000d020000088200000000000000000000000000000000000000000000000000000a020000000000000b0200000000000000000000000000000a020000000000000b020000000000000000000000000000003000000000000800700000000000080000000000000000003000000000000800700000000000080000000000000000001004578697450726f6365737300000002004765745469636b436f756e7400006b65726e656c33322e646c6c000000007773325f33322e646c6c00000000000028210040010000003021004001000000202100400100000008210040010000001000000000000000101000400100000020100040010000000000000000000000000000000000000088776655443322110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000034120040010000000020004001000000cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000014000000e0a0e8a0f0a0f8a008a110a1003000000c00000000a008a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000101000000060000010100000301000000860000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000108023508520452090401000450000000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+const DLL_HEX: str = "4d5a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005045000064860200000000000000000000000000f00022200b02000000000000000000000000000000100000001000000000008001000000001000000002000006000000000000000600000000000000003000000004000000000000030060810000100000000000001000000000000000001000000000000010000000000000000000001000000000200000800000000000000000000000000000000000000000000000000000000000000000000000902000000c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002e7465787400000040000000001000000002000000040000000000000000000000000000200000602e726461746100000001000000200000000200000006000000000000000000000000000040000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b82a000000c300000000000000000000b807000000c3000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006820000001000000030000000200000028200000342000003c2000000010000010100000402000005020000058200000020000006f746865722e46776446756e6300000046776400000000004e616d656446756e630000000000000074657374646c6c2e646c6c0000000000000000000000000000000000000000000000000000000000000000000c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+const REAL_HEX: str = "4d5a78000100000004000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000000000000780000000e1fba0e00b409cd21b8014ccd21546869732070726f6772616d2063616e6e6f742062652072756e20696e20444f53206d6f64652e2400005045000064860100d57a2c6b0000000000000000f00022000b020e0000020000000000000000000020100000001000000000004001000000001000000002000006000000000000000600000000000000002000000002000000000000030060810000100000000000001000000000000000001000000000000010000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002e746578740000004000000000100000000200000002000000000000000000000000000020000060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005089542404890c248b04240344240459c36666666666662e0f1f8400000000004883ec28c744242400000000b928000000ba02000000e8c5ffffff4883c428c3cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+priv fn hex_val(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }
+}
+
+priv fn hex_bytes(s: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let n = s.len() / 2
+    let i: u64 = 0
+    while i < n {
+        v.push(hex_val(s.byte(i * 2)) * 16 + hex_val(s.byte(i * 2 + 1)))
+        i += 1
+    }
+    v
+}
+
+priv fn api_resolver() -> lysis.loader.pe.Resolver {
+    let r = lysis.loader.pe.Resolver.new()
+    r.add("kernel32.dll", "ExitProcess", 0, 0x7FF000001000)
+    r.add("KERNEL32.DLL", "GetTickCount", 0, 0x7FF000002000)
+    r.add("ws2_32.dll", "", 3, 0x7FF000003000)
+    r.add("WS2_32", "", 7, 0x7FF000004000)
+    r.add("other.dll", "FwdFunc", 0, 0x7FF000009000)
+    r
+}
+
+priv fn expect_true(b: bool) {
+    assert b
+}
+
+test "pe parse synthetic exe headers and sections" {
+    let bytes = hex_bytes(EXE_HEX)
+    let info = lysis.loader.pe.parse(bytes.view_of())?
+    assert info.machine == 0x8664
+    assert info.num_sections == 6
+    assert info.entry_rva == 0x1000
+    assert info.image_base == 0x140000000
+    assert info.section_alignment == 0x1000
+    assert info.file_alignment == 0x200
+    assert info.subsystem == 3
+    assert info.size_of_image == 0x7000
+    assert info.size_of_headers == 0x400
+    assert info.stack_reserve == 0x100000
+    assert info.stack_commit == 0x1000
+    assert info.dll_characteristics == 0x8160
+    assert info.num_dirs == 16
+    assert info.dirs[1].rva == 0x2000
+    assert info.dirs[1].size == 60
+    assert info.dirs[3].rva == 0x5000
+    assert info.dirs[3].size == 0x18
+    assert info.dirs[5].rva == 0x4000
+    assert info.dirs[5].size == 0x20
+    assert info.dirs[9].rva == 0x20E0
+    assert info.dirs[9].size == 40
+    assert info.dirs[0].rva == 0
+    assert lysis.loader.pe.section_name_is(info.sections[0], ".text")
+    assert lysis.loader.pe.section_name_is(info.sections[1], ".rdata")
+    assert lysis.loader.pe.section_name_is(info.sections[2], ".data")
+    assert lysis.loader.pe.section_name_is(info.sections[3], ".reloc")
+    assert lysis.loader.pe.section_name_is(info.sections[4], ".pdata")
+    assert lysis.loader.pe.section_name_is(info.sections[5], ".xdata")
+    assert info.sections[2].virtual_size == 0x1040
+    assert info.sections[2].size_of_raw_data == 0x200
+    assert lysis.loader.pe.section_mapped_size(info.sections[2]) == 0x1040
+    assert lysis.loader.pe.section_copy_size(info.sections[2]) == 0x200
+    assert info.sections[0].characteristics == 0x60000020
+    match lysis.loader.pe.rva_to_offset(info, 0x1000) {
+        .Some(o) => assert o == 0x400
+        .None => assert false
+    }
+    match lysis.loader.pe.rva_to_offset(info, 0x2000) {
+        .Some(o) => assert o == 0x600
+        .None => assert false
+    }
+    assert lysis.loader.pe.rva_to_offset(info, 0x3500).is_none()
+    assert lysis.loader.pe.rva_to_offset(info, 0x9000).is_none()
+}
+
+test "pe parse rejects non-PE, truncated and wrong machine images" {
+    let bad: [u8] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
+    let caught = false
+    try {
+        let _info = lysis.loader.pe.parse(bad)?
+        assert false
+    } catch {
+        lysis.loader.pe.PeError.NotPe => caught = true
+        _ => ?
+    }
+    assert caught
+
+    let bytes = hex_bytes(EXE_HEX)
+    let short = bytes[0..32]
+    let caught2 = false
+    try {
+        let _info = lysis.loader.pe.parse(short)?
+        assert false
+    } catch {
+        lysis.loader.pe.PeError.Truncated => caught2 = true
+        _ => ?
+    }
+    assert caught2
+
+    let mutated = hex_bytes(EXE_HEX)
+    mutated[0x84] = 0x4C
+    mutated[0x85] = 0x01
+    let caught3 = false
+    try {
+        let _info = lysis.loader.pe.parse(mutated.view_of())?
+        assert false
+    } catch {
+        lysis.loader.pe.PeError.UnsupportedMachine => caught3 = true
+        _ => ?
+    }
+    assert caught3
+}
+
+test "pe load synthetic exe: sections, imports, TLS, BSS, entry" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let bytes = hex_bytes(EXE_HEX)
+            let proc = lysis.loader.pe.create_process(0x100000)?
+            let img = lysis.loader.pe.load_image(mut proc, bytes.view_of(), "test.exe", api_resolver(), true, 0)?
+            assert img.entry == 0x140001000
+            assert img.image_base == 0x140000000
+            assert !img.relocated
+            assert img.delta == 0
+            assert img.resolved_imports == 4
+            assert img.unresolved_imports == 0
+            assert img.relocs_applied == 0
+            assert img.stack_limit != 0
+            assert img.stack_top > img.stack_limit
+            assert img.stack_top - img.stack_limit >= 0x100000
+            assert img.tls_index == 0
+            assert img.tls_callback_count == 2
+            assert img.tls_callbacks[0] == 0x140001010
+            assert img.tls_callbacks[1] == 0x140001020
+            // .text copied from raw offset 0x400
+            assert lysis.runtime.read_mem_u8(img.image_base + 0x1000) == 0xB8
+            assert lysis.runtime.read_mem_u8(img.image_base + 0x1001) == 0x2A
+            assert lysis.runtime.read_mem_u8(img.image_base + 0x1005) == 0xC3
+            assert lysis.runtime.read_mem_u8(img.image_base + 0x1010) == 0xB8
+            // IAT resolved by name and ordinal
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2058) == 0x7FF000001000
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2060) == 0x7FF000002000
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2088) == 0x7FF000003000
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2090) == 0x7FF000004000
+            // ILT untouched
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2040) == 0x20A0
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2048) == 0x20B0
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2070) == 0x8000000000000003
+            // .data + BSS zeroing
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x3000) == 0x140001234
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x3008) == 0x140002000
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x3500) == 0
+            assert lysis.runtime.read_mem_u8(img.image_base + 0x4050) == 0
+            // TLS index written to *AddressOfIndex, template copied, zero fill
+            assert lysis.runtime.read_mem_u32(img.image_base + 0x2120) == 0
+            assert img.tls_data != 0
+            assert lysis.runtime.read_mem_u64(img.tls_data) == 0x1122334455667788
+            assert lysis.runtime.read_mem_u64(img.tls_data + 8) == 0
+            assert lysis.runtime.read_mem_u64(img.tls_data + 16) == 0
+            // TEB->TLS pointer -> tls array -> block
+            assert lysis.runtime.read_mem_u64(img.teb + 0x58) == lysis.runtime.read_mem_u64(img.teb + 0x58)
+            let tls_arr = lysis.runtime.read_mem_u64(img.teb + 0x58)
+            assert lysis.runtime.read_mem_u64(tls_arr) == img.tls_data
+            // exception directory parsed from mapped image
+            let ep = lysis.loader.pe.lookup_runtime_function(img.image_base, img.exc_dir, 0x1004)
+            match ep {
+                .Some(rf) => {
+                    assert rf.begin == 0x1000
+                    assert rf.end == 0x1010
+                    assert rf.unwind == 0x6000
+                }
+                .None => assert false
+            }
+        }
+    }
+}
+
+test "pe load relocates DIR64 entries, TLS VAs and callbacks at a non-preferred base" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let bytes = hex_bytes(EXE_HEX)
+            let proc = lysis.loader.pe.create_process(0x100000)?
+            let img = lysis.loader.pe.load_image(mut proc, bytes.view_of(), "reloc.exe", api_resolver(), true, 0x200000000)?
+            assert img.relocated
+            assert img.image_base != img.preferred_base
+            assert img.delta == img.image_base.to_i64() - 0x140000000
+            let d = img.delta
+            assert img.relocs_applied == 8
+            // .data pointer and TLS directory VA fields relocated
+            let p1: u64 = 0x140001234
+            let p2: u64 = 0x140002000
+            let t1: u64 = 0x140002128
+            let t2: u64 = 0x140002130
+            let t3: u64 = 0x140002120
+            let t4: u64 = 0x140002108
+            let c1: u64 = 0x140001010
+            let c2: u64 = 0x140001020
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x3000) == (p1.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x3008) == (p2.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x20E0) == (t1.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x20E8) == (t2.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x20F0) == (t3.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x20F8) == (t4.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2108) == (c1.to_i64() + d).to_u64()
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2110) == (c2.to_i64() + d).to_u64()
+            // callbacks reported, both relocated
+            assert img.tls_callback_count == 2
+            assert img.tls_callbacks[0] == (c1.to_i64() + d).to_u64()
+            assert img.tls_callbacks[1] == (c2.to_i64() + d).to_u64()
+            // TLS template still copied from the relocated pointer
+            assert lysis.runtime.read_mem_u64(img.tls_data) == 0x1122334455667788
+            // imports still resolved
+            assert img.resolved_imports == 4
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2058) == 0x7FF000001000
+            assert lysis.runtime.read_mem_u64(img.image_base + 0x2088) == 0x7FF000003000
+        }
+    }
+}
+
+test "pe TEB PEB PEB_LDR_DATA and ProcessParameters layout" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let bytes = hex_bytes(EXE_HEX)
+            let proc = lysis.loader.pe.create_process(0x100000)?
+            let img = lysis.loader.pe.load_image(mut proc, bytes.view_of(), "C:\\games\\test.exe", api_resolver(), true, 0)?
+            let teb = img.teb
+            let peb = img.peb
+            let ldr = img.ldr
+            let params = img.process_params
+            // TEB
+            assert lysis.runtime.read_mem_u64(teb + 0x00) == 0xFFFFFFFFFFFFFFFF
+            assert lysis.runtime.read_mem_u64(teb + 0x08) == img.stack_top
+            assert lysis.runtime.read_mem_u64(teb + 0x10) == img.stack_limit
+            assert lysis.runtime.read_mem_u64(teb + 0x30) == teb
+            assert lysis.runtime.read_mem_u64(teb + 0x40) == 1000
+            assert lysis.runtime.read_mem_u64(teb + 0x48) == 1001
+            assert lysis.runtime.read_mem_u64(teb + 0x60) == peb
+            assert lysis.runtime.read_mem_u32(teb + 0x68) == 0
+            assert lysis.runtime.read_mem_u32(teb + 0x118) == 0x0409
+            assert lysis.runtime.read_mem_u64(teb + 0x1478) == img.stack_limit
+            // PEB
+            assert lysis.runtime.read_mem_u8(peb + 0x02) == 0
+            assert lysis.runtime.read_mem_u64(peb + 0x10) == img.image_base
+            assert lysis.runtime.read_mem_u64(peb + 0x18) == ldr
+            assert lysis.runtime.read_mem_u64(peb + 0x20) == params
+            assert lysis.runtime.read_mem_u64(peb + 0x30) != 0
+            assert lysis.runtime.read_mem_u32(peb + 0xB8) == 12
+            assert lysis.runtime.read_mem_u32(peb + 0xBC) == 0
+            assert lysis.runtime.read_mem_u32(peb + 0x118) == 10
+            assert lysis.runtime.read_mem_u32(peb + 0x11C) == 0
+            assert lysis.runtime.read_mem_u16(peb + 0x120) == 19045
+            assert lysis.runtime.read_mem_u32(peb + 0x124) == 2
+            assert lysis.runtime.read_mem_u32(peb + 0x128) == 3
+            assert lysis.runtime.read_mem_u32(peb + 0x12C) == 6
+            assert lysis.runtime.read_mem_u32(peb + 0x258) == 1
+            // PEB_LDR_DATA
+            assert lysis.runtime.read_mem_u32(ldr + 0x00) == 0x58
+            assert lysis.runtime.read_mem_u32(ldr + 0x04) == 1
+            // module linked in all three lists
+            let load_head = ldr + 0x10
+            let mem_head = ldr + 0x20
+            let init_head = ldr + 0x30
+            assert lysis.runtime.read_mem_u64(load_head) == img.ldr_entry
+            assert lysis.runtime.read_mem_u64(load_head + 8) == img.ldr_entry
+            assert lysis.runtime.read_mem_u64(mem_head) == img.ldr_entry + 0x10
+            assert lysis.runtime.read_mem_u64(init_head) == img.ldr_entry + 0x20
+            // LDR_DATA_TABLE_ENTRY fields
+            let e = img.ldr_entry
+            assert lysis.runtime.read_mem_u64(e + 0x30) == img.image_base
+            assert lysis.runtime.read_mem_u64(e + 0x38) == img.entry
+            assert lysis.runtime.read_mem_u64(e + 0x40) == 0x7000
+            // BaseDllName UNICODE_STRING = "test.exe" (8 chars)
+            assert lysis.runtime.read_mem_u16(e + 0x58) == 16
+            let bn_buf = lysis.runtime.read_mem_u64(e + 0x58 + 8)
+            assert lysis.runtime.read_mem_u16(bn_buf) == 't'
+            assert lysis.runtime.read_mem_u16(bn_buf + 14) == 'e'
+            // FullDllName = the full path
+            assert lysis.runtime.read_mem_u16(e + 0x48) == 34
+            // ProcessParameters
+            assert lysis.runtime.read_mem_u32(params) == 0x400
+            assert lysis.runtime.read_mem_u32(params + 4) == 0x400
+            assert lysis.runtime.read_mem_u32(params + 8) == 0x4001
+            assert lysis.runtime.read_mem_u64(params + 0x80) != 0
+            // ImagePathName at 0x60 is a UNICODE_STRING pointing at the path
+            let path_len = lysis.runtime.read_mem_u16(params + 0x60)
+            assert path_len == 34
+            let path_buf = lysis.runtime.read_mem_u64(params + 0x68)
+            assert lysis.runtime.read_mem_u16(path_buf) == 'C'
+            assert lysis.runtime.read_mem_u16(path_buf + 2) == ':'
+            // CommandLine at 0x70 is quoted
+            let cmd_buf = lysis.runtime.read_mem_u64(params + 0x78)
+            assert lysis.runtime.read_mem_u16(cmd_buf) == '"'
+            // find_module hook
+            match lysis.loader.pe.find_module(proc, "test.exe") {
+                .Some(b) => assert b == img.image_base
+                .None => assert false
+            }
+        }
+    }
+}
+
+test "pe resolver table matches names and ordinals case-insensitively" {
+    let r = lysis.loader.pe.Resolver.new()
+    r.add("kernel32.dll", "ExitProcess", 0, 0x1111)
+    r.add("WS2_32.dll", "", 3, 0x2222)
+    match r.resolve_name("KERNEL32", "ExitProcess") {
+        .Some(a) => assert a == 0x1111
+        .None => assert false
+    }
+    assert r.resolve_name("kernel32.dll", "exitprocess").is_none()
+    assert r.resolve_name("user32.dll", "ExitProcess").is_none()
+    match r.resolve_ordinal("ws2_32", 3) {
+        .Some(a) => assert a == 0x2222
+        .None => assert false
+    }
+    assert r.resolve_ordinal("ws2_32.dll", 4).is_none()
+}
+
+test "pe DLL exports: EAT by name, ordinal and forwarder; module hooks" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let bytes = hex_bytes(DLL_HEX)
+            let info = lysis.loader.pe.parse(bytes.view_of())?
+            assert info.machine == 0x8664
+            assert info.num_sections == 2
+            let proc = lysis.loader.pe.create_process(0x100000)?
+            let img = lysis.loader.pe.load_image(mut proc, bytes.view_of(), "testdll.dll", api_resolver(), false, 0)?
+            assert img.image_base != 0
+            assert img.is_dll
+            assert img.entry == img.image_base + 0x1000
+            assert img.preferred_base == 0x180000000
+            match lysis.loader.pe.find_module(proc, "TESTDLL.DLL") {
+                .Some(b) => assert b == img.image_base
+                .None => assert false
+            }
+            match lysis.loader.pe.find_module(proc, "testdll") {
+                .Some(b) => assert b == img.image_base
+                .None => assert false
+            }
+            assert lysis.loader.pe.find_module(proc, "missing.dll").is_none()
+            let base = img.image_base
+            let ed = lysis.loader.pe.parse_export_dir(base, img.export_dir)
+            match ed {
+                .Some(d) => {
+                    assert d.base == 1
+                    assert d.num_functions == 3
+                    assert d.num_names == 2
+                    match lysis.loader.pe.export_by_name(base, d, "NamedFunc") {
+                        .Address(a) => assert a == base + 0x1000
+                        _ => assert false
+                    }
+                    match lysis.loader.pe.export_by_name(base, d, "Fwd") {
+                        .Forwarder(va) => assert va == base + 0x2040
+                        _ => assert false
+                    }
+                    match lysis.loader.pe.export_by_name(base, d, "Nope") {
+                        .Missing => assert true
+                        _ => assert false
+                    }
+                    match lysis.loader.pe.export_by_ordinal(base, d, 2) {
+                        .Address(a) => assert a == base + 0x1010
+                        _ => assert false
+                    }
+                    match lysis.loader.pe.export_by_ordinal(base, d, 9) {
+                        .Missing => assert true
+                        _ => assert false
+                    }
+                }
+                .None => assert false
+            }
+            match lysis.loader.pe.get_proc_address(proc, base, "NamedFunc") {
+                .Some(a) => assert a == base + 0x1000
+                .None => assert false
+            }
+            match lysis.loader.pe.get_proc_address_ordinal(proc, base, 2) {
+                .Some(a) => assert a == base + 0x1010
+                .None => assert false
+            }
+            match lysis.loader.pe.get_proc_address_r(proc, base, "Fwd", api_resolver()) {
+                .Some(a) => assert a == 0x7FF000009000
+                .None => assert false
+            }
+            match lysis.loader.pe.get_proc_address_r(proc, base, "NamedFunc", api_resolver()) {
+                .Some(a) => assert a == base + 0x1000
+                .None => assert false
+            }
+            match lysis.loader.pe.get_proc_address_ordinal_r(proc, base, 2, api_resolver()) {
+                .Some(a) => assert a == base + 0x1010
+                .None => assert false
+            }
+            assert lysis.loader.pe.get_proc_address(proc, base, "Nope").is_none()
+        }
+    }
+}
+
+test "pe exception directory: RUNTIME_FUNCTION lookup and UNWIND_INFO parse" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let bytes = hex_bytes(EXE_HEX)
+            let proc = lysis.loader.pe.create_process(0x100000)?
+            let img = lysis.loader.pe.load_image(mut proc, bytes.view_of(), "exc.exe", api_resolver(), true, 0)?
+            let base = img.image_base
+            let dir = img.exc_dir
+            assert lysis.loader.pe.lookup_runtime_function(base, dir, 0x0FFF).is_none()
+            assert lysis.loader.pe.lookup_runtime_function(base, dir, 0x1030).is_none()
+            match lysis.loader.pe.lookup_runtime_function(base, dir, 0x1000) {
+                .Some(rf) => {
+                    assert rf.begin == 0x1000
+                    assert rf.end == 0x1010
+                    assert rf.unwind == 0x6000
+                    match lysis.loader.pe.parse_unwind_info(base, rf) {
+                        .Some(ui) => {
+                            assert ui.version == 1
+                            assert ui.flags == 0
+                            assert ui.size_of_prolog == 8
+                            assert ui.count_of_codes == 2
+                            assert ui.frame_register == 5
+                            assert ui.frame_offset == 48
+                            assert !ui.has_handler
+                            assert ui.handler_rva == 0
+                            assert lysis.loader.pe.unwind_code_at(ui, 0) == 0x5208
+                            assert lysis.loader.pe.unwind_code_at(ui, 1) == 0x5204
+                        }
+                        .None => assert false
+                    }
+                }
+                .None => assert false
+            }
+            match lysis.loader.pe.lookup_runtime_function(base, dir, 0x1018) {
+                .Some(rf) => {
+                    assert rf.begin == 0x1010
+                    assert rf.end == 0x1030
+                    assert rf.unwind == 0x6008
+                    match lysis.loader.pe.parse_unwind_info(base, rf) {
+                        .Some(ui) => {
+                            assert ui.version == 1
+                            assert ui.flags == 1
+                            assert ui.size_of_prolog == 4
+                            assert ui.count_of_codes == 1
+                            assert ui.frame_register == 0
+                            assert ui.frame_offset == 0
+                            assert ui.has_handler
+                            assert ui.handler_rva == 0x5000
+                            assert lysis.loader.pe.unwind_code_at(ui, 0) == 0x5004
+                        }
+                        .None => assert false
+                    }
+                }
+                .None => assert false
+            }
+        }
+    }
+}
+
+test "pe parse and load real clang+lld PE32+ executable" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let bytes = hex_bytes(REAL_HEX)
+            let info = lysis.loader.pe.parse(bytes.view_of())?
+            assert info.machine == 0x8664
+            assert info.num_sections == 1
+            assert info.entry_rva == 0x1020
+            assert info.image_base == 0x140000000
+            assert info.subsystem == 3
+            assert info.size_of_image == 0x2000
+            assert lysis.loader.pe.section_name_is(info.sections[0], ".text")
+            let proc = lysis.loader.pe.create_process(0x100000)?
+            let img = lysis.loader.pe.load_image(mut proc, bytes.view_of(), "clang.exe", lysis.loader.pe.Resolver.new(), true, 0)?
+            assert img.entry == img.image_base + 0x1020
+            assert img.resolved_imports == 0
+            assert img.unresolved_imports == 0
+            assert img.tls_index == -1
+            // first instruction bytes copied at entry RVA
+            assert lysis.runtime.read_mem_u8(img.image_base + 0x1020) != 0
+        }
+    }
+}
+
+test "pe load_pe from path with file I/O" {
+    provide { std.sys.Host } {
+        provide { std.Unsafe } {
+            provide { lysis.ffi.Libc } {
+                let bytes = hex_bytes(EXE_HEX)
+                let path = "/tmp/lysis_pe_loader_w113.exe"
+                std.sys.Fs.write(path, bytes)?
+                let img = lysis.loader.pe.load_pe(path, api_resolver())?
+                assert img.entry == 0x140001000
+                assert img.resolved_imports == 4
+                assert img.tls_callback_count == 2
+                assert lysis.runtime.read_mem_u64(img.teb + 0x60) == img.peb
+                assert lysis.runtime.read_mem_u64(img.peb + 0x10) == img.image_base
+            }
+        }
+    }
+}
+
+test "pe relocation error paths and empty directory" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc } {
+            let empty = lysis.loader.pe.DataDir { rva: 0, size: 0 }
+            assert lysis.loader.pe.apply_relocations(0x1000, 0x1000, empty, 10)? == 0
+            let .Some(scratch) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(scratch)
+            // block with SizeOfBlock < 8
+            lysis.runtime.write_mem_u32(scratch.base, 0x1000)
+            lysis.runtime.write_mem_u32(scratch.base + 4, 4)
+            let dir = lysis.loader.pe.DataDir { rva: 0x1000, size: 16 }
+            let caught = false
+            try {
+                let _n = lysis.loader.pe.apply_relocations(scratch.base - 0x1000, 0x2000, dir, 10)?
+                assert false
+            } catch {
+                lysis.loader.pe.PeError.BadRelocation => caught = true
+                _ => ?
+            }
+            assert caught
+        }
+    }
+}
