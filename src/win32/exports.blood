@@ -2178,3 +2178,869 @@ pub fn api_wcsicmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ff
 pub fn exp_wcsicmp_api(mut st: WinState, a: u64, b: u64) -> i32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
     api_wcsicmp_api(mut st, a, b)
 }
+
+// ---- Gate 3 DXVK/ucrt extras (implemented in src/win32/dxvk_extra.blood) ----
+
+pub fn api_dx_0(mut st: WinState, cv: u64, srw: u64, flags: u32, ms: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_sleep_condition_variable_srw(mut st, cv, srw, flags, ms)
+}
+
+@export("lysis_win_SleepConditionVariableSRW")
+pub fn exp_dx_0(mut st: WinState, cv: u64, srw: u64, flags: u32, ms: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_sleep_condition_variable_srw(mut st, cv, srw, flags, ms)
+}
+
+pub fn api_dx_1(h: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_suspend_thread(h)
+}
+
+@export("lysis_win_SuspendThread")
+pub fn exp_dx_1(h: u64) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_suspend_thread(h)
+}
+
+pub fn api_dx_2() -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_switch_to_thread()
+}
+
+@export("lysis_win_SwitchToThread")
+pub fn exp_dx_2() -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_switch_to_thread()
+}
+
+pub fn api_dx_3(hwnd: u64, index: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_window_long_w(hwnd, index)
+}
+
+@export("lysis_win_GetWindowLongW")
+pub fn exp_dx_3(hwnd: u64, index: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_window_long_w(hwnd, index)
+}
+
+pub fn api_dx_4(hwnd: u64, index: i32, val: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_set_window_long_w(hwnd, index, val)
+}
+
+@export("lysis_win_SetWindowLongW")
+pub fn exp_dx_4(hwnd: u64, index: i32, val: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_set_window_long_w(hwnd, index, val)
+}
+
+pub fn api_dx_5(hwnd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_is_window(hwnd)
+}
+
+@export("lysis_win_IsWindow")
+pub fn exp_dx_5(hwnd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_is_window(hwnd)
+}
+
+pub fn api_dx_6(hwnd: u64, x: i32, y: i32, w: i32, h: i32, repaint: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_move_window(hwnd, x, y, w, h, repaint)
+}
+
+@export("lysis_win_MoveWindow")
+pub fn exp_dx_6(hwnd: u64, x: i32, y: i32, w: i32, h: i32, repaint: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_move_window(hwnd, x, y, w, h, repaint)
+}
+
+pub fn api_dx_7(hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_set_window_pos(hwnd, after, x, y, cx, cy, flags)
+}
+
+@export("lysis_win_SetWindowPos")
+pub fn exp_dx_7(hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_set_window_pos(hwnd, after, x, y, cx, cy, flags)
+}
+
+pub fn api_dx_8() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_foreground_window()
+}
+
+@export("lysis_win_GetForegroundWindow")
+pub fn exp_dx_8() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_foreground_window()
+}
+
+pub fn api_dx_9(rect: u64, dx: i32, dy: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_offset_rect(rect, dx, dy)
+}
+
+@export("lysis_win_OffsetRect")
+pub fn exp_dx_9(rect: u64, dx: i32, dy: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_offset_rect(rect, dx, dy)
+}
+
+pub fn api_dx_10(rect: u64, l: i32, t: i32, rt: i32, b: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_set_rect(rect, l, t, rt, b)
+}
+
+@export("lysis_win_SetRect")
+pub fn exp_dx_10(rect: u64, l: i32, t: i32, rt: i32, b: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_set_rect(rect, l, t, rt, b)
+}
+
+pub fn api_dx_11(dev: u64, mode: u32, dm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_enum_display_settings_w(dev, mode, dm)
+}
+
+@export("lysis_win_EnumDisplaySettingsW")
+pub fn exp_dx_11(dev: u64, mode: u32, dm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_enum_display_settings_w(dev, mode, dm)
+}
+
+pub fn api_dx_12(a: u64, b: u64, c: u64, d: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_enum_display_monitors(a, b, c, d)
+}
+
+@export("lysis_win_EnumDisplayMonitors")
+pub fn exp_dx_12(a: u64, b: u64, c: u64, d: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_enum_display_monitors(a, b, c, d)
+}
+
+pub fn api_dx_13(dev: u64, mode: u64, dm: u64, flags: u32, hwnd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_change_display_settings_ex_w(dev, mode, dm, flags, hwnd)
+}
+
+@export("lysis_win_ChangeDisplaySettingsExW")
+pub fn exp_dx_13(dev: u64, mode: u64, dm: u64, flags: u32, hwnd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_change_display_settings_ex_w(dev, mode, dm, flags, hwnd)
+}
+
+pub fn api_dx_14(info: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_display_config_get_device_info(info)
+}
+
+@export("lysis_win_DisplayConfigGetDeviceInfo")
+pub fn exp_dx_14(info: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_display_config_get_device_info(info)
+}
+
+pub fn api_dx_15(path: u32, flags: u32, np: u64, nm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_display_config_buffer_sizes(path, flags, np, nm)
+}
+
+@export("lysis_win_GetDisplayConfigBufferSizes")
+pub fn exp_dx_15(path: u32, flags: u32, np: u64, nm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_display_config_buffer_sizes(path, flags, np, nm)
+}
+
+pub fn api_dx_16(path: u32, flags: u32, np: u64, pm: u64, ns: u64, sm: u64, nsrc: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_query_display_config(path, flags, np, pm, ns, sm, nsrc)
+}
+
+@export("lysis_win_QueryDisplayConfig")
+pub fn exp_dx_16(path: u32, flags: u32, np: u64, pm: u64, ns: u64, sm: u64, nsrc: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_query_display_config(path, flags, np, pm, ns, sm, nsrc)
+}
+
+pub fn api_dx_17(guid: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_allocate_locally_unique_id(guid)
+}
+
+@export("lysis_win_AllocateLocallyUniqueId")
+pub fn exp_dx_17(guid: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_allocate_locally_unique_id(guid)
+}
+
+pub fn api_dx_18(hkey: u64, sub: u64, opts: u32, sam: u32, out: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_open_key_ex_a(hkey, sub, opts, sam, out)
+}
+
+@export("lysis_win_RegOpenKeyExA")
+pub fn exp_dx_18(hkey: u64, sub: u64, opts: u32, sam: u32, out: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_open_key_ex_a(hkey, sub, opts, sam, out)
+}
+
+pub fn api_dx_19(hkey: u64, name: u64, reserved: u64, typ: u64, data: u64, size: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_query_value_ex_a(hkey, name, reserved, typ, data, size)
+}
+
+@export("lysis_win_RegQueryValueExA")
+pub fn exp_dx_19(hkey: u64, name: u64, reserved: u64, typ: u64, data: u64, size: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_query_value_ex_a(hkey, name, reserved, typ, data, size)
+}
+
+pub fn api_dx_20(hkey: u64, name: u64, reserved: u64, typ: u64, data: u64, size: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_query_value_ex_w(hkey, name, reserved, typ, data, size)
+}
+
+@export("lysis_win_RegQueryValueExW")
+pub fn exp_dx_20(hkey: u64, name: u64, reserved: u64, typ: u64, data: u64, size: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_query_value_ex_w(hkey, name, reserved, typ, data, size)
+}
+
+pub fn api_dx_21(hkey: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_close_key(hkey)
+}
+
+@export("lysis_win_RegCloseKey")
+pub fn exp_dx_21(hkey: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_close_key(hkey)
+}
+
+pub fn api_dx_22(hkey: u64, watch: u64, notify: u64, ev: u64, async: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_notify_change_key_value(hkey, watch, notify, ev, async)
+}
+
+@export("lysis_win_RegNotifyChangeKeyValue")
+pub fn exp_dx_22(hkey: u64, watch: u64, notify: u64, ev: u64, async: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_reg_notify_change_key_value(hkey, watch, notify, ev, async)
+}
+
+pub fn api_dx_23(hdc: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_create_compatible_dc(hdc)
+}
+
+@export("lysis_win_CreateCompatibleDC")
+pub fn exp_dx_23(hdc: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_create_compatible_dc(hdc)
+}
+
+pub fn api_dx_24(st: WinState, idx: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_acrt_iob_func(st, idx)
+}
+
+@export("__acrt_iob_func")
+pub fn exp_dx_24(st: WinState, idx: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_acrt_iob_func(st, idx)
+}
+
+pub fn api_dx_25(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_stdio_common_vfprintf(options, stream, fmt, locale, va)
+}
+
+@export("__stdio_common_vfprintf")
+pub fn exp_dx_25(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_stdio_common_vfprintf(options, stream, fmt, locale, va)
+}
+
+pub fn api_dx_26(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_stdio_common_vfwprintf(options, stream, fmt, locale, va)
+}
+
+@export("__stdio_common_vfwprintf")
+pub fn exp_dx_26(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_stdio_common_vfwprintf(options, stream, fmt, locale, va)
+}
+
+pub fn api_dx_27(options: u64, buf: u64, bufsz: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_stdio_common_vsprintf(options, buf, bufsz, fmt, locale, va)
+}
+
+@export("__stdio_common_vsprintf")
+pub fn exp_dx_27(options: u64, buf: u64, bufsz: u64, fmt: u64, locale: u64, va: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_stdio_common_vsprintf(options, buf, bufsz, fmt, locale, va)
+}
+
+pub fn api_dx_28(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fileno(stream)
+}
+
+@export("_fileno")
+pub fn exp_dx_28(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fileno(stream)
+}
+
+pub fn api_dx_29(stream: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fseeki64(stream, off, origin)
+}
+
+@export("_fseeki64")
+pub fn exp_dx_29(stream: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fseeki64(stream, off, origin)
+}
+
+pub fn api_dx_30(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ftelli64(stream)
+}
+
+@export("_ftelli64")
+pub fn exp_dx_30(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ftelli64(stream)
+}
+
+pub fn api_dx_31(fd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_osfhandle(fd)
+}
+
+@export("_get_osfhandle")
+pub fn exp_dx_31(fd: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_get_osfhandle(fd)
+}
+
+pub fn api_dx_32(fd: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_lseeki64(fd, off, origin)
+}
+
+@export("_lseeki64")
+pub fn exp_dx_32(fd: u64, off: i64, origin: i32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_lseeki64(fd, off, origin)
+}
+
+pub fn api_dx_33(fd: u64, buf: u64, n: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_read(fd, buf, n)
+}
+
+@export("_read")
+pub fn exp_dx_33(fd: u64, buf: u64, n: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_read(fd, buf, n)
+}
+
+pub fn api_dx_34(fd: u64, buf: u64, n: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_write(fd, buf, n)
+}
+
+@export("_write")
+pub fn exp_dx_34(fd: u64, buf: u64, n: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_write(fd, buf, n)
+}
+
+pub fn api_dx_35(path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fopen(path, mode)
+}
+
+@export("lysis_win_fopen")
+pub fn exp_dx_35(path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fopen(path, mode)
+}
+
+pub fn api_dx_36(path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wfopen(path, mode)
+}
+
+@export("_wfopen")
+pub fn exp_dx_36(path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wfopen(path, mode)
+}
+
+pub fn api_dx_37(fd: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fdopen(fd, mode)
+}
+
+@export("_fdopen")
+pub fn exp_dx_37(fd: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fdopen(fd, mode)
+}
+
+pub fn api_dx_38(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fclose(stream)
+}
+
+@export("lysis_win_fclose")
+pub fn exp_dx_38(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fclose(stream)
+}
+
+pub fn api_dx_39(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fflush(stream)
+}
+
+@export("lysis_win_fflush")
+pub fn exp_dx_39(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fflush(stream)
+}
+
+pub fn api_dx_40(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fputc(c, stream)
+}
+
+@export("lysis_win_fputc")
+pub fn exp_dx_40(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fputc(c, stream)
+}
+
+pub fn api_dx_41(s: u64, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fputs(s, stream)
+}
+
+@export("lysis_win_fputs")
+pub fn exp_dx_41(s: u64, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fputs(s, stream)
+}
+
+pub fn api_dx_42(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fread(buf, sz, cnt, stream)
+}
+
+@export("lysis_win_fread")
+pub fn exp_dx_42(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fread(buf, sz, cnt, stream)
+}
+
+pub fn api_dx_43(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fwrite(buf, sz, cnt, stream)
+}
+
+@export("lysis_win_fwrite")
+pub fn exp_dx_43(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fwrite(buf, sz, cnt, stream)
+}
+
+pub fn api_dx_44(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ftell(stream)
+}
+
+@export("lysis_win_ftell")
+pub fn exp_dx_44(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ftell(stream)
+}
+
+pub fn api_dx_45(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_getc(stream)
+}
+
+@export("lysis_win_getc")
+pub fn exp_dx_45(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_getc(stream)
+}
+
+pub fn api_dx_46(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_getwc(stream)
+}
+
+@export("lysis_win_getwc")
+pub fn exp_dx_46(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_getwc(stream)
+}
+
+pub fn api_dx_47(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_putc(c, stream)
+}
+
+@export("lysis_win_putc")
+pub fn exp_dx_47(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_putc(c, stream)
+}
+
+pub fn api_dx_48(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_putwc(c, stream)
+}
+
+@export("lysis_win_putwc")
+pub fn exp_dx_48(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_putwc(c, stream)
+}
+
+pub fn api_dx_49(stream: u64, buf: u64, mode: u32, size: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_setvbuf(stream, buf, mode, size)
+}
+
+@export("lysis_win_setvbuf")
+pub fn exp_dx_49(stream: u64, buf: u64, mode: u32, size: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_setvbuf(stream, buf, mode, size)
+}
+
+pub fn api_dx_50(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ungetc(c, stream)
+}
+
+@export("lysis_win_ungetc")
+pub fn exp_dx_50(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ungetc(c, stream)
+}
+
+pub fn api_dx_51(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ungetwc(c, stream)
+}
+
+@export("lysis_win_ungetwc")
+pub fn exp_dx_51(c: u32, stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_ungetwc(c, stream)
+}
+
+pub fn api_dx_52(fd: u64, buf: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fstat64(fd, buf)
+}
+
+@export("_fstat64")
+pub fn exp_dx_52(fd: u64, buf: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fstat64(fd, buf)
+}
+
+pub fn api_dx_53(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_lock_file(stream)
+}
+
+@export("_lock_file")
+pub fn exp_dx_53(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_lock_file(stream)
+}
+
+pub fn api_dx_54(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_unlock_file(stream)
+}
+
+@export("_unlock_file")
+pub fn exp_dx_54(stream: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_unlock_file(stream)
+}
+
+pub fn api_dx_55(path: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_remove(path)
+}
+
+@export("lysis_win_remove")
+pub fn exp_dx_55(path: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_remove(path)
+}
+
+pub fn api_dx_56(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_p_wargv(st)
+}
+
+@export("__p___wargv")
+pub fn exp_dx_56(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_p_wargv(st)
+}
+
+pub fn api_dx_57(mut st: WinState, sec: u64, stack: u64, start: u64, arg: u64, flags: u32, tid: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_beginthreadex(mut st, sec, stack, start, arg, flags, tid)
+}
+
+@export("_beginthreadex")
+pub fn exp_dx_57(mut st: WinState, sec: u64, stack: u64, start: u64, arg: u64, flags: u32, tid: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_beginthreadex(mut st, sec, stack, start, arg, flags, tid)
+}
+
+pub fn api_dx_58(code: u32) -> () needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_endthreadex(code)
+}
+
+@export("_endthreadex")
+pub fn exp_dx_58(code: u32) -> () needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_endthreadex(code)
+}
+
+pub fn api_dx_59() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_configure_wide_argv()
+}
+
+@export("_configure_wide_argv")
+pub fn exp_dx_59() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_configure_wide_argv()
+}
+
+pub fn api_dx_60() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_initialize_wide_environment()
+}
+
+@export("_initialize_wide_environment")
+pub fn exp_dx_60() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_initialize_wide_environment()
+}
+
+pub fn api_dx_61(fnp: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_crt_at_quick_exit(fnp)
+}
+
+@export("_crt_at_quick_exit")
+pub fn exp_dx_61(fnp: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_crt_at_quick_exit(fnp)
+}
+
+pub fn api_dx_62(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_errno(st)
+}
+
+@export("lysis_win__errno")
+pub fn exp_dx_62(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_errno(st)
+}
+
+pub fn api_dx_63(sig: u32, handler: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_signal(sig, handler)
+}
+
+@export("lysis_win_signal")
+pub fn exp_dx_63(sig: u32, handler: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_signal(sig, handler)
+}
+
+pub fn api_dx_64(errnum: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strerror(errnum)
+}
+
+@export("lysis_win_strerror")
+pub fn exp_dx_64(errnum: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strerror(errnum)
+}
+
+pub fn api_dx_65(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_p_environ(st)
+}
+
+@export("lysis_win___p__environ")
+pub fn exp_dx_65(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_p_environ(st)
+}
+
+pub fn api_dx_66(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_p_wenviron(st)
+}
+
+@export("__p__wenviron")
+pub fn exp_dx_66(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_p_wenviron(st)
+}
+
+pub fn api_dx_67(name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_getenv(name)
+}
+
+@export("lysis_win_getenv")
+pub fn exp_dx_67(name: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_getenv(name)
+}
+
+pub fn api_dx_68(ch: u32, mask: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_iswctype(ch, mask)
+}
+
+@export("lysis_win_iswctype")
+pub fn exp_dx_68(ch: u32, mask: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_iswctype(ch, mask)
+}
+
+pub fn api_dx_69(c: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_towlower(c)
+}
+
+@export("lysis_win_towlower")
+pub fn exp_dx_69(c: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_towlower(c)
+}
+
+pub fn api_dx_70(c: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_towupper(c)
+}
+
+@export("lysis_win_towupper")
+pub fn exp_dx_70(c: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_towupper(c)
+}
+
+pub fn api_dx_71(a: u64, b: u64) -> i64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strcoll(a, b)
+}
+
+@export("lysis_win_strcoll")
+pub fn exp_dx_71(a: u64, b: u64) -> i64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strcoll(a, b)
+}
+
+pub fn api_dx_72(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strxfrm(dst, src, n)
+}
+
+@export("lysis_win_strxfrm")
+pub fn exp_dx_72(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strxfrm(dst, src, n)
+}
+
+pub fn api_dx_73(a: u64, b: u64) -> i64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcscoll(a, b)
+}
+
+@export("lysis_win_wcscoll")
+pub fn exp_dx_73(a: u64, b: u64) -> i64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcscoll(a, b)
+}
+
+pub fn api_dx_74(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcsxfrm(dst, src, n)
+}
+
+@export("lysis_win_wcsxfrm")
+pub fn exp_dx_74(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcsxfrm(dst, src, n)
+}
+
+pub fn api_dx_75(mut st: WinState, s: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strdup(mut st, s)
+}
+
+@export("_strdup")
+pub fn exp_dx_75(mut st: WinState, s: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strdup(mut st, s)
+}
+
+pub fn api_dx_76(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_daylight(st)
+}
+
+@export("__daylight")
+pub fn exp_dx_76(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_daylight(st)
+}
+
+pub fn api_dx_77(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_timezone(st)
+}
+
+@export("__timezone")
+pub fn exp_dx_77(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_timezone(st)
+}
+
+pub fn api_dx_78(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_tzname(st)
+}
+
+@export("__tzname")
+pub fn exp_dx_78(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_tzname(st)
+}
+
+pub fn api_dx_79(mut st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_tzset(mut st)
+}
+
+@export("_tzset")
+pub fn exp_dx_79(mut st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_tzset(mut st)
+}
+
+pub fn api_dx_80(dst: u64, n: u64, fmt: u64, tm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strftime(dst, n, fmt, tm)
+}
+
+@export("lysis_win_strftime")
+pub fn exp_dx_80(dst: u64, n: u64, fmt: u64, tm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_strftime(dst, n, fmt, tm)
+}
+
+pub fn api_dx_81(dst: u64, n: u64, fmt: u64, tm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcsftime(dst, n, fmt, tm)
+}
+
+@export("lysis_win_wcsftime")
+pub fn exp_dx_81(dst: u64, n: u64, fmt: u64, tm: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcsftime(dst, n, fmt, tm)
+}
+
+pub fn api_dx_82(mut st: WinState, size: u64, alignment: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_aligned_malloc(mut st, size, alignment)
+}
+
+@export("lysis_win__aligned_malloc")
+pub fn exp_dx_82(mut st: WinState, size: u64, alignment: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_aligned_malloc(mut st, size, alignment)
+}
+
+pub fn api_dx_83(mut st: WinState, ptr: u64) -> () needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_aligned_free(mut st, ptr)
+}
+
+@export("lysis_win__aligned_free")
+pub fn exp_dx_83(mut st: WinState, ptr: u64) -> () needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_aligned_free(mut st, ptr)
+}
+
+pub fn api_dx_84(x: u64, y: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_powf(x, y)
+}
+
+@export("lysis_win_powf")
+pub fn exp_dx_84(x: u64, y: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_powf(x, y)
+}
+
+pub fn api_dx_85(x: u64, y: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fmaxf(x, y)
+}
+
+@export("lysis_win_fmaxf")
+pub fn exp_dx_85(x: u64, y: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fmaxf(x, y)
+}
+
+pub fn api_dx_86(x: u64, y: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fminf(x, y)
+}
+
+@export("lysis_win_fminf")
+pub fn exp_dx_86(x: u64, y: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_fminf(x, y)
+}
+
+pub fn api_dx_87(buf: u64, frame: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_intrinsic_setjmpex(buf, frame)
+}
+
+@export("__intrinsic_setjmpex")
+pub fn exp_dx_87(buf: u64, frame: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_intrinsic_setjmpex(buf, frame)
+}
+
+pub fn api_dx_88(buf: u64, val: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_longjmp(buf, val)
+}
+
+@export("lysis_win_longjmp")
+pub fn exp_dx_88(buf: u64, val: u32) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_longjmp(buf, val)
+}
+
+pub fn api_dx_89(pwc: u64, s: u64, n: u64, ps: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_mbrtowc(pwc, s, n, ps)
+}
+
+@export("lysis_win_mbrtowc")
+pub fn exp_dx_89(pwc: u64, s: u64, n: u64, ps: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_mbrtowc(pwc, s, n, ps)
+}
+
+pub fn api_dx_90(s: u64, wc: u32, ps: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcrtomb(s, wc, ps)
+}
+
+@export("lysis_win_wcrtomb")
+pub fn exp_dx_90(s: u64, wc: u32, ps: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wcrtomb(s, wc, ps)
+}
+
+pub fn api_dx_91() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_lc_codepage()
+}
+
+@export("___lc_codepage_func")
+pub fn exp_dx_91() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_lc_codepage()
+}
+
+pub fn api_dx_92() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_mb_cur_max()
+}
+
+@export("___mb_cur_max_func")
+pub fn exp_dx_92() -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_mb_cur_max()
+}
+
+pub fn api_dx_93(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_localeconv(st)
+}
+
+@export("lysis_win_localeconv")
+pub fn exp_dx_93(st: WinState) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_localeconv(st)
+}
+
+pub fn api_dx_94(st: WinState, cat: u32, loc: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_setlocale(st, cat, loc)
+}
+
+@export("lysis_win_setlocale")
+pub fn exp_dx_94(st: WinState, cat: u32, loc: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_setlocale(st, cat, loc)
+}
+
+pub fn api_dx_95(out: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_rand_s(out)
+}
+
+@export("lysis_win_rand_s")
+pub fn exp_dx_95(out: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_rand_s(out)
+}

@@ -2,11 +2,11 @@
 /// `tools/win/gen_registry.py`; do not edit by hand.
 namespace lysis.win32
 
-pub const API_COUNT: u64 = 343
-pub const API_REAL_COUNT: u64 = 248
+pub const API_COUNT: u64 = 439
+pub const API_REAL_COUNT: u64 = 344
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 343] = [
+const IMPORT_NAMES: [str; 439] = [
     "init"
     "set_main"
     "set_args"
@@ -255,6 +255,102 @@ const IMPORT_NAMES: [str; 343] = [
     "wcslen"
     "wcscmp"
     "_wcsicmp"
+    "SleepConditionVariableSRW"
+    "SuspendThread"
+    "SwitchToThread"
+    "GetWindowLongW"
+    "SetWindowLongW"
+    "IsWindow"
+    "MoveWindow"
+    "SetWindowPos"
+    "GetForegroundWindow"
+    "OffsetRect"
+    "SetRect"
+    "EnumDisplaySettingsW"
+    "EnumDisplayMonitors"
+    "ChangeDisplaySettingsExW"
+    "DisplayConfigGetDeviceInfo"
+    "GetDisplayConfigBufferSizes"
+    "QueryDisplayConfig"
+    "AllocateLocallyUniqueId"
+    "RegOpenKeyExA"
+    "RegQueryValueExA"
+    "RegQueryValueExW"
+    "RegCloseKey"
+    "RegNotifyChangeKeyValue"
+    "CreateCompatibleDC"
+    "__acrt_iob_func"
+    "__stdio_common_vfprintf"
+    "__stdio_common_vfwprintf"
+    "__stdio_common_vsprintf"
+    "_fileno"
+    "_fseeki64"
+    "_ftelli64"
+    "_get_osfhandle"
+    "_lseeki64"
+    "_read"
+    "_write"
+    "fopen"
+    "_wfopen"
+    "_fdopen"
+    "fclose"
+    "fflush"
+    "fputc"
+    "fputs"
+    "fread"
+    "fwrite"
+    "ftell"
+    "getc"
+    "getwc"
+    "putc"
+    "putwc"
+    "setvbuf"
+    "ungetc"
+    "ungetwc"
+    "_fstat64"
+    "_lock_file"
+    "_unlock_file"
+    "remove"
+    "__p___wargv"
+    "_beginthreadex"
+    "_endthreadex"
+    "_configure_wide_argv"
+    "_initialize_wide_environment"
+    "_crt_at_quick_exit"
+    "_errno"
+    "signal"
+    "strerror"
+    "__p__environ"
+    "__p__wenviron"
+    "getenv"
+    "iswctype"
+    "towlower"
+    "towupper"
+    "strcoll"
+    "strxfrm"
+    "wcscoll"
+    "wcsxfrm"
+    "_strdup"
+    "__daylight"
+    "__timezone"
+    "__tzname"
+    "_tzset"
+    "strftime"
+    "wcsftime"
+    "_aligned_malloc"
+    "_aligned_free"
+    "powf"
+    "fmaxf"
+    "fminf"
+    "__intrinsic_setjmpex"
+    "longjmp"
+    "mbrtowc"
+    "wcrtomb"
+    "___lc_codepage_func"
+    "___mb_cur_max_func"
+    "localeconv"
+    "setlocale"
+    "rand_s"
     "GetEnvironmentVariableA"
     "SetCurrentDirectoryW"
     "FindClose"
@@ -352,7 +448,7 @@ const IMPORT_NAMES: [str; 343] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 343] = [
+const EXPORT_SYMBOLS: [str; 439] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"
@@ -601,6 +697,102 @@ const EXPORT_SYMBOLS: [str; 343] = [
     "wcslen"
     "wcscmp"
     "_wcsicmp"
+    "lysis_win_SleepConditionVariableSRW"
+    "lysis_win_SuspendThread"
+    "lysis_win_SwitchToThread"
+    "lysis_win_GetWindowLongW"
+    "lysis_win_SetWindowLongW"
+    "lysis_win_IsWindow"
+    "lysis_win_MoveWindow"
+    "lysis_win_SetWindowPos"
+    "lysis_win_GetForegroundWindow"
+    "lysis_win_OffsetRect"
+    "lysis_win_SetRect"
+    "lysis_win_EnumDisplaySettingsW"
+    "lysis_win_EnumDisplayMonitors"
+    "lysis_win_ChangeDisplaySettingsExW"
+    "lysis_win_DisplayConfigGetDeviceInfo"
+    "lysis_win_GetDisplayConfigBufferSizes"
+    "lysis_win_QueryDisplayConfig"
+    "lysis_win_AllocateLocallyUniqueId"
+    "lysis_win_RegOpenKeyExA"
+    "lysis_win_RegQueryValueExA"
+    "lysis_win_RegQueryValueExW"
+    "lysis_win_RegCloseKey"
+    "lysis_win_RegNotifyChangeKeyValue"
+    "lysis_win_CreateCompatibleDC"
+    "__acrt_iob_func"
+    "__stdio_common_vfprintf"
+    "__stdio_common_vfwprintf"
+    "__stdio_common_vsprintf"
+    "_fileno"
+    "_fseeki64"
+    "_ftelli64"
+    "_get_osfhandle"
+    "_lseeki64"
+    "_read"
+    "_write"
+    "lysis_win_fopen"
+    "_wfopen"
+    "_fdopen"
+    "lysis_win_fclose"
+    "lysis_win_fflush"
+    "lysis_win_fputc"
+    "lysis_win_fputs"
+    "lysis_win_fread"
+    "lysis_win_fwrite"
+    "lysis_win_ftell"
+    "lysis_win_getc"
+    "lysis_win_getwc"
+    "lysis_win_putc"
+    "lysis_win_putwc"
+    "lysis_win_setvbuf"
+    "lysis_win_ungetc"
+    "lysis_win_ungetwc"
+    "_fstat64"
+    "_lock_file"
+    "_unlock_file"
+    "lysis_win_remove"
+    "__p___wargv"
+    "_beginthreadex"
+    "_endthreadex"
+    "_configure_wide_argv"
+    "_initialize_wide_environment"
+    "_crt_at_quick_exit"
+    "lysis_win__errno"
+    "lysis_win_signal"
+    "lysis_win_strerror"
+    "lysis_win___p__environ"
+    "__p__wenviron"
+    "lysis_win_getenv"
+    "lysis_win_iswctype"
+    "lysis_win_towlower"
+    "lysis_win_towupper"
+    "lysis_win_strcoll"
+    "lysis_win_strxfrm"
+    "lysis_win_wcscoll"
+    "lysis_win_wcsxfrm"
+    "_strdup"
+    "__daylight"
+    "__timezone"
+    "__tzname"
+    "_tzset"
+    "lysis_win_strftime"
+    "lysis_win_wcsftime"
+    "lysis_win__aligned_malloc"
+    "lysis_win__aligned_free"
+    "lysis_win_powf"
+    "lysis_win_fmaxf"
+    "lysis_win_fminf"
+    "__intrinsic_setjmpex"
+    "lysis_win_longjmp"
+    "lysis_win_mbrtowc"
+    "lysis_win_wcrtomb"
+    "___lc_codepage_func"
+    "___mb_cur_max_func"
+    "lysis_win_localeconv"
+    "lysis_win_setlocale"
+    "lysis_win_rand_s"
     "stub_GetEnvironmentVariableA"
     "stub_SetCurrentDirectoryW"
     "stub_FindClose"
@@ -870,7 +1062,7 @@ pub fn resolve_api_trampoline(tramp_base: u64, name: str) -> Option<u64> {
 
 /// Dispatch API `id` with MS x64 integer arguments `a[0..8]` (already marshalled from
 /// guest RCX/RDX/R8/R9 + stack by the runner). Returns the value for guest RAX.
-pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
+pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
     if id >= API_REAL_COUNT { return stub_call(id - API_REAL_COUNT, mut st, a) }
     match id {
         0 => api_init(mut st).to_u64()
@@ -1121,6 +1313,102 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 8]) -> u64 needs { lysis.ffi
         245 => api_wcslen_api(mut st, a[0])
         246 => api_wcscmp_api(mut st, a[0], a[1]).to_i64().to_u64()
         247 => api_wcsicmp_api(mut st, a[0], a[1]).to_i64().to_u64()
+        248 => api_dx_0(mut st, a[0], a[1], a[2].to_u32(), a[3].to_u32()).to_u64()
+        249 => api_dx_1(a[0]).to_u64()
+        250 => api_dx_2().to_u64()
+        251 => api_dx_3(a[0], a[1].to_i32())
+        252 => api_dx_4(a[0], a[1].to_i32(), a[2])
+        253 => api_dx_5(a[0])
+        254 => api_dx_6(a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5].to_u32())
+        255 => api_dx_7(a[0], a[1], a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5].to_i32(), a[6].to_u32())
+        256 => api_dx_8()
+        257 => api_dx_9(a[0], a[1].to_i32(), a[2].to_i32())
+        258 => api_dx_10(a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32())
+        259 => api_dx_11(a[0], a[1].to_u32(), a[2])
+        260 => api_dx_12(a[0], a[1], a[2], a[3])
+        261 => api_dx_13(a[0], a[1], a[2], a[3].to_u32(), a[4])
+        262 => api_dx_14(a[0])
+        263 => api_dx_15(a[0].to_u32(), a[1].to_u32(), a[2], a[3])
+        264 => api_dx_16(a[0].to_u32(), a[1].to_u32(), a[2], a[3], a[4], a[5], a[6])
+        265 => api_dx_17(a[0])
+        266 => api_dx_18(a[0], a[1], a[2].to_u32(), a[3].to_u32(), a[4])
+        267 => api_dx_19(a[0], a[1], a[2], a[3], a[4], a[5])
+        268 => api_dx_20(a[0], a[1], a[2], a[3], a[4], a[5])
+        269 => api_dx_21(a[0])
+        270 => api_dx_22(a[0], a[1], a[2], a[3], a[4])
+        271 => api_dx_23(a[0])
+        272 => api_dx_24(st, a[0])
+        273 => api_dx_25(a[0], a[1], a[2], a[3], a[4])
+        274 => api_dx_26(a[0], a[1], a[2], a[3], a[4])
+        275 => api_dx_27(a[0], a[1], a[2], a[3], a[4], a[5])
+        276 => api_dx_28(a[0])
+        277 => api_dx_29(a[0], a[1].to_i64(), a[2].to_i32())
+        278 => api_dx_30(a[0])
+        279 => api_dx_31(a[0])
+        280 => api_dx_32(a[0], a[1].to_i64(), a[2].to_i32())
+        281 => api_dx_33(a[0], a[1], a[2].to_u32())
+        282 => api_dx_34(a[0], a[1], a[2].to_u32())
+        283 => api_dx_35(a[0], a[1])
+        284 => api_dx_36(a[0], a[1])
+        285 => api_dx_37(a[0], a[1])
+        286 => api_dx_38(a[0])
+        287 => api_dx_39(a[0])
+        288 => api_dx_40(a[0].to_u32(), a[1])
+        289 => api_dx_41(a[0], a[1])
+        290 => api_dx_42(a[0], a[1], a[2], a[3])
+        291 => api_dx_43(a[0], a[1], a[2], a[3])
+        292 => api_dx_44(a[0])
+        293 => api_dx_45(a[0])
+        294 => api_dx_46(a[0])
+        295 => api_dx_47(a[0].to_u32(), a[1])
+        296 => api_dx_48(a[0].to_u32(), a[1])
+        297 => api_dx_49(a[0], a[1], a[2].to_u32(), a[3])
+        298 => api_dx_50(a[0].to_u32(), a[1])
+        299 => api_dx_51(a[0].to_u32(), a[1])
+        300 => api_dx_52(a[0], a[1])
+        301 => api_dx_53(a[0])
+        302 => api_dx_54(a[0])
+        303 => api_dx_55(a[0])
+        304 => api_dx_56(st)
+        305 => api_dx_57(mut st, a[0], a[1], a[2], a[3], a[4].to_u32(), a[5])
+        306 => { api_dx_58(a[0].to_u32()); 0 }
+        307 => api_dx_59()
+        308 => api_dx_60()
+        309 => api_dx_61(a[0])
+        310 => api_dx_62(st)
+        311 => api_dx_63(a[0].to_u32(), a[1])
+        312 => api_dx_64(a[0].to_u32())
+        313 => api_dx_65(st)
+        314 => api_dx_66(st)
+        315 => api_dx_67(a[0])
+        316 => api_dx_68(a[0].to_u32(), a[1])
+        317 => api_dx_69(a[0].to_u32()).to_u64()
+        318 => api_dx_70(a[0].to_u32()).to_u64()
+        319 => api_dx_71(a[0], a[1]).to_u64()
+        320 => api_dx_72(a[0], a[1], a[2])
+        321 => api_dx_73(a[0], a[1]).to_u64()
+        322 => api_dx_74(a[0], a[1], a[2])
+        323 => api_dx_75(mut st, a[0])
+        324 => api_dx_76(st)
+        325 => api_dx_77(st)
+        326 => api_dx_78(st)
+        327 => api_dx_79(mut st)
+        328 => api_dx_80(a[0], a[1], a[2], a[3])
+        329 => api_dx_81(a[0], a[1], a[2], a[3])
+        330 => api_dx_82(mut st, a[0], a[1])
+        331 => { api_dx_83(mut st, a[0]); 0 }
+        332 => api_dx_84(a[0], a[1])
+        333 => api_dx_85(a[0], a[1])
+        334 => api_dx_86(a[0], a[1])
+        335 => api_dx_87(a[0], a[1])
+        336 => api_dx_88(a[0], a[1].to_u32())
+        337 => api_dx_89(a[0], a[1], a[2], a[3])
+        338 => api_dx_90(a[0], a[1].to_u32(), a[2])
+        339 => api_dx_91()
+        340 => api_dx_92()
+        341 => api_dx_93(st)
+        342 => api_dx_94(st, a[0].to_u32(), a[1])
+        343 => api_dx_95(a[0])
         _ => 0
     }
 }

@@ -80,7 +80,7 @@ pub enum ExtensionAction {
     Drop
 }
 
-const NAMES: [str; 229] = [
+const NAMES: [str; 232] = [
     "vkCreateInstance",
     "vkEnumerateInstanceExtensionProperties",
     "vkEnumerateInstanceLayerProperties",
@@ -310,9 +310,12 @@ const NAMES: [str; 229] = [
     "vkSetPrivateDataEXT",
     "vkGetPrivateData",
     "vkGetPrivateDataEXT",
+    "vkEnumerateDeviceExtensionProperties",
+    "vkGetPhysicalDeviceSurfacePresentModes2EXT",
+    "vkReleaseSwapchainImagesEXT",
 ]
 
-const SYMS: [std.ffi.CStr; 229] = [
+const SYMS: [std.ffi.CStr; 232] = [
     c"vkCreateInstance",
     c"vkEnumerateInstanceExtensionProperties",
     c"vkEnumerateInstanceLayerProperties",
@@ -542,9 +545,12 @@ const SYMS: [std.ffi.CStr; 229] = [
     c"vkSetPrivateDataEXT",
     c"vkGetPrivateData",
     c"vkGetPrivateDataEXT",
+    c"vkEnumerateDeviceExtensionProperties",
+    c"vkGetPhysicalDeviceSurfacePresentModesKHR",
+    c"vkReleaseSwapchainImagesEXT",
 ]
 
-const LEVELS: [ProcLevel; 229] = [
+const LEVELS: [ProcLevel; 232] = [
     .Global,
     .Global,
     .Global,
@@ -773,10 +779,13 @@ const LEVELS: [ProcLevel; 229] = [
     .Device,
     .Device,
     .Device,
+    .Device,
+    .Instance,
+    .Instance,
     .Device,
 ]
 
-const SPECIALS: [Special; 229] = [
+const SPECIALS: [Special; 232] = [
     .Pass,
     .Pass,
     .Pass,
@@ -818,6 +827,9 @@ const SPECIALS: [Special; 229] = [
     .Pass,
     .Pass,
     .ProcAddr,
+    .Pass,
+    .Pass,
+    .Pass,
     .Pass,
     .Pass,
     .Pass,

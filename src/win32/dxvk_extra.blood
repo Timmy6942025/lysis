@@ -1,0 +1,363 @@
+/// Additional Win32/ucrt exports DXVK's d3d11.dll and dxgi.dll import that the core registry
+/// does not provide (display/geometry, registry, stdio, locale, string, time, threads).
+namespace lysis.win32
+
+// ---- kernel32 ----
+
+pub fn dx_sleep_condition_variable_srw(mut st: WinState, cv: u64, srw: u64, flags: u32, ms: u32) -> u32 {
+    let _ = st; let _ = cv; let _ = srw; let _ = ms
+    let _ = flags
+    1
+}
+
+pub fn dx_suspend_thread(h: u64) -> u32 { let _ = h; 0 }
+pub fn dx_switch_to_thread() -> u32 { 1 }
+
+// ---- user32 ----
+
+pub fn dx_get_window_long_w(hwnd: u64, index: i32) -> u64 {
+    let _ = hwnd
+    if index == -16 { return 0x00CF0000 }
+    0
+}
+
+pub fn dx_set_window_long_w(hwnd: u64, index: i32, val: u64) -> u64 { let _ = hwnd; let _ = index; let _ = val; 0 }
+pub fn dx_is_window(hwnd: u64) -> u64 { if hwnd != 0 { 1 } else { 0 } }
+pub fn dx_move_window(hwnd: u64, x: i32, y: i32, w: i32, h: i32, repaint: u32) -> u64 {
+    let _ = hwnd; let _ = x; let _ = y; let _ = w; let _ = h; let _ = repaint; 1
+}
+pub fn dx_set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u64 {
+    let _ = hwnd; let _ = after; let _ = x; let _ = y; let _ = cx; let _ = cy; let _ = flags; 1
+}
+pub fn dx_get_foreground_window() -> u64 { 65537 }
+
+pub fn dx_offset_rect(rect: u64, dx: i32, dy: i32) -> u64 needs { lysis.ffi.WinMem } {
+    if rect == 0 { return 0 }
+    let l = r32(rect).to_i32()
+    let t = r32(rect + 4).to_i32()
+    let rt = r32(rect + 8).to_i32()
+    let b = r32(rect + 12).to_i32()
+    w32(rect, (l + dx).to_u32())
+    w32(rect + 4, (t + dy).to_u32())
+    w32(rect + 8, (rt + dx).to_u32())
+    w32(rect + 12, (b + dy).to_u32())
+    1
+}
+
+pub fn dx_set_rect(rect: u64, l: i32, t: i32, rt: i32, b: i32) -> u64 needs { lysis.ffi.WinMem } {
+    if rect == 0 { return 0 }
+    w32(rect, l.to_u32())
+    w32(rect + 4, t.to_u32())
+    w32(rect + 8, rt.to_u32())
+    w32(rect + 12, b.to_u32())
+    1
+}
+
+pub fn dx_enum_display_settings_w(dev: u64, mode: u32, dm: u64) -> u64 {
+    let _ = dev; let _ = mode; let _ = dm; 0
+}
+
+pub fn dx_enum_display_monitors(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let _ = a; let _ = b; let _ = c; let _ = d; 1
+}
+
+pub fn dx_change_display_settings_ex_w(dev: u64, mode: u64, dm: u64, flags: u32, hwnd: u64) -> u64 {
+    let _ = dev; let _ = mode; let _ = dm; let _ = flags; let _ = hwnd; 0
+}
+
+pub fn dx_display_config_get_device_info(info: u64) -> u64 { let _ = info; 2 }
+pub fn dx_get_display_config_buffer_sizes(path: u32, flags: u32, np: u64, nm: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = path; let _ = flags
+    if np != 0 { w32(np, 0) }
+    if nm != 0 { w32(nm, 0) }
+    2
+}
+pub fn dx_query_display_config(path: u32, flags: u32, np: u64, pm: u64, ns: u64, sm: u64, nsrc: u64) -> u64 {
+    let _ = path; let _ = flags; let _ = np; let _ = pm; let _ = ns; let _ = sm; let _ = nsrc; 2
+}
+
+// ---- advapi32 ----
+
+pub fn dx_allocate_locally_unique_id(guid: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if guid != 0 {
+        w64(guid, 0x0123456789ABCDEFu64)
+        w64(guid + 8, 0xFEDCBA9876543210u64)
+    }
+    1
+}
+
+pub fn dx_reg_open_key_ex_a(hkey: u64, sub: u64, opts: u32, sam: u32, out: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = hkey; let _ = sub; let _ = opts; let _ = sam
+    if out != 0 { w64(out, 0) }
+    2
+}
+pub fn dx_reg_query_value_ex_a(hkey: u64, name: u64, reserved: u64, typ: u64, data: u64, size: u64) -> u64 {
+    let _ = hkey; let _ = name; let _ = reserved; let _ = typ; let _ = data; let _ = size; 2
+}
+pub fn dx_reg_query_value_ex_w(hkey: u64, name: u64, reserved: u64, typ: u64, data: u64, size: u64) -> u64 {
+    let _ = hkey; let _ = name; let _ = reserved; let _ = typ; let _ = data; let _ = size; 2
+}
+pub fn dx_reg_close_key(hkey: u64) -> u64 { let _ = hkey; 0 }
+pub fn dx_reg_notify_change_key_value(hkey: u64, watch: u64, notify: u64, ev: u64, async: u64) -> u64 {
+    let _ = hkey; let _ = watch; let _ = notify; let _ = ev; let _ = async; 0
+}
+
+// ---- gdi32 ----
+
+pub fn dx_create_compatible_dc(hdc: u64) -> u64 { let _ = hdc; 0 }
+
+// ---- ucrt stdio / filesystem ----
+
+pub const DX_IOB_BASE: u64 = 8192
+
+pub fn dx_acrt_iob_func(st: WinState, idx: u64) -> u64 {
+    st.scratch + DX_IOB_BASE + (idx & 3) * 64
+}
+
+pub fn dx_stdio_common_vfprintf(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 {
+    let _ = options; let _ = stream; let _ = fmt; let _ = locale; let _ = va
+    0
+}
+pub fn dx_stdio_common_vfwprintf(options: u64, stream: u64, fmt: u64, locale: u64, va: u64) -> u64 {
+    let _ = options; let _ = stream; let _ = fmt; let _ = locale; let _ = va
+    0
+}
+pub fn dx_stdio_common_vsprintf(options: u64, buf: u64, bufsz: u64, fmt: u64, locale: u64, va: u64) -> u64 {
+    let _ = options; let _ = buf; let _ = bufsz; let _ = fmt; let _ = locale; let _ = va
+    0
+}
+
+pub fn dx_fileno(stream: u64) -> u64 { let _ = stream; 1 }
+pub fn dx_fseeki64(stream: u64, off: i64, origin: i32) -> u64 { let _ = stream; let _ = off; let _ = origin; 0 }
+pub fn dx_ftelli64(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_get_osfhandle(fd: u64) -> u64 { let _ = fd; 3 }
+pub fn dx_lseeki64(fd: u64, off: i64, origin: i32) -> u64 { let _ = fd; let _ = off; let _ = origin; 0 }
+pub fn dx_read(fd: u64, buf: u64, n: u32) -> u64 { let _ = fd; let _ = buf; let _ = n; 0 }
+pub fn dx_write(fd: u64, buf: u64, n: u32) -> u64 { let _ = fd; let _ = buf; n.to_u64() }
+
+pub fn dx_fopen(path: u64, mode: u64) -> u64 { let _ = path; let _ = mode; 0 }
+pub fn dx_wfopen(path: u64, mode: u64) -> u64 { let _ = path; let _ = mode; 0 }
+pub fn dx_fdopen(fd: u64, mode: u64) -> u64 { let _ = fd; let _ = mode; 0 }
+pub fn dx_fclose(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_fflush(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_fputc(c: u32, stream: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
+    let _ = stream
+    let b = std.bytes.Bytes.new()
+    b.push_byte(c.to_u8())
+    let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
+    c.to_u64()
+}
+pub fn dx_fputs(s: u64, stream: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
+    let _ = stream
+    dx_dump_out(s, cstr_len(s))
+    0
+}
+pub fn dx_fread(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 { let _ = buf; let _ = sz; let _ = cnt; let _ = stream; 0 }
+pub fn dx_dump_out(buf: u64, n: u64) needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < n {
+        b.push_byte(r8(buf + i))
+        i += 1
+    }
+    let _ = lysis.ffi.Libc.write(2, std.bytes.Bytes.view_of(b))
+}
+
+pub fn dx_fwrite(buf: u64, sz: u64, cnt: u64, stream: u64) -> u64 needs { lysis.ffi.Libc, lysis.ffi.WinMem } {
+    let _ = stream
+    let n = sz * cnt
+    dx_dump_out(buf, n)
+    sz * cnt
+}
+pub fn dx_ftell(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_getc(stream: u64) -> u64 { let _ = stream; 0xFFFFFFFFu64 }
+pub fn dx_getwc(stream: u64) -> u64 { let _ = stream; 0xFFFFFFFFu64 }
+pub fn dx_putc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
+pub fn dx_putwc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
+pub fn dx_setvbuf(stream: u64, buf: u64, mode: u32, size: u64) -> u64 { let _ = stream; let _ = buf; let _ = mode; let _ = size; 0 }
+pub fn dx_ungetc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
+pub fn dx_ungetwc(c: u32, stream: u64) -> u64 { let _ = stream; c.to_u64() }
+
+pub fn dx_fstat64(fd: u64, buf: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = fd
+    if buf != 0 { fill(buf, 0, 144) }
+    0
+}
+pub fn dx_lock_file(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_unlock_file(stream: u64) -> u64 { let _ = stream; 0 }
+pub fn dx_remove(path: u64) -> u64 { let _ = path; 0 }
+
+// ---- ucrt runtime ----
+
+pub fn dx_p_wargv(st: WinState) -> u64 { st.scratch + CRT_ARGV }
+pub fn dx_beginthreadex(mut st: WinState, sec: u64, stack: u64, start: u64, arg: u64, flags: u32, tid: u64) -> u64 needs { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    let _ = sec; let _ = stack; let _ = start; let _ = arg; let _ = flags
+    let h = create_event_a(mut st, 1, 1)
+    if tid != 0 { w32(tid, 1001) }
+    h
+}
+pub fn dx_endthreadex(code: u32) { let _ = code }
+pub fn dx_configure_wide_argv() -> u64 { 0 }
+pub fn dx_initialize_wide_environment() -> u64 { 0 }
+pub fn dx_crt_at_quick_exit(fnp: u64) -> u64 { let _ = fnp; 0 }
+pub const DX_ERRNO_CELL: u64 = 8192 + 256
+pub fn dx_errno(st: WinState) -> u64 { st.scratch + DX_ERRNO_CELL }
+pub fn dx_signal(sig: u32, handler: u64) -> u64 { let _ = sig; let _ = handler; 0 }
+pub fn dx_strerror(errnum: u32) -> u64 needs { lysis.ffi.WinMem } { let _ = errnum; 0 }
+pub fn dx_p_environ(st: WinState) -> u64 { st.scratch + CRT_ENV }
+pub fn dx_p_wenviron(st: WinState) -> u64 { st.scratch + CRT_ENV + 8 }
+pub fn dx_getenv(name: u64) -> u64 { let _ = name; 0 }
+
+// ---- ucrt string ----
+
+pub fn dx_iswctype(ch: u32, mask: u64) -> u64 {
+    let c = ch & 0x7F
+    let m = mask
+    let is_upper = c >= 65 && c <= 90
+    let is_lower = c >= 97 && c <= 122
+    let is_digit = c >= 48 && c <= 57
+    let is_space = c == 32 || (c >= 9 && c <= 13)
+    let is_punct = (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+    let is_hex = is_digit || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    let is_alpha = is_upper || is_lower
+    let is_alnum = is_alpha || is_digit
+    if m & 1 != 0 && is_upper { return 1 }
+    if m & 2 != 0 && is_lower { return 1 }
+    if m & 4 != 0 && is_digit { return 1 }
+    if m & 8 != 0 && is_space { return 1 }
+    if m & 16 != 0 && is_punct { return 1 }
+    if m & 128 != 0 && is_hex { return 1 }
+    if m & 256 != 0 && is_alpha { return 1 }
+    if m & 512 != 0 && is_alnum { return 1 }
+    if m & 32 != 0 && c == 32 { return 1 }
+    if m & 64 != 0 && (c == 32 || (c >= 9 && c <= 13)) { return 1 }
+    if m & 1024 != 0 && c < 32 { return 1 }
+    0
+}
+
+pub fn dx_towlower(c: u32) -> u32 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+pub fn dx_towupper(c: u32) -> u32 { if c >= 97 && c <= 122 { c - 32 } else { c } }
+
+pub fn dx_strcoll(a: u64, b: u64) -> i64 needs { lysis.ffi.WinMem } { crt_strcmp(a, b).to_i64() }
+
+pub fn dx_strxfrm(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let len = cstr_len(src)
+    let _ = cstr_copy(dst, src, n)
+    len
+}
+
+pub fn dx_wcscoll(a: u64, b: u64) -> i64 needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while true {
+        let x = r16(a + i * 2)
+        let y = r16(b + i * 2)
+        if x != y { return if x < y { -1 } else { 1 } }
+        if x == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+
+pub fn dx_wcsxfrm(dst: u64, src: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let len = wstr_len(src)
+    if n > 0 {
+        let k = if len + 1 < n { len + 1 } else { n }
+        let i: u64 = 0
+        while i < k {
+            w16(dst + i * 2, r16(src + i * 2))
+            i += 1
+        }
+        w16(dst + (k - 1) * 2, 0)
+    }
+    len
+}
+
+pub fn dx_strdup(mut st: WinState, s: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let len = cstr_len(s)
+    let p = crt_malloc(mut st, len + 1)
+    if p != 0 { let _ = cstr_copy(p, s, len + 1) }
+    p
+}
+
+// ---- ucrt time ----
+
+pub const DX_TIME_BASE: u64 = 8192 + 512
+pub fn dx_daylight(st: WinState) -> u64 { st.scratch + DX_TIME_BASE }
+pub fn dx_timezone(st: WinState) -> u64 { st.scratch + DX_TIME_BASE + 8 }
+pub fn dx_tzname(st: WinState) -> u64 { st.scratch + DX_TIME_BASE + 16 }
+pub fn dx_tzset(mut st: WinState) -> u64 { let _ = st; 0 }
+pub fn dx_strftime(dst: u64, n: u64, fmt: u64, tm: u64) -> u64 { let _ = dst; let _ = n; let _ = fmt; let _ = tm; 0 }
+pub fn dx_wcsftime(dst: u64, n: u64, fmt: u64, tm: u64) -> u64 { let _ = dst; let _ = n; let _ = fmt; let _ = tm; 0 }
+
+// ---- ucrt malloc / align ----
+
+pub fn dx_aligned_malloc(mut st: WinState, size: u64, alignment: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let a = if alignment < 8 { 8 } else { alignment }
+    let raw = crt_malloc(mut st, size + a + 16)
+    if raw == 0 { return 0 }
+    let aligned = (raw + a + 8) & ~(a - 1)
+    w64(aligned - 8, raw)
+    aligned
+}
+
+pub fn dx_aligned_free(mut st: WinState, ptr: u64) needs { lysis.ffi.WinMem } {
+    if ptr == 0 { return }
+    let raw = r64(ptr - 8)
+    crt_free(mut st, raw)
+}
+
+// ---- ucrt math ----
+
+pub fn dx_powf(x: u64, y: u64) -> u64 { let _ = x; let _ = y; 0x3F800000 }
+pub fn dx_fmaxf(x: u64, y: u64) -> u64 { let _ = x; let _ = y; 0x3F800000 }
+pub fn dx_fminf(x: u64, y: u64) -> u64 { let _ = x; let _ = y; 0x3F800000 }
+
+// ---- ucrt private / convert / locale / utility ----
+
+pub fn dx_intrinsic_setjmpex(buf: u64, frame: u64) -> u64 { let _ = buf; let _ = frame; 0 }
+pub fn dx_longjmp(buf: u64, val: u32) -> u64 { let _ = buf; let _ = val; 0 }
+
+pub fn dx_mbrtowc(pwc: u64, s: u64, n: u64, ps: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = ps
+    if s == 0 { return 0 }
+    if n == 0 { return 0xFFFFFFFFFFFFFFFEu64 }
+    let b = r8(s)
+    if pwc != 0 { w32(pwc, b.to_u32()) }
+    if b == 0 { return 0 }
+    1
+}
+
+pub fn dx_wcrtomb(s: u64, wc: u32, ps: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = ps
+    if s == 0 { return 1 }
+    w8(s, (wc & 0xFF).to_u8())
+    1
+}
+
+pub fn dx_lc_codepage() -> u64 { 65001 }
+pub fn dx_mb_cur_max() -> u64 { 1 }
+pub const DX_LOCALE_BASE: u64 = 8192 + 768
+pub fn dx_localeconv(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    let p = st.scratch + DX_LOCALE_BASE
+    fill(p, 0, 96)
+    let dot = p + 128
+    w8(dot, 46)
+    w8(dot + 1, 0)
+    w8(p + 8, 0)
+    w64(p, dot)
+    w64(p + 8, dot + 8)
+    w64(p + 16, dot + 8)
+    p
+}
+pub fn dx_setlocale(st: WinState, cat: u32, loc: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = cat; let _ = loc
+    let p = st.scratch + DX_LOCALE_BASE + 256
+    w8(p, 67)
+    w8(p + 1, 0)
+    p
+}
+
+pub fn dx_rand_s(out: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if out != 0 { w32(out, 0x5A17C3E1) }
+    0
+}
