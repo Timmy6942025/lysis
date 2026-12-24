@@ -277,9 +277,9 @@ priv fn build_pool(cfg: lysis.opt.ir.Cfg, max: u64) -> ConstPool {
         while i < cnt {
             if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i].hoisted {
                 let c = pool_cand(cfg.blocks[b].insns[i].insn)
-                if c[0] == 1 && c[1] > 0xFFF && c[1] < 0xFFFF_FF00 {
+                if c[0] == 1 && c[1] > 0xFFF && c[1] != 0xFFFF_FFFF_FFFF_FFFF {
                     let v = c[1]
-                    let cost: u64 = if v > 0xFFFF { 2 } else { 1 }
+                    let cost: u64 = if v > 0xFFFF_FFFF { 3 } else if v > 0xFFFF { 2 } else { 1 }
                     let found = false
                     let k: u64 = 0
                     while k < n {
@@ -1123,10 +1123,16 @@ priv fn emit_rot(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, left: bool, dead: 
                 .Imm(v) => {
                     let k = v.to_u64() & 63
                     let r = if left { (width - k) & (width - 1) } else { k & (width - 1) }
+                    let src = if n.nops >= 3 {
+                        match n.ops[2] {
+                            .Reg(rs) => arm(rs)
+                            _ => d
+                        }
+                    } else { d }
                     if w64 {
-                        lysis.emit.arm64.extr_x(mut b, d, d, d, r)
+                        lysis.emit.arm64.extr_x(mut b, d, src, src, r)
                     } else {
-                        lysis.emit.arm64.extr_w(mut b, d, d, d, r)
+                        lysis.emit.arm64.extr_w(mut b, d, src, src, r)
                     }
                     true
                 }
