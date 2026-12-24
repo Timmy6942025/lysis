@@ -691,12 +691,31 @@ priv fn ea16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, m: lysis.isa.x86.MemOp
     lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, rx(16))
 }
 
+
+priv fn q_reg_off_ok(m: lysis.isa.x86.MemOperand) -> bool {
+    m.has_base && m.has_index && m.disp == 0 && !m.rip_rel && m.scale.to_u64() == 0 && lysis.isa.x86.Segment.code(m.seg) == 0
+}
+
+priv fn q_reg_off(base: u32, vt: u64, rn: lysis.isa.x86.XReg, rm: lysis.isa.x86.XReg) -> u32 {
+    let n: u64 = lysis.isa.x86.XReg.code(rn)
+    let mm: u64 = lysis.isa.x86.XReg.code(rm)
+    base | ((mm.to_u32() & 31) << 16) | ((n.to_u32() & 31) << 5) | (vt.to_u32() & 31)
+}
+
 priv fn mem_load_q(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, m: lysis.isa.x86.MemOperand, vt: u64, off: u64) {
+    if off == 0 && q_reg_off_ok(m) {
+        b.emit32(q_reg_off(0x3CE0_6800, vt, m.base, m.index))
+        return
+    }
     ea16(mut b, n, m)
     e_ldr_q(mut b, vt, 16, off)
 }
 
 priv fn mem_store_q(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, m: lysis.isa.x86.MemOperand, vt: u64, off: u64) {
+    if off == 0 && q_reg_off_ok(m) {
+        b.emit32(q_reg_off(0x3CA0_6800, vt, m.base, m.index))
+        return
+    }
     ea16(mut b, n, m)
     e_str_q(mut b, vt, 16, off)
 }
@@ -1084,6 +1103,10 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
             let halves: u64 = if is256 { 2 } else { 1 }
             if is_mem(n.ops[1]) {
                 let .Mem(m) = n.ops[1] else { return false }
+                if halves == 1 && q_reg_off_ok(m) {
+                    b.emit32(q_reg_off(0x3CE0_6800, d, m.base, m.index))
+                    return true
+                }
                 let ea = simple_ea(mut b, n, m, eaf)
                 if ea.ok {
                     for h in 0..halves {
@@ -1137,6 +1160,10 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
             }
             if nh == 0 { return false }
             let .Some(sx) = reg_index(n.ops[1]) else { return false }
+            if nh == 1 && q_reg_off_ok(m) {
+                b.emit32(q_reg_off(0x3CA0_6800, half_reg(sx, 0), m.base, m.index))
+                return true
+            }
             let ea = simple_ea(mut b, n, m, eaf)
             if ea.ok && nh == 2 && ldp_off_ok(ea.off) {
                 e_stp_q(mut b, half_reg(sx, 0), half_reg(sx, 1), ea.rn, ea.off)

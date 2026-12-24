@@ -1088,6 +1088,55 @@ pub fn pair_stack(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     stats
 }
 
+
+priv fn mark_zero_src(mut cfg: lysis.opt.ir.Cfg) -> u64 {
+    let n: u64 = 0
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let zx: u64 = 0
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            if cfg.blocks[b].insns[i].removed || cfg.blocks[b].insns[i].hoisted {
+                i += 1
+                continue
+            }
+            let ins = cfg.blocks[b].insns[i].insn
+            if ins.op is .Movzx && ins.src_size <= 2 {
+                match ins.ops[0] {
+                    .Reg(rd) => { zx |= (1 << lysis.isa.x86.XReg.code(rd)) }
+                    _ => {}
+                }
+            } else if ins.op is .Cmp || ins.op is .Test {
+                let w = ins.prefix.op_size
+                if w == 1 || w == 2 {
+                    let mask: u8 = 0
+                    match ins.ops[0] {
+                        .Reg(rd) => { if ((zx >> lysis.isa.x86.XReg.code(rd)) & 1) != 0 { mask |= 1 } }
+                        _ => {}
+                    }
+                    match ins.ops[1] {
+                        .Reg(rs) => { if ((zx >> lysis.isa.x86.XReg.code(rs)) & 1) != 0 { mask |= 2 } }
+                        _ => {}
+                    }
+                    if mask != 0 {
+                        cfg.blocks[b].insns[i].zero_src = mask
+                        n += 1
+                    }
+                }
+            } else {
+                match ins.ops[0] {
+                    .Reg(rd) => { zx &= ~(1 << lysis.isa.x86.XReg.code(rd)) }
+                    _ => {}
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    n
+}
+
 pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
     stats = dead_flags(mut cfg, mut stats)
@@ -1101,5 +1150,6 @@ pub fn run_all(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let extra2 = fuse_mov_shift(mut cfg)
     let extra3 = fuse_mov_alu(mut cfg)
     let extra4 = pair_stack(mut cfg)
+    let _zs = mark_zero_src(mut cfg)
     stats
 }
