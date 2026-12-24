@@ -342,6 +342,14 @@ static int g_h_errno;
 int *__h_errno_location(void) { return &g_h_errno; }
 static int g_resyntax;
 
+static int is_fake_stream(FILE *f) { uint64_t v = (uint64_t)(uintptr_t)f; return v == (uint64_t)(uintptr_t)g_fake_stdout || v == (uint64_t)(uintptr_t)g_fake_stderr || v == (uint64_t)(uintptr_t)g_fake_stdin; }
+int lysis_setvbuf(FILE *f, char *buf, int mode, size_t size) { if (is_fake_stream(f)) return 0; FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? setvbuf(g, buf, mode, size) : 0; }
+void lysis_setbuf(FILE *f, char *buf) { if (is_fake_stream(f)) return; FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) setbuf(g, buf); }
+void lysis_setlinebuf(FILE *f) { if (is_fake_stream(f)) return; FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) setlinebuf(g); }
+
+int sched_getaffinity(int pid, size_t sz, void *mask) { (void)pid; if (mask && sz >= 8) { memset(mask, 0, sz); *(uint64_t *)mask = 1; return 0; } return -1; }
+int sched_setaffinity(int pid, size_t sz, const void *mask) { (void)pid;(void)sz;(void)mask; return 0; }
+
 int freecon(char *con) { (void)con; return 0; }
 ssize_t __readlink_chk(const char *path, char *buf, size_t len, size_t dl) { (void)dl; return readlink(path, buf, len); }
 
@@ -352,6 +360,11 @@ uint64_t lysis_dyn_dlsym(const char *name) {
   if (!strcmp(name, "lysis_host_sum8")) return (uint64_t)(uintptr_t)lysis_host_sum8;
   if (!strcmp(name, "lysis_host_ldiv")) return (uint64_t)(uintptr_t)lysis_host_ldiv;
   if (!strcmp(name, "uname")) return (uint64_t)(uintptr_t)lysis_uname;
+  if (!strcmp(name, "sched_getaffinity")) return (uint64_t)(uintptr_t)sched_getaffinity;
+  if (!strcmp(name, "sched_setaffinity")) return (uint64_t)(uintptr_t)sched_setaffinity;
+  if (!strcmp(name, "setvbuf")) return (uint64_t)(uintptr_t)lysis_setvbuf;
+  if (!strcmp(name, "setbuf")) return (uint64_t)(uintptr_t)lysis_setbuf;
+  if (!strcmp(name, "setlinebuf")) return (uint64_t)(uintptr_t)lysis_setlinebuf;
   if (!strcmp(name, "__fread_chk")) return (uint64_t)(uintptr_t)__fread_chk;
   if (!strcmp(name, "fgets")) return (uint64_t)(uintptr_t)lysis_fgets;
   if (!strcmp(name, "fgetc")) return (uint64_t)(uintptr_t)lysis_fgetc;
@@ -1191,6 +1204,21 @@ void lysis_dyn_warn(const char *name) {
 uint64_t lysis_dyn_call(uint64_t fn, uint64_t *w, uint64_t len) {
   (void)len;
   if (!fn) return 0;
+  if (getenv("LYSIS_DYN_TRACE")) {
+    uint64_t ctx = g_ctx;
+    for (int i = 0; i < 1000 && ctx; i++) {
+      uint64_t e = ctx + 256 + (uint64_t)i * 32;
+      if (*(uint64_t *)(uintptr_t)(e + 8) == fn) {
+        uint64_t target = *(uint64_t *)(uintptr_t)e;
+        Dl_info di;
+        if (dladdr((void *)(uintptr_t)target, &di) && di.dli_sname)
+          fprintf(stderr, "dyncall[%d] %s\n", i, di.dli_sname);
+        else
+          fprintf(stderr, "dyncall[%d] target=%llx\n", i, (unsigned long long)target);
+        break;
+      }
+    }
+  }
   return ((uint64_t (*)(uint64_t *))fn)(w);
 }
 
