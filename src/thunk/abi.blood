@@ -1,0 +1,518 @@
+/// ABI thunk generator: System V AMD64 and Microsoft x64 guest calls -> AAPCS64 host calls,
+/// plus the reverse direction (native AAPCS64 callers -> guest callbacks) and a fixed-size
+/// thunk cache keyed by target + signature.
+///
+/// Forward thunk entry ABI: `fn(cpu: *mut u64) -> u64`, i.e. `X0` = `&Cpu.words[0]` (the same
+/// pointer the block ABI keeps in `X28`). Guest argument registers are read from `Cpu`, the
+/// AAPCS64 call is made, and the returned value(s) are written back into guest `RAX`/`RDX`/
+/// `XMM0`/`XMM1`.
+///
+/// Callback thunk entry ABI: a normal AAPCS64 function whose arguments (`X0`-`X7`, `V0`-`V7`,
+/// `X8` for a struct return, then stack slots) are stored into a fixed `Cpu` and a guest
+/// function (block PC) is invoked through the block ABI; the guest return registers are
+/// marshaled back to AAPCS64.
+///
+/// Argument ordering is the canonical table order this generator works from: all integer
+/// arguments first, then all floating-point arguments. Overflow arguments land on the stack
+/// in that same order. For a `RetKind.Struct` return the guest hidden pointer is the first
+/// integer argument (SysV `RDI`, MS `RCX`) and maps to AAPCS64 `X8`.
+///
+/// Variable arguments: for SysV the guest expects `AL` = number of vector registers used; the
+/// callback direction writes that value into guest `RAX` when `varargs` is set. Host variadic
+/// calls differ by platform: Apple arm64 passes the variadic tail on the stack at `[sp]`, so
+/// `emit_varargs_thunk` takes the fixed/variadic split and `stack_varargs` chooses that layout
+/// (false follows normal AAPCS64 register assignment, e.g. Linux arm64).
+namespace lysis.thunk.abi
+
+@derive(Copy, Show)
+pub enum Abi {
+    SysV
+    MS
+}
+
+@derive(Copy, Show)
+pub enum RetKind {
+    Void
+    Int
+    IntPair
+    Float
+    FloatPair
+    IntFloat
+    Struct
+}
+
+pub fn Abi.code(a: Abi) -> u8 {
+    match a {
+        .SysV => 0
+        .MS => 1
+    }
+}
+
+pub fn RetKind.code(r: RetKind) -> u8 {
+    match r {
+        .Void => 0
+        .Int => 1
+        .IntPair => 2
+        .Float => 3
+        .FloatPair => 4
+        .IntFloat => 5
+        .Struct => 6
+    }
+}
+
+pub fn RetKind.is_struct(r: RetKind) -> bool {
+    match r {
+        .Struct => true
+        _ => false
+    }
+}
+
+pub fn Abi.is_sysv(a: Abi) -> bool {
+    match a {
+        .SysV => true
+        .MS => false
+    }
+}
+
+/// Number of integer argument registers (SysV: RDI, RSI, RDX, RCX, R8, R9; MS: RCX..R9).
+pub fn guest_int_regs(a: Abi) -> u64 {
+    if Abi.is_sysv(a) { 6 } else { 4 }
+}
+
+/// Number of floating-point argument registers (SysV: XMM0-7; MS: XMM0-3).
+pub fn guest_fp_regs(a: Abi) -> u64 {
+    if Abi.is_sysv(a) { 8 } else { 4 }
+}
+
+/// Byte offset from guest RSP to the first stack argument (SysV: after the return address;
+/// MS: after return address + 32-byte shadow space).
+pub fn guest_stack_base(a: Abi) -> u64 {
+    if Abi.is_sysv(a) { 8 } else { 40 }
+}
+
+/// Cpu GPR word index holding the `i`-th guest integer argument register.
+pub fn guest_int_word(a: Abi, i: u64) -> u64 {
+    if Abi.is_sysv(a) {
+        if i == 0 { 7 } else if i == 1 { 6 } else if i == 2 { 2 } else if i == 3 { 1 } else if i == 4 { 8 } else { 9 }
+    } else {
+        if i == 0 { 1 } else if i == 1 { 2 } else if i == 2 { 8 } else { 9 }
+    }
+}
+
+priv const W_RSP: u64 = 4
+priv const OFF_XMM: u64 = 192
+
+@overflow(wrap)
+priv fn sub_sat(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+@overflow(wrap)
+priv fn align16(v: u64) -> u64 {
+    ((v + 15) / 16) * 16
+}
+
+@overflow(wrap)
+priv fn word_off(word: u64) -> u64 {
+    word * 8
+}
+
+priv fn xreg(n: u64) -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.r(n)
+}
+
+priv fn xzr() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.xzr()
+}
+
+priv fn sp_reg() -> lysis.isa.arm64.ArmReg {
+    lysis.isa.arm64.sp()
+}
+
+/// Emit a System V AMD64 -> AAPCS64 forward thunk.
+pub fn emit_sysv_thunk(mut b: lysis.emit.CodeBuf, target: u64, n_int: u8, n_fp: u8, ret: RetKind) -> () {
+    emit_thunk(mut b, .SysV, target, n_int, n_fp, ret, false)
+}
+
+/// Emit a Microsoft x64 -> AAPCS64 forward thunk (32-byte guest shadow space is skipped).
+pub fn emit_ms_thunk(mut b: lysis.emit.CodeBuf, target: u64, n_int: u8, n_fp: u8, ret: RetKind) -> () {
+    emit_thunk(mut b, .MS, target, n_int, n_fp, ret, false)
+}
+
+/// Signature for a variadic target call. `fixed_*` are the named arguments, `var_*` the
+/// variadic tail. With `stack_varargs` (Apple arm64 AAPCS64) the variadic tail is placed on
+/// the host stack at `[sp]` rather than in argument registers; set it false on platforms
+/// whose variadic arguments follow the normal register assignment.
+@derive(Copy)
+pub struct VarargsSig {
+    pub abi: Abi
+    pub target: u64
+    pub fixed_int: u8
+    pub fixed_fp: u8
+    pub var_int: u8
+    pub var_fp: u8
+    pub ret: RetKind
+    pub stack_varargs: bool
+}
+
+/// Emit a variadic forward thunk (see `VarargsSig`).
+pub fn emit_varargs_thunk(mut b: lysis.emit.CodeBuf, sig: VarargsSig) -> () {
+    if sig.stack_varargs {
+        emit_forward(mut b, sig.abi, sig.target, sig.fixed_int, sig.fixed_fp, sig.var_int, sig.var_fp, sig.ret, true)
+    } else {
+        emit_forward(mut b, sig.abi, sig.target, sig.fixed_int + sig.var_int, sig.fixed_fp + sig.var_fp, 0, 0, sig.ret, false)
+    }
+}
+
+/// Emit a forward thunk for an explicit ABI/signature.
+pub fn emit_thunk(mut b: lysis.emit.CodeBuf, abi: Abi, target: u64, n_int: u8, n_fp: u8, ret: RetKind, varargs: bool) -> () {
+    let _ = varargs
+    emit_forward(mut b, abi, target, n_int, n_fp, 0, 0, ret, false)
+}
+
+priv fn emit_forward(mut b: lysis.emit.CodeBuf, abi: Abi, target: u64, fixed_int: u8, fixed_fp: u8, var_int: u8, var_fp: u8, ret: RetKind, stack_varargs: bool) -> () {
+    let struct_ret = RetKind.is_struct(ret)
+    let shift: u64 = if struct_ret { 1 } else { 0 }
+    let nif = fixed_int.to_u64()
+    let nff = fixed_fp.to_u64()
+    let nvi = var_int.to_u64()
+    let nvf = var_fp.to_u64()
+    let ni = nif + nvi
+    let nf = nff + nvf
+    let g_iregs = guest_int_regs(abi)
+    let g_fregs = guest_fp_regs(abi)
+    let g_sbase = guest_stack_base(abi)
+    let g_iov = sub_sat(ni + shift, g_iregs)
+    let h_iov = sub_sat(nif, 8)
+    let h_fov = sub_sat(nff, 8)
+    let var_slots = if stack_varargs { nvi + nvf } else { 0 }
+    let var_base = h_iov + h_fov
+    let sa = (var_base + var_slots) * 8
+    let frame = align16(sa + 32)
+
+    lysis.emit.arm64.sub_imm_x(mut b, sp_reg(), sp_reg(), frame)
+    lysis.emit.arm64.str_x(mut b, xreg(19), sp_reg(), frame - 32)
+    lysis.emit.arm64.str_x(mut b, xreg(28), sp_reg(), frame - 24)
+    lysis.emit.arm64.str_x(mut b, xreg(30), sp_reg(), frame - 16)
+    lysis.emit.arm64.mov_reg_x(mut b, xreg(28), xreg(0))
+
+    if struct_ret {
+        lysis.emit.arm64.ldr_x(mut b, xreg(8), xreg(28), word_off(guest_int_word(abi, 0)))
+    }
+
+    let j: u64 = 0
+    while j < ni {
+        let gi = j + shift
+        let is_var = stack_varargs && j >= nif
+        let to_stack = is_var || j >= 8
+        let slot = if is_var { var_base + (j - nif) } else if j >= 8 { j - 8 } else { 0 }
+        if to_stack {
+            if gi < g_iregs {
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), xreg(28), word_off(guest_int_word(abi, gi)))
+            } else {
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), xreg(28), word_off(W_RSP))
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), xreg(16), g_sbase + 8 * (gi - g_iregs))
+            }
+            lysis.emit.arm64.str_x(mut b, xreg(16), sp_reg(), slot * 8)
+        } else {
+            if gi < g_iregs {
+                lysis.emit.arm64.ldr_x(mut b, xreg(j), xreg(28), word_off(guest_int_word(abi, gi)))
+            } else {
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), xreg(28), word_off(W_RSP))
+                lysis.emit.arm64.ldr_x(mut b, xreg(j), xreg(16), g_sbase + 8 * (gi - g_iregs))
+            }
+        }
+        j += 1
+    }
+
+    let k: u64 = 0
+    while k < nf {
+        let is_var = stack_varargs && k >= nff
+        let to_stack = is_var || k >= 8
+        let slot = if is_var { var_base + nvi + (k - nff) } else if k >= 8 { h_iov + (k - 8) } else { 0 }
+        if to_stack {
+            if k < g_fregs {
+                lysis.thunk.arm64_ext.ldr_q(mut b, 16, 28, OFF_XMM + 16 * k)
+            } else {
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), xreg(28), word_off(W_RSP))
+                lysis.thunk.arm64_ext.ldr_d(mut b, 16, 16, g_sbase + 8 * (g_iov + (k - g_fregs)))
+            }
+            lysis.thunk.arm64_ext.str_d(mut b, 16, 31, slot * 8)
+        } else {
+            if k < g_fregs {
+                lysis.thunk.arm64_ext.ldr_q(mut b, k, 28, OFF_XMM + 16 * k)
+            } else {
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), xreg(28), word_off(W_RSP))
+                lysis.thunk.arm64_ext.ldr_d(mut b, 16, 16, g_sbase + 8 * (g_iov + (k - g_fregs)))
+                lysis.thunk.arm64_ext.fmov_d(mut b, k, 16)
+            }
+        }
+        k += 1
+    }
+
+    lysis.emit.arm64.mov_imm_x(mut b, xreg(16), target)
+    lysis.emit.arm64.blr(mut b, xreg(16))
+
+    match ret {
+        .Void => {}
+        .Int => {
+            lysis.emit.arm64.str_x(mut b, xreg(0), xreg(28), 0)
+        }
+        .IntPair => {
+            lysis.emit.arm64.str_x(mut b, xreg(0), xreg(28), 0)
+            lysis.emit.arm64.str_x(mut b, xreg(1), xreg(28), 16)
+        }
+        .Float => {
+            lysis.thunk.arm64_ext.str_q(mut b, 0, 28, OFF_XMM)
+        }
+        .FloatPair => {
+            lysis.thunk.arm64_ext.str_q(mut b, 0, 28, OFF_XMM)
+            lysis.thunk.arm64_ext.str_q(mut b, 1, 28, OFF_XMM + 16)
+        }
+        .IntFloat => {
+            lysis.emit.arm64.str_x(mut b, xreg(0), xreg(28), 0)
+            lysis.thunk.arm64_ext.str_q(mut b, 0, 28, OFF_XMM)
+        }
+        .Struct => {
+            lysis.emit.arm64.ldr_x(mut b, xreg(0), xreg(28), word_off(guest_int_word(abi, 0)))
+            lysis.emit.arm64.str_x(mut b, xreg(0), xreg(28), 0)
+        }
+    }
+
+    if ret is .Int || ret is .IntPair || ret is .IntFloat || ret is .Struct {
+        lysis.emit.arm64.ldr_x(mut b, xreg(0), xreg(28), 0)
+    }
+
+    lysis.emit.arm64.ldr_x(mut b, xreg(19), sp_reg(), frame - 32)
+    lysis.emit.arm64.ldr_x(mut b, xreg(28), sp_reg(), frame - 24)
+    lysis.emit.arm64.ldr_x(mut b, xreg(30), sp_reg(), frame - 16)
+    lysis.emit.arm64.add_imm_x(mut b, sp_reg(), sp_reg(), frame)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+/// Signature of a native -> guest callback thunk.
+@derive(Copy)
+pub struct CallbackSig {
+    pub guest_pc: u64
+    pub cpu_ptr: u64
+    pub guest_stack: u64
+    pub abi: Abi
+    pub n_int: u8
+    pub n_fp: u8
+    pub ret: RetKind
+    pub varargs: bool
+}
+
+/// Emit a native (AAPCS64) -> guest callback thunk. The guest function is the ARM64 block PC
+/// for the guest entry point and is called with the block ABI (`X0` = `Cpu`).
+pub fn emit_callback(mut b: lysis.emit.CodeBuf, csig: CallbackSig) -> () {
+    let struct_ret = RetKind.is_struct(csig.ret)
+    let shift: u64 = if struct_ret { 1 } else { 0 }
+    let ni = csig.n_int.to_u64()
+    let nf = csig.n_fp.to_u64()
+    let abi = csig.abi
+    let g_iregs = guest_int_regs(abi)
+    let g_fregs = guest_fp_regs(abi)
+    let g_iov = sub_sat(ni + shift, g_iregs)
+
+    lysis.emit.arm64.str_x_pre(mut b, xreg(30), sp_reg(), -16)
+    lysis.emit.arm64.mov_imm_x(mut b, xreg(16), csig.cpu_ptr)
+
+    if struct_ret {
+        lysis.emit.arm64.str_x(mut b, xreg(8), xreg(16), word_off(guest_int_word(abi, 0)))
+    }
+
+    let j: u64 = 0
+    while j < ni {
+        let gi = j + shift
+        if j < 8 && gi < g_iregs {
+            lysis.emit.arm64.str_x(mut b, xreg(j), xreg(16), word_off(guest_int_word(abi, gi)))
+        }
+        j += 1
+    }
+
+    let k: u64 = 0
+    while k < nf {
+        if k < 8 && k < g_fregs {
+            lysis.thunk.arm64_ext.str_q(mut b, k, 16, OFF_XMM + 16 * k)
+        }
+        k += 1
+    }
+
+    if csig.varargs && Abi.is_sysv(abi) {
+        lysis.emit.arm64.mov_imm_x(mut b, xreg(9), nf)
+        lysis.emit.arm64.str_x(mut b, xreg(9), xreg(16), 0)
+    }
+
+    lysis.emit.arm64.mov_imm_x(mut b, xreg(17), csig.guest_stack)
+    lysis.emit.arm64.str_x(mut b, xreg(17), xreg(16), word_off(W_RSP))
+    lysis.emit.arm64.str_x(mut b, xzr(), xreg(17), 0)
+
+    let j2: u64 = 0
+    while j2 < ni {
+        let gi = j2 + shift
+        if gi >= g_iregs {
+            let slot = gi - g_iregs
+            if j2 < 8 {
+                lysis.emit.arm64.str_x(mut b, xreg(j2), xreg(17), 8 + 8 * slot)
+            } else {
+                lysis.emit.arm64.ldr_x(mut b, xreg(16), sp_reg(), 16 + 8 * (j2 - 8))
+                lysis.emit.arm64.str_x(mut b, xreg(16), xreg(17), 8 + 8 * slot)
+            }
+        }
+        j2 += 1
+    }
+
+    let k2: u64 = 0
+    while k2 < nf {
+        if k2 >= g_fregs || k2 >= 8 {
+            let slot = g_iov + (k2 - g_fregs)
+            if k2 < 8 {
+                lysis.thunk.arm64_ext.str_d(mut b, k2, 17, 8 + 8 * slot)
+            } else {
+                lysis.thunk.arm64_ext.ldr_d(mut b, 16, 31, 16 + 8 * (k2 - 8))
+                lysis.thunk.arm64_ext.str_d(mut b, 16, 17, 8 + 8 * slot)
+            }
+        }
+        k2 += 1
+    }
+
+    lysis.emit.arm64.mov_imm_x(mut b, xreg(0), csig.cpu_ptr)
+    lysis.emit.arm64.mov_imm_x(mut b, xreg(16), csig.guest_pc)
+    lysis.emit.arm64.blr(mut b, xreg(16))
+
+    lysis.emit.arm64.mov_imm_x(mut b, xreg(16), csig.cpu_ptr)
+    match csig.ret {
+        .Void => {}
+        .Int => {
+            lysis.emit.arm64.ldr_x(mut b, xreg(0), xreg(16), 0)
+        }
+        .IntPair => {
+            lysis.emit.arm64.ldr_x(mut b, xreg(0), xreg(16), 0)
+            lysis.emit.arm64.ldr_x(mut b, xreg(1), xreg(16), 16)
+        }
+        .Float => {
+            lysis.thunk.arm64_ext.ldr_d(mut b, 0, 16, OFF_XMM)
+        }
+        .FloatPair => {
+            lysis.thunk.arm64_ext.ldr_d(mut b, 0, 16, OFF_XMM)
+            lysis.thunk.arm64_ext.ldr_d(mut b, 1, 16, OFF_XMM + 16)
+        }
+        .IntFloat => {
+            lysis.emit.arm64.ldr_x(mut b, xreg(0), xreg(16), 0)
+            lysis.thunk.arm64_ext.ldr_d(mut b, 0, 16, OFF_XMM)
+        }
+        .Struct => {
+            let off = word_off(guest_int_word(abi, 0))
+            lysis.emit.arm64.ldr_x(mut b, xreg(8), xreg(16), off)
+            lysis.emit.arm64.ldr_x(mut b, xreg(0), xreg(16), off)
+        }
+    }
+
+    lysis.emit.arm64.ldr_x_post(mut b, xreg(30), sp_reg(), 16)
+    lysis.emit.arm64.ret_default(mut b)
+}
+
+// ---------------------------------------------------------------------------
+// Thunk cache: fixed-size open-addressed table mapping target + signature -> host PC.
+// ---------------------------------------------------------------------------
+
+pub const CACHE_CAP: u64 = 64
+
+@derive(Copy)
+pub struct ThunkKey {
+    pub target: u64
+    pub abi: Abi
+    pub n_int: u8
+    pub n_fp: u8
+    pub ret: RetKind
+    pub varargs: bool
+}
+
+pub fn thunk_key(abi: Abi, target: u64, n_int: u8, n_fp: u8, ret: RetKind, varargs: bool) -> ThunkKey {
+    ThunkKey { target: target, abi: abi, n_int: n_int, n_fp: n_fp, ret: ret, varargs: varargs }
+}
+
+pub fn ThunkKey.eq(a: ThunkKey, b: ThunkKey) -> bool {
+    a.target == b.target
+        && Abi.code(a.abi) == Abi.code(b.abi)
+        && a.n_int == b.n_int
+        && a.n_fp == b.n_fp
+        && RetKind.code(a.ret) == RetKind.code(b.ret)
+        && a.varargs == b.varargs
+}
+
+@derive(Copy)
+pub struct ThunkEntry {
+    pub key: ThunkKey
+    pub pc: u64
+    pub used: bool
+}
+
+pub struct ThunkCache {
+    entries: [ThunkEntry; 64]
+    count: u64
+}
+
+pub fn ThunkCache.new() -> ThunkCache {
+    let empty = ThunkEntry {
+        key: thunk_key(.SysV, 0, 0, 0, .Void, false)
+        pc: 0
+        used: false
+    }
+    ThunkCache { entries: [empty; 64], count: 0 }
+}
+
+/// Number of cached thunks.
+pub fn ThunkCache.len(c: ThunkCache) -> u64 {
+    c.count
+}
+
+@overflow(wrap)
+priv fn slot_of(key: ThunkKey) -> u64 {
+    let f: u64 = (Abi.code(key.abi).to_u64() << 24)
+        | (RetKind.code(key.ret).to_u64() << 16)
+        | (key.n_int.to_u64() << 8)
+        | key.n_fp.to_u64()
+        | (if key.varargs { 0x80 } else { 0 })
+    let h = (key.target ^ f) * 0x9E37_79B9_7F4A_7C15
+    (h ^ (h >> 29)) & (CACHE_CAP - 1)
+}
+
+/// Look up the host PC for a signature; `None` when it has not been emitted.
+pub fn ThunkCache.lookup(c: ThunkCache, key: ThunkKey) -> Option<u64> {
+    let start = slot_of(key)
+    let i: u64 = 0
+    while i < CACHE_CAP {
+        let e = c.entries[(start + i) % CACHE_CAP]
+        if !e.used {
+            return .None
+        }
+        if e.key.eq(key) {
+            return .Some(e.pc)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Insert or replace a cached thunk PC.
+pub fn ThunkCache.insert(mut c: ThunkCache, key: ThunkKey, pc: u64) -> () {
+    let start = slot_of(key)
+    let i: u64 = 0
+    while i < CACHE_CAP {
+        let idx = (start + i) % CACHE_CAP
+        let e = c.entries[idx]
+        if !e.used {
+            c.entries[idx] = ThunkEntry { key: key, pc: pc, used: true }
+            c.count += 1
+            return
+        }
+        if e.key.eq(key) {
+            c.entries[idx] = ThunkEntry { key: key, pc: pc, used: true }
+            return
+        }
+        i += 1
+    }
+    c.entries[start] = ThunkEntry { key: key, pc: pc, used: true }
+}
