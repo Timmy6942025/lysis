@@ -515,11 +515,15 @@ Limitations still blocking the timedemo print and screenshot, all outside this s
   trampoline). This lets DXVK's worker threads run on one host thread.
 - Verified output: `D3D11CreateDeviceAndSwapChain rc=0 swap=… dev=… ctx=… fl=700000b000`,
   `GetBuffer rc=0`, `CreateRenderTargetView rc=0`, `CreateTexture2D rc=0`.
-- Known limit: the render loop deadlocks after the RTV/staging setup; one DXVK worker thread
-  returns/exits while the remaining threads wait on Win32 condition variables. PIXEL/FPS
-  readback from the D3D11 sample is therefore not yet produced.
+- The render loop deadlock was a missing Vulkan device command: DXVK resolves dynamic-state 3,
+  maintenance5, and core 1.2/1.3 command pointers via `vkGetDeviceProcAddr`, and our shim
+  returned 0 for 37 of them (`vkCmdSetRasterizerDiscardEnable`, `vkCmdSetPolygonModeEXT`,
+  `vkResetQueryPool`, `vkCmdBindIndexBuffer2KHR`, `vkGetDeviceImageSubresourceLayoutKHR`, …).
+  They are now in the shim table (`NAMES`/`SYMS`/`LEVELS`) and resolve to MoltenVK.
+- Verified output: `ClearRenderTargetView(0.25,0.5,0.75,1.0)` → staging readback
+  `PIXEL 4080bfff` (RGBA 0x40,0x80,0xbf,0xff), `FPSX100 10970 frames=120 us=1093849`
+  (~109.7 fps at 960×540).
 - Reproduce from a clean build: `bash tools/gfx/build_samples.sh` stages and patches
   `tools/gfx/out/dxvk_d3d11.dll` + `dxvk_dxgi.dll` from `DXVK_SRC` (default
   `~/.capy/work/lysis-gfx/dxvk-2.5.3/x64`); `bash tools/gfx/dxvk_report.sh` builds and runs
-  `tools/gfx/out/d3d11_clear.exe`. See the crash detail: the worker thread executes
-  `call *0x558(%rax)` with a null slot after `vkCmdPipelineBarrier2` (TLS is per-thread).
+  `tools/gfx/out/d3d11_clear.exe`.
