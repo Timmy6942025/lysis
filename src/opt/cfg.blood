@@ -15,6 +15,41 @@ priv fn find_block(c: lysis.opt.ir.Cfg, rip: u64) -> u64 {
     lysis.opt.ir.NO_BLOCK
 }
 
+/// True when `target` is reachable from `from` by following CFG successors. A backward edge
+/// hi -> to is a loop only when the header `to` can reach the back-edge source `hi` again;
+/// a backward jump to a shared epilogue block (tail merge) is acyclic and not a loop.
+priv fn reaches(c: lysis.opt.ir.Cfg, from: u64, target: u64) -> bool {
+    if from == target {
+        return true
+    }
+    let seen: [bool; 48] = [false; 48]
+    let stack: [u64; 48] = [0; 48]
+    let sp: u64 = 1
+    seen[from] = true
+    stack[0] = from
+    while sp > 0 {
+        sp -= 1
+        let b = stack[sp]
+        let k: u64 = 0
+        let sc = c.blocks[b].nsucc.to_u64()
+        while k < sc {
+            let s = c.blocks[b].succ[k]
+            if s != lysis.opt.ir.NO_BLOCK && s < c.nblocks && !seen[s] {
+                if s == target {
+                    return true
+                }
+                seen[s] = true
+                if sp < 48 {
+                    stack[sp] = s
+                    sp += 1
+                }
+            }
+            k += 1
+        }
+    }
+    false
+}
+
 priv fn add_start(mut starts: [u64; 128], mut n: u64, rip: u64, lo: u64, hi: u64) {
     if rip < lo || rip >= hi {
         return
@@ -280,7 +315,7 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         let sc = out.blocks[hi].nsucc.to_u64()
         while k2 < sc {
             let to = out.blocks[hi].succ[k2]
-            if to != lysis.opt.ir.NO_BLOCK && to <= hi {
+            if to != lysis.opt.ir.NO_BLOCK && to <= hi && reaches(out, to, hi) {
                 if !out.has_loop || to < out.header {
                     out.header = to
                 }
@@ -496,7 +531,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         let sc = out.blocks[hi].nsucc.to_u64()
         while k2 < sc {
             let to = out.blocks[hi].succ[k2]
-            if to != lysis.opt.ir.NO_BLOCK && to <= hi {
+            if to != lysis.opt.ir.NO_BLOCK && to <= hi && reaches(out, to, hi) {
                 if !out.has_loop || to < out.header {
                     out.header = to
                 }

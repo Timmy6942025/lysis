@@ -23,6 +23,7 @@ pub struct CompileInfo {
     pub fail_rip: u64
     pub fail_kind: u64
     pub skips: u64
+    pub guest_len: u64
 }
 
 pub fn CompileInfo.fail(rip: u64) -> CompileInfo {
@@ -43,6 +44,7 @@ pub fn CompileInfo.fail(rip: u64) -> CompileInfo {
         fail_rip: 0
         fail_kind: 0
         skips: 0
+        guest_len: 0
     }
 }
 
@@ -64,6 +66,7 @@ pub fn CompileInfo.fail2(rip: u64, kind: u64, at: u64) -> CompileInfo {
         fail_rip: at
         fail_kind: kind
         skips: 0
+        guest_len: 0
     }
 }
 
@@ -5104,12 +5107,16 @@ priv fn compile_info_counts(cfg: lysis.opt.ir.Cfg, stats: lysis.opt.pass.OptStat
     let removed: u64 = 0
     let hoisted: u64 = 0
     let fused: u64 = 0
+    let gend: u64 = rip
     let b: u64 = 0
     while b < cfg.nblocks {
         let i: u64 = 0
         let cnt = cfg.blocks[b].count
         while i < cnt {
             total += 1
+            let gins = cfg.blocks[b].insns[i].insn
+            let ge = gins.rip + gins.len.to_u64()
+            if ge > gend { gend = ge }
             if cfg.blocks[b].insns[i].removed {
                 removed += 1
             }
@@ -5140,6 +5147,7 @@ priv fn compile_info_counts(cfg: lysis.opt.ir.Cfg, stats: lysis.opt.pass.OptStat
         fail_rip: 0
         fail_kind: 0
         skips: 0
+        guest_len: gend - rip
     }
 }
 
