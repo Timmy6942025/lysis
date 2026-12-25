@@ -407,6 +407,32 @@ priv fn copy_safe_keep(n: lysis.ir.Insn) -> bool {
 }
 
 @derive(Copy)
+priv struct PmaddInfo {
+    ok: bool
+    d: u64
+    acc: u64
+    a: u64
+}
+
+/// Match `pmulld d, d, a` followed by `paddd acc, acc, d` for the legacy SSE
+/// integer vector form, which lowers to a single AArch64 `mla.4s`.
+priv fn pmadd_info(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> PmaddInfo {
+    let bad = PmaddInfo { ok: false, d: 0, acc: 0, a: 0 }
+    if n1.op != .Pmulld || n2.op != .Paddd { return bad }
+    if n1.nops != 2 || n2.nops != 2 { return bad }
+    if n1.prefix.vex != 0 || n1.prefix.l != 0 || n2.prefix.vex != 0 || n2.prefix.l != 0 { return bad }
+    let .Xmm(d) = n1.ops[0] else { return bad }
+    let .Xmm(a) = n1.ops[1] else { return bad }
+    let .Xmm(acc) = n2.ops[0] else { return bad }
+    let .Xmm(s) = n2.ops[1] else { return bad }
+    if s != d || acc == d { return bad }
+    let dv: u64 = d
+    let av: u64 = a
+    let cv: u64 = acc
+    PmaddInfo { ok: true, d: dv, acc: cv, a: av }
+}
+
+@derive(Copy)
 priv struct CopyLoop {
     ok: bool
     step: u64
@@ -3953,6 +3979,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let vhint = region_hint(cfg)
     let bfold = base_fold_plan(mut cfg)
     let pfold = ptr_fold_plan(mut cfg)
+    let xlive = lysis.opt.pass.compute_xmm_live_out(cfg)
     let self_calls: u64 = 0
     let self_ret: u64 = 0
     let any_call = false
@@ -4247,7 +4274,11 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 let ir2 = cfg.blocks[bi].insns[ii + 1]
                 if !ir1.removed && !ir1.hoisted && !ir2.removed && !ir2.hoisted
                     && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
-                    if lysis.translate.sse.emit_mov16_pair(mut buf, ir1.insn, ir2.insn, vhint, 0) {
+                    let pm = pmadd_info(ir1.insn, ir2.insn)
+                    if pm.ok && !lysis.opt.pass.xmm_live_after(cfg, xlive, bi, ii + 1, pm.d) {
+                        lysis.emit.arm64.mla_4s(mut buf, lysis.emit.arm64.vreg(pm.acc), lysis.emit.arm64.vreg(pm.d), lysis.emit.arm64.vreg(pm.a))
+                        fused_pair = true
+                    } else if lysis.translate.sse.emit_mov16_pair(mut buf, ir1.insn, ir2.insn, vhint, 0) {
                         fused_pair = true
                     } else if zip_copy_pair(mut buf, ir1.insn, ir2.insn) {
                         fused_pair = true

@@ -2095,6 +2095,12 @@ pub fn ldr_q(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rn: lysis.isa.
     b.emit32(vldr_u_word(0x3DC0_0000, 4, rt, rn, off))
 }
 
+/// MLA Vd.4S, Vn.4S, Vm.4S (vector integer multiply-add).
+@overflow(wrap)
+pub fn mla_4s(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.VReg, rm: lysis.isa.arm64.VReg) {
+    b.emit32(0x4EA0_9400 | (vreg_bits(rm) << 16) | (vreg_bits(rn) << 5) | vreg_bits(rd))
+}
+
 /// LDR Q_t, [X_n], #16 (post-index).
 @overflow(wrap)
 pub fn ldr_q_post16(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.ArmReg) {
