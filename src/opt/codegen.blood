@@ -2859,6 +2859,64 @@ priv fn emit_base_ptr(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg, sr
 }
 
 
+priv fn emit_bfold_update(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, base_reg: u64, ptr_reg: u64, pivot: i64) {
+    let handled = false
+    if (n.op is .Add || n.op is .Sub) && n.nops >= 2 && (n.op is .Add || n.nops == 2) {
+        match n.ops[0] {
+            .Reg(rd) => {
+                if lysis.isa.x86.XReg.code(rd) == base_reg {
+                    let dreg: u64 = 64
+                    let dimm: i64 = 0
+                    let hasimm = false
+                    let k: u64 = 1
+                    while k < n.nops.to_u64() && dreg == 64 && !hasimm {
+                        match n.ops[k] {
+                            .Reg(rs) => {
+                                let rc = lysis.isa.x86.XReg.code(rs)
+                                if rc != base_reg { dreg = rc }
+                            }
+                            .Imm(v) => { dimm = v; hasimm = true }
+                            _ => {}
+                        }
+                        k += 1
+                    }
+                    if hasimm && dimm >= 0 {
+                        if n.op is .Add {
+                            if dimm <= 4095 {
+                                lysis.emit.arm64.add_imm_x(mut b, rx(ptr_reg), rx(ptr_reg), dimm.to_u64())
+                                handled = true
+                            } else if (dimm & 4095) == 0 && (dimm >> 12) <= 4095 {
+                                lysis.emit.arm64.add_imm_x_l12(mut b, rx(ptr_reg), rx(ptr_reg), (dimm >> 12).to_u64())
+                                handled = true
+                            }
+                        } else {
+                            if dimm <= 4095 {
+                                lysis.emit.arm64.sub_imm_x(mut b, rx(ptr_reg), rx(ptr_reg), dimm.to_u64())
+                                handled = true
+                            } else if (dimm & 4095) == 0 && (dimm >> 12) <= 4095 {
+                                lysis.emit.arm64.sub_imm_x_l12(mut b, rx(ptr_reg), rx(ptr_reg), (dimm >> 12).to_u64())
+                                handled = true
+                            }
+                        }
+                    } else if !hasimm && dreg < 16 {
+                        if n.op is .Add {
+                            lysis.emit.arm64.add_reg_x(mut b, rx(ptr_reg), rx(ptr_reg), rx(dreg))
+                            handled = true
+                        } else {
+                            lysis.emit.arm64.sub_reg_x(mut b, rx(ptr_reg), rx(ptr_reg), rx(dreg))
+                            handled = true
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !handled {
+        emit_base_ptr(mut b, rx(ptr_reg), rx(base_reg), pivot)
+    }
+}
+
 priv fn block_reg_used(cfg: lysis.opt.ir.Cfg, bi: u64, reg: u64) -> bool {
     let cnt = cfg.blocks[bi].count
     let j: u64 = 0
@@ -3289,7 +3347,7 @@ let cpool = build_pool(cfg, 6)
                 if bfold.active[bi] && ii - 1 < bfold.last_use[bi] {
                     let just = cfg.blocks[bi].insns[ii - 1].insn
                     if writes_gpr_reg(just, bfold.base_reg[bi]) {
-                        emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+                        emit_bfold_update(mut buf, just, bfold.base_reg[bi], bfold.ptr_reg[bi], bfold.pivot[bi])
                     }
                 }
             }
@@ -4033,7 +4091,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 if bfold.active[bi] && (bfold_loop || ii - 1 < bfold.last_use[bi]) {
                     let just = cfg.blocks[bi].insns[ii - 1].insn
                     if writes_gpr_reg(just, bfold.base_reg[bi]) {
-                        emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
+                        emit_bfold_update(mut buf, just, bfold.base_reg[bi], bfold.ptr_reg[bi], bfold.pivot[bi])
                     }
                 }
             }
