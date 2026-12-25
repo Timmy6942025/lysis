@@ -489,6 +489,17 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
     pending_flush(mut rt, blk.guest_rip)
 }
 
+/// W2-9: arm chain edges and loop/fn candidates for a block a loader installed itself
+/// (the PE runner owns its own translation loop).
+pub fn arm_installed_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis.ffi.Libc, std.Unsafe } {
+    arm_block(mut rt, slot, blk)
+}
+
+/// W2-9: drop every pending chain edge (a cache wrap invalidates all of them).
+pub fn clear_pending_edges(rt: Runtime) needs { std.Unsafe } {
+    pending_clear(rt)
+}
+
 /// W2-9: Tier-2 promotion. Compile the hot loop region at `rip` and redirect the block's
 /// body entry to it (runtime entries keep the Tier-1 prologue frame; chained entries land
 /// on the same body). The compiled region's final `ret` is redirected to the shared exit
