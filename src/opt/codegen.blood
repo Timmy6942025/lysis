@@ -1199,6 +1199,14 @@ priv fn alu_rr(mut b: lysis.emit.CodeBuf, op: lysis.ir.OpKind, w64: bool, d: lys
             }
             true
         }
+        .Adc => {
+            if w64 { lysis.translate.int.adcs_x(mut b, d, d, s) } else { lysis.translate.int.adcs_w(mut b, d, d, s) }
+            true
+        }
+        .Sbb => {
+            if w64 { lysis.translate.int.sbcs_x(mut b, d, d, s) } else { lysis.translate.int.sbcs_w(mut b, d, d, s) }
+            true
+        }
         .Test => {
             if !dead {
                 if w64 { lysis.emit.arm64.and_reg_x(mut b, rx(16), d, s) } else { lysis.emit.arm64.and_reg_w(mut b, rx(16), d, s) }
@@ -1240,6 +1248,14 @@ priv fn alu_rr3(mut b: lysis.emit.CodeBuf, op: lysis.ir.OpKind, w64: bool, d: ly
         }
         .Cmp => {
             if !dead { if w64 { lysis.emit.arm64.subs_reg_x(mut b, zr, a, s) } else { lysis.emit.arm64.subs_reg_w(mut b, zr, a, s) } }
+            true
+        }
+        .Adc => {
+            if w64 { lysis.translate.int.adcs_x(mut b, d, a, s) } else { lysis.translate.int.adcs_w(mut b, d, a, s) }
+            true
+        }
+        .Sbb => {
+            if w64 { lysis.translate.int.sbcs_x(mut b, d, a, s) } else { lysis.translate.int.sbcs_w(mut b, d, a, s) }
             true
         }
         .Test => {
@@ -2018,12 +2034,53 @@ priv fn is_logic_op(op: lysis.ir.OpKind) -> bool {
     }
 }
 
+/// W6-2: true when the instruction stream immediately before `at` ends with a float
+/// compare whose flags are still live at `at` (e.g. `ucomiss; jne; jp` at a block start).
+/// Each candidate start offset is forward-validated to end exactly at `at`, so a false
+/// boundary inside a preceding instruction cannot match.
+pub fn prev_fcmp_hint(code: [u8], at: u64, base_rip: u64) -> bool {
+    if at <= base_rip { return false }
+    let pos = at - base_rip
+    if pos > code.len() { return false }
+    let lo = if pos > 24 { pos - 24 } else { 0 }
+    let s = lo
+    while s < pos {
+        let cur = s
+        let steps: u64 = 0
+        let ok = true
+        let first = true
+        let saw_fcmp = false
+        while cur < pos && steps < 6 {
+            let ins = match lysis.decode.decode_one(code[cur..code.len()], base_rip + cur) {
+                .Ok(x) => x,
+                .Err(_) => { ok = false; break }
+            }
+            if ins.len == 0 { ok = false; break }
+            let next = cur + ins.len.to_u64()
+            if next > pos { ok = false; break }
+            if first {
+                if !is_fcmp_op(ins.op) { ok = false; break }
+                saw_fcmp = true
+                first = false
+            } else {
+                if t2_writes_flags(ins.op) { ok = false; break }
+                if ins.op is .Jmp || ins.op is .Call || ins.op is .Ret || ins.op is .Hlt || ins.op is .Syscall { ok = false; break }
+            }
+            cur = next
+            steps += 1
+        }
+        if ok && saw_fcmp && cur == pos { return true }
+        s += 1
+    }
+    false
+}
+
 priv fn blk_exits_region(cfg: lysis.opt.ir.Cfg, bi: u64, last_in: u64) -> bool {
     let cnt = cfg.blocks[bi].count
     if cnt == 0 { return true }
     let term = cfg.blocks[bi].insns[cnt - 1].insn
     match term.op {
-        .Call | .Ret | .Hlt => true,
+        .Call | .Ret | .Hlt | .Syscall => true,
         .Jmp => {
             let t = term_target(term)
             match find_block(cfg, t) {
@@ -2131,6 +2188,45 @@ pub fn emit_ir_ea_fcf(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: 
 /// Emit one instruction with a constant pool, the flag source and the ARM C polarity.
 pub fn emit_ir_hf(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, eaf: u64, pool: ConstPool, fcmp: bool, cf: u8) -> bool {
     emit_ir_h_fcmp(mut b, ir, hint, eaf, pool, fcmp, cf)
+}
+
+/// W6-2: 32-bit DIV/IDIV (EDX:EAX / divisor -> EAX quotient, EDX remainder).
+/// Loads the divisor into x17 first because emit_ld may clobber x16; x19-x21 are pool
+/// registers and must not be touched.
+priv fn emit_div32(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, signed: bool) -> bool {
+    if n.prefix.op_size != 4 { return false }
+    let x16 = rx(16)
+    let x17 = rx(17)
+    let x0 = rx(0)
+    let x2 = rx(2)
+    match n.ops[0] {
+        .Reg(rs) => {
+            if signed { lysis.emit.arm64.sxtw_x(mut b, x17, arm(rs)) } else { lysis.emit.arm64.mov_reg_w(mut b, x17, arm(rs)) }
+        }
+        .Mem(m) => {
+            emit_ld(mut b, m, n.rip, n.len, x17, 4, false)
+            if signed { lysis.emit.arm64.sxtw_x(mut b, x17, x17) }
+        }
+        _ => { return false }
+    }
+    lysis.emit.arm64.mov_reg_w(mut b, x16, x0)
+    if signed {
+        lysis.emit.arm64.sxtw_x(mut b, x2, x2)
+    } else {
+        lysis.emit.arm64.mov_reg_w(mut b, x2, x2)
+    }
+    lysis.emit.arm64.lsl_imm_x(mut b, x2, x2, 32)
+    lysis.emit.arm64.orr_reg_x(mut b, x16, x16, x2)
+    if signed {
+        lysis.emit.arm64.sdiv_x(mut b, x0, x16, x17)
+    } else {
+        lysis.emit.arm64.udiv_x(mut b, x0, x16, x17)
+    }
+    lysis.emit.arm64.mul_x(mut b, x17, x0, x17)
+    lysis.emit.arm64.sub_reg_x(mut b, x2, x16, x17)
+    lysis.emit.arm64.mov_reg_w(mut b, x0, x0)
+    lysis.emit.arm64.mov_reg_w(mut b, x2, x2)
+    true
 }
 
 priv fn emit_ir_h_fcmp(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint: u64, eaf: u64, pool: ConstPool, fcmp: bool, cf: u8) -> bool {
@@ -2317,6 +2413,11 @@ priv fn emit_ir_h_fcmp(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint:
                     lysis.emit.arm64.str_x_pre(mut b, x17, x4, -8)
                     true
                 }
+                .Mem(m) => {
+                    emit_ld(mut b, m, n.rip, n.len, x17, 8, false)
+                    lysis.emit.arm64.str_x_pre(mut b, x17, x4, -8)
+                    true
+                }
                 _ => false
             }
         }
@@ -2453,6 +2554,26 @@ priv fn emit_ir_h_fcmp(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint:
                     _ => false
                 }
             }
+        }
+        .Div => emit_div32(mut b, n, false),
+        .Idiv => emit_div32(mut b, n, true),
+        .Adc => {
+            if cf == 2 { return false }
+            if cf == 0 {
+                lysis.emit.arm64.mrs_nzcv(mut b, x16)
+                let _ = lysis.emit.arm64.eor_imm_w(mut b, x16, x16, 0x2000_0000)
+                lysis.emit.arm64.msr_nzcv(mut b, x16)
+            }
+            emit_alu(mut b, n, .Adc, dead, ir.simple_flags, pool, ir.zero_src)
+        }
+        .Sbb => {
+            if cf == 2 { return false }
+            if cf == 1 {
+                lysis.emit.arm64.mrs_nzcv(mut b, x16)
+                let _ = lysis.emit.arm64.eor_imm_w(mut b, x16, x16, 0x2000_0000)
+                lysis.emit.arm64.msr_nzcv(mut b, x16)
+            }
+            emit_alu(mut b, n, .Sbb, dead, ir.simple_flags, pool, ir.zero_src)
         }
         .Cmov => {
             let cc = lysis.isa.x86.CondCode.code(n.cc)
@@ -3589,7 +3710,7 @@ priv fn loopcount_plan(cfg: lysis.opt.ir.Cfg, vpost: VPost) -> LDwn {
 /// shifts, which match `Cond.of_x86`).
 priv fn cf_pos_op(op: lysis.ir.OpKind) -> bool {
     match op {
-        .Add | .Inc => true,
+        .Add | .Adc | .Inc => true,
         _ => false
     }
 }
@@ -3697,6 +3818,10 @@ priv fn emit_t2_cold_exit(mut buf: lysis.emit.CodeBuf, x16: lysis.isa.arm64.ArmR
 }
 
 pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
+    compile_hint(code, rip, mut buf, false)
+}
+
+pub fn compile_hint(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, prev_fcmp: bool) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
     if !lysis.opt.cfg.build(code, rip, mut cfg) {
@@ -3722,7 +3847,7 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
         fb += 1
     }
     let entry_fcmp: [bool; 96] = [true; 96]
-    entry_fcmp[0] = false
+    entry_fcmp[0] = prev_fcmp
     let fchanged = true
     let fiter: u64 = 0
     while fchanged && fiter < 100 {
@@ -3775,6 +3900,8 @@ let cpool = build_pool(cfg, 6)
     let pat_kind: [u64; 128] = [0; 128]
     let epon: u64 = 0
     let epi_patch: [u64; 128] = [0; 128]
+    let sepon: u64 = 0
+    let sepi_patch: [u64; 16] = [0; 16]
     let x28 = rx(28)
     let x17 = rx(17)
     let x16 = rx(16)
@@ -3811,7 +3938,7 @@ let cpool = build_pool(cfg, 6)
     while rb <= last_in && rb < cfg.nblocks {
         if blk_exits_region(cfg, rb, last_in) {
             let cnt0 = cfg.blocks[rb].count
-            let has_term0 = cnt0 > 0 && (cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Jmp || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Jcc || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Call || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Ret || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Hlt)
+            let has_term0 = cnt0 > 0 && (cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Jmp || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Jcc || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Call || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Ret || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Hlt || cfg.blocks[rb].insns[cnt0 - 1].insn.op is .Syscall)
             let body_end0 = if has_term0 { cnt0 - 1 } else { cnt0 }
             let j = body_end0
             while j > 0 {
@@ -3888,7 +4015,7 @@ let cpool = build_pool(cfg, 6)
         }
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
-        let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt
+        let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
         let body_end = if has_term { cnt - 1 } else { cnt }
         let fcmp = entry_fcmp[bi]
         let cfl: u8 = cf_in[bi]
@@ -4114,6 +4241,14 @@ let cpool = build_pool(cfg, 6)
                 lysis.emit.arm64.b_here(mut buf, 0)
                 epon += 1
             }
+            .Syscall => {
+                lysis.emit.arm64.mov_imm_x(mut buf, x17, 1)
+                lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_SYSCALL_PENDING)
+                lysis.emit.arm64.mov_imm_x(mut buf, x16, term.rip + term.len.to_u64())
+                sepi_patch[sepon] = buf.len()
+                lysis.emit.arm64.b_here(mut buf, 0)
+                sepon += 1
+            }
             _ => {
                 // straight-line block ending at a boundary: fall through to the next block
                 handled = false
@@ -4142,6 +4277,35 @@ let cpool = build_pool(cfg, 6)
         bi += 1
     }
     flush_const_lits(mut buf)
+    // Syscall exits return to the runtime directly (not through the IBTC chain stub) so
+    // the runtime dispatches the pending syscall before the next guest block runs.
+    let sepi = buf.len()
+    if sepon > 0 {
+        if cfg_has_vec(cfg) {
+            let vm2 = cfg_v_write_mask(cfg)
+            lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm2 & 0xFFFF_FFFF, vm2 >> 32)
+        }
+        if bfold.has_any {
+            lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
+        }
+        for i in 0..16 {
+            lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+        }
+        lysis.emit.arm64.mrs_nzcv(mut buf, x17)
+        lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
+        lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
+        lysis.emit.arm64.ldp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
+        lysis.emit.arm64.ldp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
+        lysis.emit.arm64.ldp_x_post(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), 48)
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(21), lysis.isa.arm64.sp(), 16)
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(20), lysis.isa.arm64.sp(), 16)
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(19), lysis.isa.arm64.sp(), 16)
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(23), lysis.isa.arm64.sp(), 16)
+        lysis.emit.arm64.ldr_x_post(mut buf, rx(28), lysis.isa.arm64.sp(), 16)
+        lysis.translate.sse.emit_host_v_restore(mut buf)
+        lysis.emit.arm64.mov_reg_x(mut buf, rx(0), x16)
+        lysis.emit.arm64.ret_default(mut buf)
+    }
     let epi = buf.len()
     lysis.emit.arm64.ldr_x(mut buf, rx(17), x28, 184)
     let vdskip = buf.len()
@@ -4190,6 +4354,11 @@ let cpool = build_pool(cfg, 6)
     while ei < epon {
         lysis.emit.arm64.b_patch(mut buf, epi_patch[ei], epi)
         ei += 1
+    }
+    let si2: u64 = 0
+    while si2 < sepon {
+        lysis.emit.arm64.b_patch(mut buf, sepi_patch[si2], sepi)
+        si2 += 1
     }
     let li2: u64 = 0
     while li2 < lp_n {
@@ -4433,6 +4602,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let self_calls: u64 = 0
     let self_ret: u64 = 0
     let any_call = false
+    let ext_call = false
     let pb: u64 = 0
     while pb < cfg.nblocks {
         let lc = cfg.blocks[pb].count
@@ -4441,6 +4611,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
             let ins = cfg.blocks[pb].insns[li2].insn
             if ins.op is .Call {
                 any_call = true
+                if term_target(ins) != rip { ext_call = true }
             }
             if ins.op is .Call && term_target(ins) == rip {
                 self_calls += 1
@@ -4473,7 +4644,10 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         }
         rb += 1
     }
-    let fast_depth = fast_self && no_rsp_mem
+    // The depth-counter self-call skips the guest return-address push, so it is only
+    // sound when the callee cannot leave the region and resume in Tier-1 code (which
+    // would pop a return address that was never pushed).
+    let fast_depth = fast_self && no_rsp_mem && !ext_call
     let self_blk: u64 = 999
     if fast_self {
         match find_block(cfg, self_ret) {

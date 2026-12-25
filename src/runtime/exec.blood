@@ -562,13 +562,26 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
     let pick_loop = false
     let pick_any: u64 = 0
     let any_len: u64 = 0
+    let hint = false
+    if has_code {
+        hint = lysis.opt.codegen.prev_fcmp_hint(code, at, base_rip)
+    } else {
+        let back = std.num.min(at & 4095, 24u64)
+        if back >= 2 {
+            let pre: [u8; 24] = [0; 24]
+            let pg = read_bytes_upto(at - back, mut pre, back)
+            if pg == back {
+                hint = lysis.opt.codegen.prev_fcmp_hint(pre[0..back], at, at - back)
+            }
+        }
+    }
     let sizes: [u64; 3] = [128, 256, 512]
     let si: u64 = 0
     while si < 3 && pick == 0 {
         let l = std.num.min(sizes[si], got)
         if l >= 4 {
             let sub = src[0..l]
-            let info = lysis.opt.codegen.compile(sub, at, mut buf)
+            let info = lysis.opt.codegen.compile_hint(sub, at, mut buf, hint)
             if trace {
                 trace_line(true, "T2SR at=$at l=$l ok=${info.ok} loop=${info.has_loop} len=${info.code_len} kind=${info.fail_kind} fail_rip=${info.fail_rip} blocks=${info.blocks}\n")
             }
@@ -591,7 +604,7 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
         return T2Pick { pick: 0, has_loop: false, code_len: 0 }
     }
     let final_sub = src[0..pick]
-    let finfo = lysis.opt.codegen.compile(final_sub, at, mut buf)
+    let finfo = lysis.opt.codegen.compile_hint(final_sub, at, mut buf, hint)
     if !finfo.ok || finfo.code_len < 4 {
         return T2Pick { pick: 0, has_loop: false, code_len: 0 }
     }

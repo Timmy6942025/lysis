@@ -228,6 +228,11 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                                 b.nsucc = 0
                                 done = true
                             }
+                            .Syscall => {
+                                b.end = .Halt
+                                b.nsucc = 0
+                                done = true
+                            }
                             _ => {}
                         }
                     }
