@@ -1073,15 +1073,17 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 let elapsed = if rem < bud { bud - rem } else { 1 }
                 steps += elapsed
                 cpu.set_rip(next)
-                let h_old = rt.meta.hotness(slot)
-                let h_new = rt.meta.bump_hotness_n(slot, elapsed)
-                if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
-                    hot_blocks += 1
-                    if allow_tier2 {
-                        let t2len = maybe_tier2(mut rt, slot, rip, code, base_rip, has_code, mut buf, false)
-                        if t2len != 0 {
-                            code_bytes += t2len
-                            blocks += 1
+                if !rt.meta.is_hot(slot) {
+                    let h_old = rt.meta.hotness(slot)
+                    let h_new = rt.meta.bump_hotness_n(slot, elapsed)
+                    if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {
+                        hot_blocks += 1
+                        if allow_tier2 {
+                            let t2len = maybe_tier2(mut rt, slot, rip, code, base_rip, has_code, mut buf, false)
+                            if t2len != 0 {
+                                code_bytes += t2len
+                                blocks += 1
+                            }
                         }
                     }
                 }

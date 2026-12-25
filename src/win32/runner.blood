@@ -610,11 +610,13 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
                 match rt.meta.find_slot(rip) {
                     .Some(s) => {
-                        let h_old = rt.meta.hotness(s)
-                        let h_new = rt.meta.bump_hotness_n(s, elapsed)
-                        if h_old <= lysis.runtime.HOT_THRESHOLD && h_new > lysis.runtime.HOT_THRESHOLD {
-                            let t2len = lysis.runtime.promote_hot_block(mut rt, s, rip, mut buf)
-                            if t2len != 0 { hot_blocks += 1 }
+                        if !rt.meta.is_hot(s) {
+                            let h_old = rt.meta.hotness(s)
+                            let h_new = rt.meta.bump_hotness_n(s, elapsed)
+                            if h_old <= lysis.runtime.HOT_THRESHOLD && h_new > lysis.runtime.HOT_THRESHOLD {
+                                let t2len = lysis.runtime.promote_hot_block(mut rt, s, rip, mut buf)
+                                if t2len != 0 { hot_blocks += 1 }
+                            }
                         }
                     }
                     .None => {}
