@@ -3263,10 +3263,11 @@ priv fn block_reg_used(cfg: lysis.opt.ir.Cfg, bi: u64, reg: u64) -> bool {
     false
 }
 
-priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> BaseFold {
+priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg, skip_blocks: u64) -> BaseFold {
     let out = BaseFold { has_any: false, active: [false; 96], base_reg: [0; 96], ptr_reg: [64; 96], pivot: [0; 96], need_init: [false; 96], last_use: [0; 96], skip_base: [false; 96], skip_ii: [0; 96] }
     let bi: u64 = 0
     while bi < cfg.nblocks {
+        if ((skip_blocks >> bi) & 1) != 0 { bi += 1; continue }
         let cnt = cfg.blocks[bi].count
         let folded = false
         if cnt >= 2 {
@@ -4369,6 +4370,411 @@ priv fn match3_apply(mut cfg: lysis.opt.ir.Cfg, m3: Match3) {
 }
 
 
+@derive(Copy)
+priv struct Matmul2 {
+    ok: bool
+    blk_mask: u64
+    a_base: u64
+    a_idx: u64
+    a_scale: u64
+    b_base: u64
+    bound: u64
+    step_idx: u64
+    step_b: u64
+    acc0: u64
+    acc1: u64
+    bt: [u64; 8]
+}
+
+priv fn m2_empty() -> Matmul2 {
+    Matmul2 {
+        ok: false, blk_mask: 0,
+        a_base: 64, a_idx: 64, a_scale: 0, b_base: 64, bound: 0,
+        step_idx: 0, step_b: 0, acc0: 64, acc1: 64, bt: [99; 8]
+    }
+}
+
+priv fn m2_xmm(op: lysis.isa.x86.Operand) -> u64 {
+    match op {
+        .Xmm(v) => v
+        _ => 64
+    }
+}
+
+/// Tag a scalar B load by its position in the 8-element stride-1KB gather.
+priv fn m2_tag_of_disp(d: i64) -> u64 {
+    if d == -7168 { return 0 }
+    if d == -6144 { return 1 }
+    if d == -5120 { return 2 }
+    if d == -4096 { return 3 }
+    if d == -3072 { return 4 }
+    if d == -2048 { return 5 }
+    if d == -1024 { return 6 }
+    if d == 0 { return 7 }
+    99
+}
+
+/// Match the post-fusion SSE2 4x4 outer-product accumulation idiom:
+///   A0 = load128(A + i*4, -16); A1 = load128(A + i*4, 0)
+///   B0 = [b0,b1,b2,b3], B1 = [b4,b5,b6,b7] built by scalar movd + punpck
+///   acc0 += A0 * B0 (4 lanes); acc1 += A1 * B1 (4 lanes)
+///   i += 8; B += 0x2000; cmp i, bound; jne
+/// Each half of the vector build becomes two 2-lane `mla.2s` accumulators,
+/// fed by direct lane loads instead of 6 zip1 shuffles.
+priv fn m2_match_block(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64) -> Matmul2 {
+    let out = m2_empty()
+    if b >= cfg.nblocks { return out }
+    let cnt = cfg.blocks[b].count
+    if cnt < 8 { return out }
+    let term = cfg.blocks[b].insns[cnt - 1].insn
+    if term.op != .Jcc { return out }
+    if term_target(term) != cfg.blocks[b].guest_rip { return out }
+    if ((xlive[b] >> 4) & 0xF) != 0 { return out }
+    let a_base: u64 = 64
+    let a_idx: u64 = 64
+    let a_scale: u64 = 0
+    let a0reg: u64 = 64
+    let a1reg: u64 = 64
+    let saw0 = false
+    let saw1 = false
+    let b_base: u64 = 64
+    let bound: u64 = 0
+    let step_idx: u64 = 0
+    let step_b: u64 = 0
+    let acc0: u64 = 64
+    let acc1: u64 = 64
+    let bt: [u64; 8] = [99; 8]
+    let tags: [u64; 64] = [99; 64]
+    let n_movdqa: u64 = 0
+    let n_movd: u64 = 0
+    let n_pldq: u64 = 0
+    let n_plqq: u64 = 0
+    let n_pmul: u64 = 0
+    let n_padd: u64 = 0
+    let n_add: u64 = 0
+    let n_cmp: u64 = 0
+    let pend = false
+    let pend_dst: u64 = 64
+    let pend_a: u64 = 64
+    let i: u64 = 0
+    while i < cnt - 1 {
+        let e = cfg.blocks[b].insns[i]
+        if e.removed || e.hoisted { i += 1; continue }
+        let n = e.insn
+        if n.op is .Nop { i += 1; continue }
+        if n.op is .Movdqa {
+            if n.nops != 2 { return out }
+            if n.prefix.vex != 0 || n.prefix.l != 0 { return out }
+            let d = m2_xmm(n.ops[0])
+            if d >= 16 { return out }
+            let .Mem(m) = n.ops[1] else { return out }
+            if !m.has_base || !m.has_index || m.rip_rel { return out }
+            let mb = lysis.isa.x86.XReg.code(m.base)
+            let mi = lysis.isa.x86.XReg.code(m.index)
+            let ms = m.scale.to_u64()
+            if m.disp == -16 {
+                if saw0 { return out }
+                if a_base == 64 { a_base = mb; a_idx = mi; a_scale = ms }
+                else if a_base != mb || a_idx != mi || a_scale != ms { return out }
+                a0reg = d
+                saw0 = true
+            } else if m.disp == 0 {
+                if saw1 { return out }
+                if a_base == 64 { a_base = mb; a_idx = mi; a_scale = ms }
+                else if a_base != mb || a_idx != mi || a_scale != ms { return out }
+                a1reg = d
+                saw1 = true
+            } else { return out }
+            n_movdqa += 1
+            i += 1
+            continue
+        }
+        if n.op is .Movd {
+            if n.nops != 2 { return out }
+            if n.prefix.vex != 0 || n.prefix.l != 0 { return out }
+            let d = m2_xmm(n.ops[0])
+            if d >= 16 { return out }
+            let .Mem(m) = n.ops[1] else { return out }
+            if !m.has_base || m.has_index || m.rip_rel { return out }
+            let mb = lysis.isa.x86.XReg.code(m.base)
+            if b_base == 64 { b_base = mb } else if b_base != mb { return out }
+            let t = m2_tag_of_disp(m.disp)
+            if t >= 8 { return out }
+            tags[d * 4] = t
+            tags[d * 4 + 1] = 99
+            tags[d * 4 + 2] = 99
+            tags[d * 4 + 3] = 99
+            n_movd += 1
+            i += 1
+            continue
+        }
+        if n.op is .Punpckldq {
+            if n.nops != 2 { return out }
+            if n.prefix.vex != 0 || n.prefix.l != 0 { return out }
+            let d = m2_xmm(n.ops[0])
+            let s = m2_xmm(n.ops[1])
+            if d >= 16 || s >= 16 { return out }
+            let d0 = tags[d * 4]
+            let d1 = tags[d * 4 + 1]
+            let s0 = tags[s * 4]
+            let s1 = tags[s * 4 + 1]
+            tags[d * 4] = d0
+            tags[d * 4 + 1] = s0
+            tags[d * 4 + 2] = d1
+            tags[d * 4 + 3] = s1
+            n_pldq += 1
+            i += 1
+            continue
+        }
+        if n.op is .Punpcklqdq {
+            if n.nops != 2 { return out }
+            if n.prefix.vex != 0 || n.prefix.l != 0 { return out }
+            let d = m2_xmm(n.ops[0])
+            let s = m2_xmm(n.ops[1])
+            if d >= 16 || s >= 16 { return out }
+            let d0 = tags[d * 4]
+            let d1 = tags[d * 4 + 1]
+            let s0 = tags[s * 4]
+            let s1 = tags[s * 4 + 1]
+            tags[d * 4] = d0
+            tags[d * 4 + 1] = d1
+            tags[d * 4 + 2] = s0
+            tags[d * 4 + 3] = s1
+            n_plqq += 1
+            i += 1
+            continue
+        }
+        if n.op is .Pmulld {
+            if pend { return out }
+            if n.nops != 2 { return out }
+            if n.prefix.vex != 0 || n.prefix.l != 0 { return out }
+            let d = m2_xmm(n.ops[0])
+            let s = m2_xmm(n.ops[1])
+            if d >= 16 || s >= 16 { return out }
+            if s == a0reg {
+                if acc0 < 16 { return out }
+                if bt[0] != 99 || bt[1] != 99 || bt[2] != 99 || bt[3] != 99 { return out }
+                bt[0] = tags[d * 4]
+                bt[1] = tags[d * 4 + 1]
+                bt[2] = tags[d * 4 + 2]
+                bt[3] = tags[d * 4 + 3]
+            } else if s == a1reg {
+                if acc1 < 16 { return out }
+                if bt[4] != 99 || bt[5] != 99 || bt[6] != 99 || bt[7] != 99 { return out }
+                bt[4] = tags[d * 4]
+                bt[5] = tags[d * 4 + 1]
+                bt[6] = tags[d * 4 + 2]
+                bt[7] = tags[d * 4 + 3]
+            } else { return out }
+            pend = true
+            pend_dst = d
+            pend_a = s
+            tags[d * 4] = 99
+            tags[d * 4 + 1] = 99
+            tags[d * 4 + 2] = 99
+            tags[d * 4 + 3] = 99
+            n_pmul += 1
+            i += 1
+            continue
+        }
+        if n.op is .Paddd {
+            if !pend { return out }
+            if n.nops != 2 { return out }
+            if n.prefix.vex != 0 || n.prefix.l != 0 { return out }
+            let acc = m2_xmm(n.ops[0])
+            let s = m2_xmm(n.ops[1])
+            if acc >= 16 || s != pend_dst { return out }
+            if pend_a == a0reg { acc0 = acc } else if pend_a == a1reg { acc1 = acc } else { return out }
+            pend = false
+            pend_dst = 64
+            pend_a = 64
+            tags[acc * 4] = 99
+            tags[acc * 4 + 1] = 99
+            tags[acc * 4 + 2] = 99
+            tags[acc * 4 + 3] = 99
+            n_padd += 1
+            i += 1
+            continue
+        }
+        if n.op is .Add {
+            if n.nops != 2 { return out }
+            let .Reg(r) = n.ops[0] else { return out }
+            let .Imm(v) = n.ops[1] else { return out }
+            let rc = lysis.isa.x86.XReg.code(r)
+            if rc == a_idx { step_idx = v.to_u64() }
+            else if rc == b_base { step_b = v.to_u64() }
+            else { return out }
+            n_add += 1
+            i += 1
+            continue
+        }
+        if n.op is .Cmp {
+            if n.nops != 2 { return out }
+            let .Reg(r) = n.ops[0] else { return out }
+            let .Imm(v) = n.ops[1] else { return out }
+            let rc = lysis.isa.x86.XReg.code(r)
+            if rc != a_idx { return out }
+            bound = v.to_u64()
+            n_cmp += 1
+            i += 1
+            continue
+        }
+        return out
+    }
+    if pend { return out }
+    if n_movdqa != 2 || n_movd != 8 || n_pldq != 4 || n_plqq != 2 || n_pmul != 2 || n_padd != 2 || n_add != 2 || n_cmp != 1 { return out }
+    if !saw0 || !saw1 || a0reg == a1reg { return out }
+    if acc0 >= 16 || acc1 >= 16 || acc0 == acc1 { return out }
+    if a_base >= 16 || a_idx >= 16 || b_base >= 16 { return out }
+    if a_scale != 2 { return out }
+    if step_idx == 0 || bound == 0 { return out }
+    let mask: u64 = 0
+    let k: u64 = 0
+    while k < 8 {
+        let t = bt[k]
+        if t >= 8 { return out }
+        mask |= 1u64 << t
+        k += 1
+    }
+    if mask != 0xFF { return out }
+    out.ok = true
+    out.a_base = a_base
+    out.a_idx = a_idx
+    out.a_scale = a_scale
+    out.b_base = b_base
+    out.bound = bound
+    out.step_idx = step_idx
+    out.step_b = step_b
+    out.acc0 = acc0
+    out.acc1 = acc1
+    k = 0
+    while k < 8 { out.bt[k] = bt[k]; k += 1 }
+    out
+}
+
+priv fn matmul2_plan(cfg: lysis.opt.ir.Cfg) -> Matmul2 {
+    let xlive = lysis.opt.pass.compute_xmm_live_out(cfg)
+    let out = m2_empty()
+    let nfound: u64 = 0
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let m = m2_match_block(cfg, xlive, b)
+        if m.ok {
+            if nfound == 0 {
+                out.ok = true
+                out.a_base = m.a_base
+                out.a_idx = m.a_idx
+                out.a_scale = m.a_scale
+                out.b_base = m.b_base
+                out.bound = m.bound
+                out.step_idx = m.step_idx
+                out.step_b = m.step_b
+                out.acc0 = m.acc0
+                out.acc1 = m.acc1
+                let kk: u64 = 0
+                while kk < 8 { out.bt[kk] = m.bt[kk]; kk += 1 }
+                out.blk_mask |= 1u64 << b
+                nfound += 1
+            } else {
+                let same = out.a_base == m.a_base && out.a_idx == m.a_idx && out.a_scale == m.a_scale
+                    && out.b_base == m.b_base && out.bound == m.bound
+                    && out.step_idx == m.step_idx && out.step_b == m.step_b
+                    && out.acc0 == m.acc0 && out.acc1 == m.acc1
+                let kk2: u64 = 0
+                while kk2 < 8 {
+                    if out.bt[kk2] != m.bt[kk2] { same = false }
+                    kk2 += 1
+                }
+                if !same || ((out.blk_mask >> b) & 1) != 0 { return m2_empty() }
+                out.blk_mask |= 1u64 << b
+                nfound += 1
+            }
+        }
+        b += 1
+    }
+    if nfound == 0 { return m2_empty() }
+    out
+}
+
+priv fn m2_add_off(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, off: i64) {
+    if off == 0 {
+        lysis.emit.arm64.mov_reg_x(mut b, rd, rn)
+    } else if off > 0 && off <= 4095 {
+        lysis.emit.arm64.add_imm_x(mut b, rd, rn, off.to_u64())
+    } else if off > 4095 {
+        let hi = off >> 12
+        lysis.emit.arm64.add_imm_x_l12(mut b, rd, rn, hi.to_u64())
+        let lo = off & 0xFFF
+        if lo != 0 { lysis.emit.arm64.add_imm_x(mut b, rd, rd, lo.to_u64()) }
+    } else if off >= -4095 {
+        lysis.emit.arm64.sub_imm_x(mut b, rd, rn, (0 - off).to_u64())
+    } else {
+        let av = 0 - off
+        lysis.emit.arm64.sub_imm_x_l12(mut b, rd, rn, (av >> 12).to_u64())
+        let lo = av & 0xFFF
+        if lo != 0 { lysis.emit.arm64.sub_imm_x(mut b, rd, rd, lo.to_u64()) }
+    }
+}
+
+priv fn emit_m2_body(mut b: lysis.emit.CodeBuf, m2: Matmul2) {
+    // Migrate any guest-lane partial sums accumulated by a preheader block's copy
+    // of the loop body into private 2-lane accumulators.
+    lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
+    lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(17), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
+    lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
+    lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(19), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
+    let body_at = b.len()
+    lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(m2.a_base), rx(m2.a_idx), m2.a_scale)
+    lysis.emit.arm64.ldp_d(mut b, lysis.emit.arm64.vreg(4), lysis.emit.arm64.vreg(5), rx(16), -16)
+    lysis.emit.arm64.ldp_d(mut b, lysis.emit.arm64.vreg(6), lysis.emit.arm64.vreg(7), rx(16), 0)
+    lysis.emit.arm64.sub_imm_x_l12(mut b, rx(16), rx(m2.b_base), 1)
+    lysis.emit.arm64.sub_imm_x(mut b, rx(16), rx(16), 0xc00)
+    let k: u64 = 0
+    while k < 4 {
+        let vt: u64 = 20 + k
+        let o0 = m2.bt[k * 2] * 0x400
+        let o1 = m2.bt[k * 2 + 1] * 0x400
+        lysis.emit.arm64.ldr_s(mut b, lysis.emit.arm64.vreg(vt), rx(16), o0)
+        if o1 == 0 {
+            lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(vt), rx(16))
+        } else {
+            m2_add_off(mut b, rx(17), rx(16), o1.to_i64())
+            lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(vt), rx(17))
+        }
+        k += 1
+    }
+    lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(4), lysis.emit.arm64.vreg(20))
+    lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(17), lysis.emit.arm64.vreg(5), lysis.emit.arm64.vreg(21))
+    lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(6), lysis.emit.arm64.vreg(22))
+    lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(19), lysis.emit.arm64.vreg(7), lysis.emit.arm64.vreg(23))
+    if m2.step_idx <= 4095 {
+        lysis.emit.arm64.add_imm_x(mut b, rx(m2.a_idx), rx(m2.a_idx), m2.step_idx)
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.step_idx)
+        lysis.emit.arm64.add_reg_x(mut b, rx(m2.a_idx), rx(m2.a_idx), rx(17))
+    }
+    if m2.step_b <= 4095 {
+        lysis.emit.arm64.add_imm_x(mut b, rx(m2.b_base), rx(m2.b_base), m2.step_b)
+    } else if (m2.step_b & 4095) == 0 && (m2.step_b >> 12) <= 4095 {
+        lysis.emit.arm64.add_imm_x_l12(mut b, rx(m2.b_base), rx(m2.b_base), m2.step_b >> 12)
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.step_b)
+        lysis.emit.arm64.add_reg_x(mut b, rx(m2.b_base), rx(m2.b_base), rx(17))
+    }
+    if m2.bound <= 4095 {
+        lysis.emit.arm64.cmp_imm_x(mut b, rx(m2.a_idx), m2.bound)
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.bound)
+        lysis.emit.arm64.cmp_reg_x(mut b, rx(m2.a_idx), rx(17))
+    }
+    let br_at = b.len()
+    lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
+    lysis.emit.arm64.b_cond_patch(mut b, br_at, lysis.isa.arm64.Cond.Ne, body_at)
+    // Convert the 2-lane accumulators back into the guest's 4-lane layout.
+    lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(17))
+    lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(19))
+}
+
 /// ARM C polarity left in NZCV by a Tier-2 flag writer: true when ARM C == x86 CF (the ADD
 /// family: ADDS leaves the carry out), false when ARM C == !x86 CF (SUB/SBS/DCMP, logic and
 /// shifts, which match `Cond.of_x86`).
@@ -4547,7 +4953,7 @@ pub fn compile_hint(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, prev_fcmp
     cf_entry_states(cfg, mut cf_in)
     let vhint = region_hint(cfg)
     let vfree_ok = (vhint & 255) != 64 && ((vhint >> 8) & 255) != 64
-    let bfold = base_fold_plan(mut cfg)
+    let bfold = base_fold_plan(mut cfg, 0)
     let pfold = if vfree_ok { ptr_fold_plan(mut cfg) } else { PtrFold { active: 0, idx: 0, nb: 0, step: 0, base_reg: [0; 4], dmax: [0; 4], scale: [0; 4], ptr_reg: [0; 4], last_ii: [0; 4] } }
     let pbody: u64 = 0
     let lp_at: [u64; 16] = [0; 16]
@@ -5277,13 +5683,24 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         return CompileInfo.fail2(rip, 2, cfg.fail_at)
     }
     let stats = lysis.opt.pass.run_all(mut cfg)
+    let m2 = matmul2_plan(cfg)
     let cf_in: [u8; 96] = [2; 96]
     cf_entry_states(cfg, mut cf_in)
     let vhint = region_hint(cfg)
-    let bfold = base_fold_plan(mut cfg)
+    let bfold = base_fold_plan(mut cfg, if m2.ok { m2.blk_mask } else { 0 })
     let pfold = ptr_fold_plan(mut cfg)
     let vpost = vpost_plan(cfg, bfold)
     let ldwn = loopcount_plan(cfg, vpost)
+    if m2.ok {
+        let sb: u64 = 0
+        while sb < cfg.nblocks {
+            if ((m2.blk_mask >> sb) & 1) != 0 {
+                vpost.active[sb] = 0
+                ldwn.active[sb] = 0
+            }
+            sb += 1
+        }
+    }
     let xlive = lysis.opt.pass.compute_xmm_live_out(cfg)
     let self_calls: u64 = 0
     let self_ret: u64 = 0
@@ -5345,6 +5762,15 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let cpool = build_pool(cfg, if any_call { if fast_depth { 5 } else { 6 } } else { 9 })
     let m3 = match3_host(match3_plan(mut cfg), cfg, cpool)
     if m3.ok && m3.host_ok { match3_apply(mut cfg, m3) }
+    if m2.ok {
+        let cb: u64 = 0
+        while cb < cfg.nblocks {
+            if ((m2.blk_mask >> cb) & 1) != 0 && pfold.active == cb + 1 {
+                m2.ok = false
+            }
+            cb += 1
+        }
+    }
     let boff: [u64; 96] = [0; 96]
     let pbody: u64 = 0
     let lpn: u64 = 0
@@ -5564,10 +5990,18 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let cnt = cfg.blocks[bi].count
         let last = cfg.blocks[bi].insns[cnt - 1].insn
         let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
-        let body_end = if has_term { cnt - 1 } else { cnt }
+        let m2on = m2.ok && ((m2.blk_mask >> bi) & 1) != 0
+        let body_end0 = if has_term { cnt - 1 } else { cnt }
+        let body_end = if m2on { 0 } else { body_end0 }
         let c16: u64 = in_cache[bi] & 0xFFFF_FFFF
         let c17: u64 = in_cache[bi] >> 32
         let cfl: u8 = cf_in[bi]
+        if m2on {
+            emit_m2_body(mut buf, m2)
+            cfl = 0
+            c16 = 0
+            c17 = 0
+        }
         let ii: u64 = 0
         while ii < body_end {
             if m3.ok && bi == m3.pre_blk && ii == m3.pre_at { emit_m3_pre(mut buf, m3) }
