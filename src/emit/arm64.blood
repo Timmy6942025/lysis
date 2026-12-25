@@ -346,6 +346,16 @@ pub fn ands_reg_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lys
 }
 
 @overflow(wrap)
+pub fn bic_reg_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg) {
+    b.emit32(0x8A20_0000 | (reg_bits(rm) << 16) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn bic_reg_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg) {
+    b.emit32(0x0A20_0000 | (reg_bits(rm) << 16) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
 pub fn orr_reg_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg) {
     b.emit32(0xAA00_0000 | (reg_bits(rm) << 16) | (reg_bits(rn) << 5) | reg_bits(rd))
 }

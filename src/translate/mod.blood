@@ -56,6 +56,7 @@ pub struct TrState {
     pub tso: bool = true
     pub vec_touched: bool = false
     pub vec_needed: bool = false
+    pub vec_mask: u64 = 0
     pub gpr_dirty: u64 = 0
     pub has_lit: bool = false
     pub lit_site: u64 = 0
@@ -150,7 +151,7 @@ priv fn flush_gpr_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
 
 priv fn flush_vec_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
     if st.vec_touched {
-        lysis.translate.sse.emit_v_epilogue(mut b)
+        lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF_FFFF, st.vec_mask >> 32)
         st.vec_touched = false
     }
 }
@@ -240,15 +241,41 @@ priv fn rx(i: u64) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.r(i)
 }
 
-priv fn block_needs_vec(code: [u8], rip: u64) -> bool needs { lysis.ffi.Libc } {
+priv fn insn_vec_mask(n: lysis.ir.Insn) -> u64 {
+    if n.op == .Vzeroupper || n.op == .Vzeroall {
+        return 0xFFFF_FFFF
+    }
+    let is_vex = n.prefix.vex != 0
+    let used: u64 = 0
+    let k: u64 = 0
+    while k < n.nops.to_u64() {
+        match n.ops[k] {
+            .Xmm(r) => {
+                let v: u64 = r
+                used |= 1u64 << v
+                if is_vex { used |= 1u64 << (v + 16) }
+            }
+            .Ymm(r) => {
+                let v: u64 = r
+                used |= (1u64 << v) | (1u64 << (v + 16))
+            }
+            .Zmm(_) | .Mm(_) | .K(_) => { return 0xFFFF_FFFF }
+            _ => {}
+        }
+        k += 1
+    }
+    used
+}
+
+/// 32-bit mask of V registers (V0..V31) touched by the block's straight-line instructions.
+priv fn block_vec_mask(code: [u8], rip: u64) -> u64 needs { lysis.ffi.Libc } {
     let off: u64 = 0
+    let used: u64 = 0
     while off < code.len() {
         let sub = code[off..code.len()]
         match lysis.decode.decode_one(sub, rip + off) {
             .Ok(insn) => {
-                if insn_uses_vec(insn) {
-                    return true
-                }
+                used |= insn_vec_mask(insn)
                 let op = insn.op
                 let cont = op == .Syscall
                 if op == .Call {
@@ -264,14 +291,34 @@ priv fn block_needs_vec(code: [u8], rip: u64) -> bool needs { lysis.ffi.Libc } {
                     }
                 }
                 if !cont && is_gpr_term(op) {
-                    return false
+                    return used
                 }
                 off += insn.len.to_u64()
             }
-            .Err(_) => { return true }
+            .Err(_) => { return 0xFFFF_FFFF }
         }
     }
-    true
+    used
+}
+
+/// Pick up to two V registers unused anywhere in the block as SSE scratch hints.
+priv fn vec_hint(mask: u64) -> u64 {
+    let r: u64 = 0
+    let first: u64 = 64
+    let second: u64 = 64
+    while r < 32 {
+        let c: u64 = 31 - r
+        if c < 30 && ((mask >> c) & 1) == 0 {
+            if first == 64 {
+                first = c
+            } else if second == 64 {
+                second = c
+                return first | (second << 8)
+            }
+        }
+        r += 1
+    }
+    first | (second << 8)
 }
 
 pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
@@ -311,14 +358,17 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
         chain_fall: false
         fall_rip: 0
     }
+    let vmask = block_vec_mask(code, rip)
+    let needs_vec = vmask != 0
+    let vhint = vec_hint(vmask)
     emit_prologue(mut buf, win_abi)
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
-    let needs_vec = block_needs_vec(code, rip)
     if needs_vec {
-        lysis.translate.sse.emit_v_prologue(mut buf)
+        lysis.translate.sse.emit_v_prologue_mask(mut buf, vmask & 0xFFFF_FFFF, vmask >> 32)
     }
     st.vec_needed = needs_vec
+    st.vec_mask = vmask
     let off: u64 = 0
     let count: u64 = 0
     while !st.terminated {
@@ -360,6 +410,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                         st.fl_pending = false
                         st.fl_recorded = false
                     } else if !st.fl_recorded && is_flag_neutral(insn.op) && pending_regs_preserved(insn, st) {
+                    } else if insn.op == .Cmov && lysis.translate.int.can_fast_cc(insn.cc, st) && lysis.translate.int.cmov_preserves_pending(insn, st) {
                     } else {
                         lysis.translate.int.flush_pending(mut buf, mut st)
                     }
@@ -397,7 +448,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     if insn_uses_vec(insn) {
                         st.vec_touched = true
                     }
-                    handled = lysis.translate.sse.translate_sse_mode(insn, mut buf, tso)
+                    handled = lysis.translate.sse.translate_sse_h_mode(insn, mut buf, vhint, 0, tso)
                 }
                 if !handled {
                     match emit_insn(mut buf, insn, mut st) {
@@ -457,15 +508,26 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     st.gpr_dirty = 0xFFFF
                 }
                 if !st.fl_pending {
-                    let preserves = match insn.op {
-                        .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Jmp | .Jcc
-                        | .Call | .Ret | .Nop | .Endbr64 | .Pause | .Xchg | .Jrcxz | .Jecxz
-                        | .Loop | .Loope | .Loopne => true
+                    let is_comi = match insn.op {
+                        .Comiss | .Ucomiss | .Comisd | .Ucomisd => true
                         _ => false
                     }
-                    if !preserves {
-                        st.nzcv_valid = false
+                    if is_comi {
+                        st.nzcv_valid = true
                         st.cf_pos = false
+                    } else {
+                        let preserves = match insn.op {
+                            .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Jmp | .Jcc
+                            | .Call | .Ret | .Nop | .Endbr64 | .Pause | .Xchg | .Jrcxz | .Jecxz
+                            | .Loop | .Loope | .Loopne | .Cmov | .Setcc | .Movss | .Movsd | .Movaps
+                            | .Movups | .Movdqa | .Movdqu | .Movd | .Movq | .Movlps | .Movhps
+                            | .Movlpd | .Movhpd => true
+                            _ => false
+                        }
+                        if !preserves {
+                            st.nzcv_valid = false
+                            st.cf_pos = false
+                        }
                     }
                 }
                 off += insn.len.to_u64()
