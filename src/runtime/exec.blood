@@ -23,6 +23,7 @@ pub const FAULT_SLOTS_FULL: u8 = 6
 /// exit decrements the counter (no flags touched); at zero it returns to the runtime so
 /// step limits, hotness accounting and Tier-2 promotion still fire.
 pub const CHAIN_BUDGET: u64 = 1024
+pub const CHAIN_CACHE_ENTRIES: u64 = 4096
 /// W2-9: capacity of the pending chain-edge table (3 u64 words per entry).
 pub const PENDING_CAP: u64 = 1024
 /// W2-9: capacity of the backward-edge (loop header) candidate table.
@@ -107,6 +108,7 @@ pub struct Runtime {
     pub fns: Region
     pub shadow: Region
     pub t2cache: Region
+    pub chain: Region
     pub tso: bool
     pub dyn: bool
 }
@@ -167,6 +169,17 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
         Cache.close(cache)
         return .None
     }
+    let .Some(chain) = alloc_data(CHAIN_CACHE_ENTRIES * 24) else {
+        free_region(t2cache)
+        free_region(shadow)
+        free_region(fns)
+        free_region(loops)
+        free_region(pending)
+        Ibtc.close(ibtc)
+        Meta.close(meta)
+        Cache.close(cache)
+        return .None
+    }
     match install_stubs(mut cache, ibtc) {
         .Some(stubs) => .Some(Runtime {
             cache: cache
@@ -184,10 +197,12 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
             fns: fns
             shadow: shadow
             t2cache: t2cache
+            chain: chain
             tso: false
             dyn: false
         })
         .None => {
+            free_region(chain)
             free_region(t2cache)
             free_region(shadow)
             free_region(fns)
@@ -786,6 +801,7 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
 }
 
 pub fn Runtime.close(rt: Runtime) needs { lysis.ffi.Libc } {
+    free_region(rt.chain)
     free_region(rt.t2cache)
     free_region(rt.shadow)
     free_region(rt.fns)
@@ -972,6 +988,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                                 let gen = rt.cache.wrap()
                                 let _ = rt.meta.clear_generation(gen.to_u32())
                                 rt.ibtc.clear()
+                                chain_cache_clear(rt)
                                 pending_clear(rt)
                                 evictions += 1
                             }
@@ -1035,17 +1052,12 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 }
                 chain_ok = false
                 if next != HALT_RIP {
-                    match rt.meta.find_slot(next) {
-                        .Some(s2) => {
-                            let h2 = rt.meta.host_pc(s2)
-                            if h2 != 0 {
-                                chain_ok = true
-                                chain_rip = next
-                                chain_host = h2
-                                chain_slot = s2
-                            }
-                        }
-                        .None => {}
+                    let ct = chain_target(rt, next)
+                    if ct.host != 0 {
+                        chain_ok = true
+                        chain_rip = next
+                        chain_host = ct.host
+                        chain_slot = ct.slot
                     }
                     let _ = rt.ibtc.lookup(next)
                 }
@@ -1136,6 +1148,46 @@ pub fn run_snippet(code: [u8], base_rip: u64, mut cpu: Cpu, max_steps: u64) -> R
     }
 }
 
+@derive(Copy)
+priv struct ChainTarget {
+    host: u64
+    slot: u64
+}
+
+priv fn chain_target(rt: Runtime, rip: u64) -> ChainTarget needs { std.Unsafe } {
+    let idx = (rip ^ (rip >> 12)) & (CHAIN_CACHE_ENTRIES - 1)
+    let e = rt.chain.base + idx * 24
+    if lysis.ffi.raw_read_u64(e) == rip {
+        let h = lysis.ffi.raw_read_u64(e + 8)
+        let sl = lysis.ffi.raw_read_u64(e + 16)
+        if h != 0 && sl != 0 && sl < rt.meta.cap && rt.meta.host_pc(sl) == h {
+            return ChainTarget { host: h, slot: sl }
+        }
+    }
+    match rt.meta.find_slot(rip) {
+        .Some(s) => {
+            let h = rt.meta.host_pc(s)
+            if h != 0 {
+                lysis.ffi.raw_write_u64(e, rip)
+                lysis.ffi.raw_write_u64(e + 8, h)
+                lysis.ffi.raw_write_u64(e + 16, s)
+                ChainTarget { host: h, slot: s }
+            } else {
+                ChainTarget { host: 0, slot: 0 }
+            }
+        }
+        .None => ChainTarget { host: 0, slot: 0 }
+    }
+}
+
+priv fn chain_cache_clear(rt: Runtime) needs { std.Unsafe } {
+    let i: u64 = 0
+    while i < CHAIN_CACHE_ENTRIES {
+        lysis.ffi.raw_write_u64(rt.chain.base + i * 24, 0)
+        i += 1
+    }
+}
+
 /// Run an ELF guest from `cpu.rip()` with syscall dispatch between blocks.
 /// After each block call a non-zero `Cpu` word 22 (`OFF_SYSCALL_PENDING`, set by the
 /// translated `syscall` instruction) is cleared and the syscall is dispatched through
@@ -1221,6 +1273,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                                 let gen = rt.cache.wrap()
                                 let _ = rt.meta.clear_generation(gen.to_u32())
                                 rt.ibtc.clear()
+                                chain_cache_clear(rt)
                                 pending_clear(rt)
                                 evictions += 1
                             }
@@ -1303,17 +1356,12 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                 }
                 chain_ok = false
                 if next != HALT_RIP && running {
-                    match rt.meta.find_slot(next) {
-                        .Some(s2) => {
-                            let h2 = rt.meta.host_pc(s2)
-                            if h2 != 0 {
-                                chain_ok = true
-                                chain_rip = next
-                                chain_host = h2
-                                chain_slot = s2
-                            }
-                        }
-                        .None => {}
+                    let ct = chain_target(rt, next)
+                    if ct.host != 0 {
+                        chain_ok = true
+                        chain_rip = next
+                        chain_host = ct.host
+                        chain_slot = ct.slot
                     }
                     let _ = rt.ibtc.lookup(next)
                 }
