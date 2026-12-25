@@ -5732,11 +5732,21 @@ priv fn cfg_g_write_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
         while i < cnt {
             let n = cfg.blocks[b].insns[i].insn
             mask |= lysis.opt.pass.implicit_writes(n)
-            match lysis.opt.pass.dest_reg(n) {
-                .Some(r) => {
-                    if r < 16 { mask |= 1u64 << r }
+            match n.op {
+                // String ops write rcx/rsi/rdi; cmpxchg8b/16b compare-and-swaps rax:rdx.
+                .Movs | .Stos | .Scas | .Cmps => { mask |= (1u64 << 1) | (1u64 << 6) | (1u64 << 7) }
+                .Cmpxchg8b | .Cmpxchg16b => { mask |= (1u64 << 0) | (1u64 << 1) | (1u64 << 2) | (1u64 << 3) }
+                _ => {}
+            }
+            let k: u64 = 0
+            while k < n.nops.to_u64() {
+                match lysis.opt.ir.op_reg(n.ops[k]) {
+                    .Some(r) => {
+                        if r < 16 { mask |= 1u64 << r }
+                    }
+                    .None => {}
                 }
-                .None => {}
+                k += 1
             }
             i += 1
         }
