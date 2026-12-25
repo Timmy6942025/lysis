@@ -4626,6 +4626,7 @@ priv fn m2_match_block(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64) -> Matmu
     if !saw0 || !saw1 || a0reg == a1reg { return out }
     if acc0 >= 16 || acc1 >= 16 || acc0 == acc1 { return out }
     if a_base >= 16 || a_idx >= 16 || b_base >= 16 { return out }
+    if a_base == b_base || a_base == a_idx || a_idx == b_base { return out }
     if a_scale != 2 { return out }
     if step_idx == 0 || bound == 0 { return out }
     let mask: u64 = 0
@@ -4716,6 +4717,36 @@ priv fn m2_add_off(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: ly
     }
 }
 
+priv fn m2_add_delta(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, delta: u64) {
+    if delta == 0 {
+        return
+    }
+    if delta <= 4095 {
+        lysis.emit.arm64.add_imm_x(mut b, rd, rd, delta)
+    } else if (delta & 4095) == 0 {
+        lysis.emit.arm64.add_imm_x_l12(mut b, rd, rd, delta >> 12)
+    } else {
+        lysis.emit.arm64.add_imm_x_l12(mut b, rd, rd, delta >> 12)
+        lysis.emit.arm64.add_imm_x(mut b, rd, rd, delta & 4095)
+    }
+}
+
+priv fn m2_sub_const(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, off: u64) {
+    if off == 0 {
+        lysis.emit.arm64.mov_reg_x(mut b, rd, rn)
+    } else if off <= 4095 {
+        lysis.emit.arm64.sub_imm_x(mut b, rd, rn, off)
+    } else if (off & 4095) == 0 && (off >> 12) <= 4095 {
+        lysis.emit.arm64.sub_imm_x_l12(mut b, rd, rn, off >> 12)
+    } else if (off >> 12) <= 4095 {
+        lysis.emit.arm64.sub_imm_x_l12(mut b, rd, rn, off >> 12)
+        lysis.emit.arm64.sub_imm_x(mut b, rd, rd, off & 4095)
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, rd, off)
+        lysis.emit.arm64.sub_reg_x(mut b, rd, rn, rd)
+    }
+}
+
 priv fn emit_m2_body(mut b: lysis.emit.CodeBuf, m2: Matmul2) {
     // Migrate any guest-lane partial sums accumulated by a preheader block's copy
     // of the loop body into private 2-lane accumulators.
@@ -4723,35 +4754,87 @@ priv fn emit_m2_body(mut b: lysis.emit.CodeBuf, m2: Matmul2) {
     lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(17), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
     lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
     lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(19), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
+    let a_step = m2.step_idx * 4
+    let post_a = a_step <= 504 && (a_step & 7) == 0
+    // Pre-loop setup, kept off the back-edge: A walks as a post-indexed pointer,
+    // B is biased so its eight row offsets fit single ldr immediates and cheaper
+    // ld1 address adds, and the guest index becomes a countdown counter.
+    if post_a {
+        lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(m2.a_base), rx(m2.a_idx), m2.a_scale)
+    }
+    lysis.emit.arm64.sub_imm_x_l12(mut b, rx(m2.b_base), rx(m2.b_base), 2)
+    lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.bound)
+    lysis.emit.arm64.sub_reg_x(mut b, rx(m2.a_idx), rx(17), rx(m2.a_idx))
     let body_at = b.len()
-    lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(m2.a_base), rx(m2.a_idx), m2.a_scale)
+    if !post_a {
+        lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(m2.a_base), rx(m2.a_idx), m2.a_scale)
+    }
     lysis.emit.arm64.ldp_d(mut b, lysis.emit.arm64.vreg(4), lysis.emit.arm64.vreg(5), rx(16), -16)
-    lysis.emit.arm64.ldp_d(mut b, lysis.emit.arm64.vreg(6), lysis.emit.arm64.vreg(7), rx(16), 0)
-    lysis.emit.arm64.sub_imm_x_l12(mut b, rx(16), rx(m2.b_base), 1)
-    lysis.emit.arm64.sub_imm_x(mut b, rx(16), rx(16), 0xc00)
+    if post_a {
+        lysis.emit.arm64.ldp_d_post(mut b, lysis.emit.arm64.vreg(6), lysis.emit.arm64.vreg(7), rx(16), a_step.to_i64())
+    } else {
+        lysis.emit.arm64.ldp_d(mut b, lysis.emit.arm64.vreg(6), lysis.emit.arm64.vreg(7), rx(16), 0)
+    }
     let k: u64 = 0
     while k < 4 {
         let vt: u64 = 20 + k
-        let o0 = m2.bt[k * 2] * 0x400
-        let o1 = m2.bt[k * 2 + 1] * 0x400
-        lysis.emit.arm64.ldr_s(mut b, lysis.emit.arm64.vreg(vt), rx(16), o0)
-        if o1 == 0 {
-            lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(vt), rx(16))
-        } else {
-            m2_add_off(mut b, rx(17), rx(16), o1.to_i64())
-            lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(vt), rx(17))
-        }
+        let o0 = m2.bt[k * 2] * 0x400 + 0x400
+        lysis.emit.arm64.ldr_s(mut b, lysis.emit.arm64.vreg(vt), rx(m2.b_base), o0)
         k += 1
+    }
+    if post_a {
+        // Visit the four lane-1 rows in offset order across two address registers
+        // (x17 and the loop-dead guest base), so each register steps by 0x1000 once.
+        let used: [bool; 4] = [false; 4]
+        let ord_o: [u64; 4] = [0; 4]
+        let ord_k: [u64; 4] = [0; 4]
+        let sel: u64 = 0
+        while sel < 4 {
+            let best_k: u64 = 0
+            let best_o: u64 = 0xFFFF_FFFF
+            let kk: u64 = 0
+            while kk < 4 {
+                if !used[kk] {
+                    let o = m2.bt[kk * 2 + 1] * 0x400 + 0x400
+                    if o < best_o {
+                        best_o = o
+                        best_k = kk
+                    }
+                }
+                kk += 1
+            }
+            used[best_k] = true
+            ord_o[sel] = best_o
+            ord_k[sel] = best_k
+            sel += 1
+        }
+        m2_add_off(mut b, rx(17), rx(m2.b_base), ord_o[0].to_i64())
+        m2_add_off(mut b, rx(m2.a_base), rx(m2.b_base), ord_o[1].to_i64())
+        lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(20 + ord_k[0]), rx(17))
+        lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(20 + ord_k[1]), rx(m2.a_base))
+        m2_add_delta(mut b, rx(17), ord_o[2] - ord_o[0])
+        m2_add_delta(mut b, rx(m2.a_base), ord_o[3] - ord_o[1])
+        lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(20 + ord_k[2]), rx(17))
+        lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(20 + ord_k[3]), rx(m2.a_base))
+    } else {
+        let k2: u64 = 0
+        while k2 < 4 {
+            let vt: u64 = 20 + k2
+            let o1 = m2.bt[k2 * 2 + 1] * 0x400 + 0x400
+            m2_add_off(mut b, rx(17), rx(m2.b_base), o1.to_i64())
+            lysis.emit.arm64.ld1_s_lane1(mut b, lysis.emit.arm64.vreg(vt), rx(17))
+            k2 += 1
+        }
     }
     lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(4), lysis.emit.arm64.vreg(20))
     lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(17), lysis.emit.arm64.vreg(5), lysis.emit.arm64.vreg(21))
     lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(6), lysis.emit.arm64.vreg(22))
     lysis.emit.arm64.mla_2s(mut b, lysis.emit.arm64.vreg(19), lysis.emit.arm64.vreg(7), lysis.emit.arm64.vreg(23))
     if m2.step_idx <= 4095 {
-        lysis.emit.arm64.add_imm_x(mut b, rx(m2.a_idx), rx(m2.a_idx), m2.step_idx)
+        lysis.emit.arm64.subs_imm_x(mut b, rx(m2.a_idx), rx(m2.a_idx), m2.step_idx)
     } else {
         lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.step_idx)
-        lysis.emit.arm64.add_reg_x(mut b, rx(m2.a_idx), rx(m2.a_idx), rx(17))
+        lysis.emit.arm64.subs_reg_x(mut b, rx(m2.a_idx), rx(m2.a_idx), rx(17))
     }
     if m2.step_b <= 4095 {
         lysis.emit.arm64.add_imm_x(mut b, rx(m2.b_base), rx(m2.b_base), m2.step_b)
@@ -4761,15 +4844,16 @@ priv fn emit_m2_body(mut b: lysis.emit.CodeBuf, m2: Matmul2) {
         lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.step_b)
         lysis.emit.arm64.add_reg_x(mut b, rx(m2.b_base), rx(m2.b_base), rx(17))
     }
-    if m2.bound <= 4095 {
-        lysis.emit.arm64.cmp_imm_x(mut b, rx(m2.a_idx), m2.bound)
-    } else {
-        lysis.emit.arm64.mov_imm_x(mut b, rx(17), m2.bound)
-        lysis.emit.arm64.cmp_reg_x(mut b, rx(m2.a_idx), rx(17))
-    }
     let br_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
     lysis.emit.arm64.b_cond_patch(mut b, br_at, lysis.isa.arm64.Cond.Ne, body_at)
+    // Restore the guest-visible index bound and B base on the loop's fallthrough.
+    lysis.emit.arm64.mov_imm_x(mut b, rx(m2.a_idx), m2.bound)
+    lysis.emit.arm64.add_imm_x_l12(mut b, rx(m2.b_base), rx(m2.b_base), 2)
+    if post_a {
+        // The A pointer finished at a_base + bound * 4; recover the guest base.
+        m2_sub_const(mut b, rx(m2.a_base), rx(16), m2.bound * 4)
+    }
     // Convert the 2-lane accumulators back into the guest's 4-lane layout.
     lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(17))
     lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(19))
