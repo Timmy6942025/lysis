@@ -221,6 +221,14 @@ pub struct WinState {
     nt_tid: u64
     nt_handle: u64
     cur_slot: u64
+    guest_call: u32
+    call_target: u64
+    call_ret: u64
+    call_rsp: u64
+    call_a0: u64
+    call_a1: u64
+    call_a2: u64
+    call_a3: u64
 }
 
 /// Create a zeroed state with no backing memory. Call `init` to allocate the arena.
@@ -304,6 +312,14 @@ pub fn empty_state() -> WinState {
         nt_tid: 0,
         nt_handle: 0,
         cur_slot: 0,
+        guest_call: 0,
+        call_target: 0,
+        call_ret: 0,
+        call_rsp: 0,
+        call_a0: 0,
+        call_a1: 0,
+        call_a2: 0,
+        call_a3: 0,
     }
 }
 

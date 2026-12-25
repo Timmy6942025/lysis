@@ -620,7 +620,7 @@ pub fn export_by_ordinal(base: u64, ed: ExportDir, ordinal: u32) -> ExportTarget
 
 // ---- Resolver table (host API implementations) ----
 
-pub const RESOLVER_CAP: u64 = 768
+pub const RESOLVER_CAP: u64 = 1280
 pub const API_DLL_MAX: u64 = 32
 pub const API_NAME_MAX: u64 = 64
 
@@ -636,7 +636,7 @@ pub struct ApiEntry {
 
 @derive(Copy)
 pub struct Resolver {
-    pub entries: [ApiEntry; 768]
+    pub entries: [ApiEntry; 1280]
     pub count: u64
     pub fallback: u64
 }
@@ -650,7 +650,7 @@ pub fn Resolver.new() -> Resolver {
             name_len: 0
             ordinal: 0
             addr: 0
-        }; 768]
+        }; 1280]
         count: 0
         fallback: 0
     }

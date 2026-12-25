@@ -32,14 +32,7 @@ pub fn message_box_w(st: WinState, text: u64, caption: u64, flags: u32) -> i32 n
 }
 
 /// GetSystemMetrics: SM_CXSCREEN=1024, SM_CYSCREEN=768, otherwise 0.
-pub fn get_system_metrics(st: WinState, index: i32) -> i32 {
-    let _ = st
-    if index == 0 { 1280 } else if index == 1 { 720 } else { 0 }
-}
-
-pub fn get_desktop_window(st: WinState) -> u64 { let _ = st; 0x10001 }
 pub fn get_foreground_window(st: WinState) -> u64 { let _ = st; 0x10001 }
-pub fn get_active_window(st: WinState) -> u64 { let _ = st; 0x10001 }
 pub fn is_window(st: WinState, hwnd: u64) -> u32 { let _ = st; if hwnd == 0x10001 { 1 } else { 0 } }
 pub fn show_window(st: WinState, hwnd: u64, cmd: u32) -> u32 { let _ = st; let _ = hwnd; let _ = cmd; 1 }
 pub fn destroy_window(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
@@ -77,26 +70,10 @@ pub fn dwm_is_composition_enabled(st: WinState, out: u64) -> i32 needs { lysis.f
     0
 }
 
-pub fn get_dpi_for_system(st: WinState) -> u32 { let _ = st; 96 }
-pub fn get_dpi_for_window(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 96 }
 pub fn set_process_dpi_aware(st: WinState) -> u32 { let _ = st; 1 }
-
-/// CreateWindowExA: a Windows GUI window handle backed on macOS by an NSWindow whose content
-/// view is a CAMetalLayer. The host window is created lazily by the Vulkan surface thunk
-/// (`vkCreateWin32SurfaceKHR`), so this only hands out the HWND token.
-pub fn create_window_ex_a(st: WinState, ex_style: u32, class_name: u64, window_name: u64, style: u32, x: i32, y: i32, w: i32, h: i32) -> u64 {
-    let _ = st; let _ = ex_style; let _ = class_name; let _ = window_name; let _ = style
-    let _ = x; let _ = y; let _ = w; let _ = h
-    0x10001
-}
 
 /// ShowWindow: the host NSWindow is ordered front by the Metal layer helper.
 pub fn show_window_ex(st: WinState, hwnd: u64, cmd: u32) -> u32 { let _ = st; let _ = hwnd; let _ = cmd; 1 }
 
 pub fn destroy_window_ex(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
 
-/// PeekMessageA: headless event loop (AppKit events are pumped by the Vulkan present thunk).
-pub fn peek_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_msg: u32, remove: u32) -> u32 {
-    let _ = st; let _ = msg; let _ = hwnd; let _ = min_msg; let _ = max_msg; let _ = remove
-    0
-}

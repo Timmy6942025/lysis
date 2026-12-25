@@ -1,0 +1,734 @@
+/// Win32 input, message queue and window-procedure layer.
+/// The host side (src/ffi/gfx_metal.c) pumps AppKit NSEvents into a fixed Win32 message
+/// ring and tracks key/cursor/capture state; this module implements the user32 exports
+/// (PeekMessageA/GetMessageA/TranslateMessage/DispatchMessageA/PostQuitMessage,
+/// GetAsyncKeyState/GetKeyState, SetCapture/ClipCursor, RegisterClassEx*/CreateWindowEx*,
+/// DefWindowProcA) on top of the `lysis.ffi.WinMem` service.
+namespace lysis.win32
+
+// ---- message ids ----
+pub const WM_NULL: u32 = 0x0000
+pub const WM_CREATE: u32 = 0x0001
+pub const WM_DESTROY: u32 = 0x0002
+pub const WM_MOVE: u32 = 0x0003
+pub const WM_SIZE: u32 = 0x0005
+pub const WM_ACTIVATE: u32 = 0x0006
+pub const WM_SETFOCUS: u32 = 0x0007
+pub const WM_KILLFOCUS: u32 = 0x0008
+pub const WM_PAINT: u32 = 0x000F
+pub const WM_CLOSE: u32 = 0x0010
+pub const WM_QUIT: u32 = 0x0012
+pub const WM_ERASEBKGND: u32 = 0x0014
+pub const WM_SHOWWINDOW: u32 = 0x0018
+pub const WM_SETCURSOR: u32 = 0x0020
+pub const WM_NCCREATE: u32 = 0x0081
+pub const WM_NCCALCSIZE: u32 = 0x0083
+pub const WM_KEYDOWN: u32 = 0x0100
+pub const WM_KEYUP: u32 = 0x0101
+pub const WM_CHAR: u32 = 0x0102
+pub const WM_SYSKEYDOWN: u32 = 0x0104
+pub const WM_SYSKEYUP: u32 = 0x0105
+pub const WM_SYSCHAR: u32 = 0x0106
+pub const WM_TIMER: u32 = 0x0113
+pub const WM_MOUSEMOVE: u32 = 0x0200
+pub const WM_LBUTTONDOWN: u32 = 0x0201
+pub const WM_LBUTTONUP: u32 = 0x0202
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203
+pub const WM_RBUTTONDOWN: u32 = 0x0204
+pub const WM_RBUTTONUP: u32 = 0x0205
+pub const WM_MOUSEWHEEL: u32 = 0x020A
+pub const WM_USER: u32 = 0x0400
+
+// ---- virtual key codes ----
+pub const VK_LBUTTON: u32 = 0x01
+pub const VK_RBUTTON: u32 = 0x02
+pub const VK_CANCEL: u32 = 0x03
+pub const VK_MBUTTON: u32 = 0x04
+pub const VK_BACK: u32 = 0x08
+pub const VK_TAB: u32 = 0x09
+pub const VK_CLEAR: u32 = 0x0C
+pub const VK_RETURN: u32 = 0x0D
+pub const VK_SHIFT: u32 = 0x10
+pub const VK_CONTROL: u32 = 0x11
+pub const VK_MENU: u32 = 0x12
+pub const VK_PAUSE: u32 = 0x13
+pub const VK_CAPITAL: u32 = 0x14
+pub const VK_ESCAPE: u32 = 0x1B
+pub const VK_SPACE: u32 = 0x20
+pub const VK_PRIOR: u32 = 0x21
+pub const VK_NEXT: u32 = 0x22
+pub const VK_END: u32 = 0x23
+pub const VK_HOME: u32 = 0x24
+pub const VK_LEFT: u32 = 0x25
+pub const VK_UP: u32 = 0x26
+pub const VK_RIGHT: u32 = 0x27
+pub const VK_DOWN: u32 = 0x28
+pub const VK_SELECT: u32 = 0x29
+pub const VK_PRINT: u32 = 0x2A
+pub const VK_EXECUTE: u32 = 0x2B
+pub const VK_SNAPSHOT: u32 = 0x2C
+pub const VK_INSERT: u32 = 0x2D
+pub const VK_DELETE: u32 = 0x2E
+pub const VK_HELP: u32 = 0x2F
+pub const VK_LWIN: u32 = 0x5B
+pub const VK_RWIN: u32 = 0x5C
+pub const VK_APPS: u32 = 0x5D
+pub const VK_NUMPAD0: u32 = 0x60
+pub const VK_NUMPAD1: u32 = 0x61
+pub const VK_NUMPAD2: u32 = 0x62
+pub const VK_NUMPAD3: u32 = 0x63
+pub const VK_NUMPAD4: u32 = 0x64
+pub const VK_NUMPAD5: u32 = 0x65
+pub const VK_NUMPAD6: u32 = 0x66
+pub const VK_NUMPAD7: u32 = 0x67
+pub const VK_NUMPAD8: u32 = 0x68
+pub const VK_NUMPAD9: u32 = 0x69
+pub const VK_MULTIPLY: u32 = 0x6A
+pub const VK_ADD: u32 = 0x6B
+pub const VK_SEPARATOR: u32 = 0x6C
+pub const VK_SUBTRACT: u32 = 0x6D
+pub const VK_DECIMAL: u32 = 0x6E
+pub const VK_DIVIDE: u32 = 0x6F
+pub const VK_F1: u32 = 0x70
+pub const VK_F2: u32 = 0x71
+pub const VK_F3: u32 = 0x72
+pub const VK_F4: u32 = 0x73
+pub const VK_F5: u32 = 0x74
+pub const VK_F6: u32 = 0x75
+pub const VK_F7: u32 = 0x76
+pub const VK_F8: u32 = 0x77
+pub const VK_F9: u32 = 0x78
+pub const VK_F10: u32 = 0x79
+pub const VK_F11: u32 = 0x7A
+pub const VK_F12: u32 = 0x7B
+pub const VK_NUMLOCK: u32 = 0x90
+pub const VK_SCROLL: u32 = 0x91
+pub const VK_LSHIFT: u32 = 0xA0
+pub const VK_RSHIFT: u32 = 0xA1
+pub const VK_LCONTROL: u32 = 0xA2
+pub const VK_RCONTROL: u32 = 0xA3
+pub const VK_LMENU: u32 = 0xA4
+pub const VK_RMENU: u32 = 0xA5
+pub const VK_OEM_1: u32 = 0xBA
+pub const VK_OEM_PLUS: u32 = 0xBB
+pub const VK_OEM_COMMA: u32 = 0xBC
+pub const VK_OEM_MINUS: u32 = 0xBD
+pub const VK_OEM_PERIOD: u32 = 0xBE
+pub const VK_OEM_2: u32 = 0xBF
+pub const VK_OEM_3: u32 = 0xC0
+pub const VK_OEM_4: u32 = 0xDB
+pub const VK_OEM_5: u32 = 0xDC
+pub const VK_OEM_6: u32 = 0xDD
+pub const VK_OEM_7: u32 = 0xDE
+pub const VK_OEM_8: u32 = 0xDF
+
+// ---- MSG layout (x64) ----
+pub const MSG_HWND: u64 = 0
+pub const MSG_MESSAGE: u64 = 8
+pub const MSG_WPARAM: u64 = 16
+pub const MSG_LPARAM: u64 = 24
+pub const MSG_TIME: u64 = 32
+pub const MSG_PTX: u64 = 36
+pub const MSG_PTY: u64 = 40
+pub const MSG_SIZE: u64 = 48
+
+/// The single headless window handle handed out by CreateWindowExA/W.
+pub const HWND_MAIN: u64 = 0x10001
+
+
+/// Pump host events and return the first queued message matching the filter, writing it
+/// into `msg` (when non-null) and removing it when `remove` is non-zero.
+pub fn peek_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_msg: u32, remove: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let _ = lysis.ffi.WinMem.pump()
+    let n = lysis.ffi.WinMem.event_count()
+    let i: u32 = 0
+    while i < n {
+        let m = lysis.ffi.WinMem.event_get(i, 0).to_u32()
+        let eh = lysis.ffi.WinMem.event_get(i, 10)
+        let hwnd_ok = hwnd == 0 || eh == hwnd
+        let range_ok = (min_msg == 0 && max_msg == 0) || (m >= min_msg && m <= max_msg)
+        if hwnd_ok && range_ok {
+            if msg != 0 {
+                w64(msg + MSG_HWND, eh)
+                w32(msg + MSG_MESSAGE, m)
+                w32(msg + MSG_MESSAGE + 4, 0)
+                w64(msg + MSG_WPARAM, lysis.ffi.WinMem.event_get(i, 1))
+                w64(msg + MSG_LPARAM, lysis.ffi.WinMem.event_get(i, 2))
+                w32(msg + MSG_TIME, lysis.ffi.WinMem.event_get(i, 3).to_u32())
+                w32(msg + MSG_PTX, lysis.ffi.WinMem.event_get(i, 4).to_u32())
+                w32(msg + MSG_PTY, lysis.ffi.WinMem.event_get(i, 5).to_u32())
+            }
+            if remove != 0 { lysis.ffi.WinMem.event_remove(i) }
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+/// Blocking message retrieval: waits until a message arrives; returns 0 on WM_QUIT.
+pub fn get_message_a(st: WinState, msg: u64, hwnd: u64, min_msg: u32, max_msg: u32) -> i32 needs { lysis.ffi.WinMem } {
+    loop {
+        if peek_message_a(st, msg, hwnd, min_msg, max_msg, 1) != 0 {
+            if msg != 0 && r32(msg + MSG_MESSAGE) == WM_QUIT { return 0 }
+            return 1
+        }
+        if st.terminated != 0 { return 0 }
+        lysis.ffi.WinMem.sleep_ns(1_000_000)
+    }
+}
+
+/// TranslateMessage: turn WM_KEYDOWN/WM_SYSKEYDOWN into a WM_CHAR/WM_SYSCHAR message.
+pub fn translate_message(st: WinState, msg: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if msg == 0 { return 0 }
+    let m = r32(msg + MSG_MESSAGE)
+    if m == WM_KEYDOWN || m == WM_SYSKEYDOWN {
+        let vk = r64(msg + MSG_WPARAM).to_u32()
+        let ch = lysis.ffi.WinMem.key_char(vk)
+        if ch != 0 {
+            let cm = if m == WM_KEYDOWN { WM_CHAR } else { WM_SYSCHAR }
+            lysis.ffi.WinMem.event_push(cm, r64(msg + MSG_HWND), ch.to_u64(), r64(msg + MSG_LPARAM), ch, vk, 0)
+            return 1
+        }
+    }
+    0
+}
+
+/// PostQuitMessage: queue WM_QUIT with `code` as wParam.
+pub fn post_quit_message(st: WinState, code: u32) needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.event_push(WM_QUIT, 0, code.to_u64(), 0, 0, 0, 0)
+}
+
+/// PostMessageA: append a message to the queue.
+pub fn post_message_a(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.event_push(msg, hwnd, wp, lp, 0, 0, 0)
+    1
+}
+
+/// DefWindowProcA: default handling for the messages a game's wndProc leaves to Windows.
+pub fn def_window_proc_a(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = hwnd; let _ = wp; let _ = lp
+    if msg == WM_CLOSE || msg == WM_DESTROY {
+        post_quit_message(st, 0)
+        return 0
+    }
+    if msg == WM_NCCREATE || msg == WM_ERASEBKGND || msg == WM_NCCALCSIZE { return 1 }
+    0
+}
+
+/// SendMessageA: synchronous dispatch is not re-entrant here; handle the default cases.
+pub fn send_message_a(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 needs { lysis.ffi.WinMem } {
+    def_window_proc_a(st, hwnd, msg, wp, lp)
+}
+
+/// DispatchMessageA: hand the message to the window procedure registered for `hwnd`.
+/// The runner performs the guest call (WinState.guest_call) and resumes with its result.
+pub fn dispatch_message_a(mut st: WinState, msg: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if msg == 0 { return 0 }
+    let hwnd = r64(msg + MSG_HWND)
+    let m = r32(msg + MSG_MESSAGE)
+    let wp = r64(msg + MSG_WPARAM)
+    let lp = r64(msg + MSG_LPARAM)
+    let proc = lysis.ffi.WinMem.window_proc(hwnd)
+    if proc == 0 { return def_window_proc_a(st, hwnd, m, wp, lp) }
+    st.guest_call = 1
+    st.call_target = proc
+    st.call_a0 = hwnd
+    st.call_a1 = m.to_u64()
+    st.call_a2 = wp
+    st.call_a3 = lp
+    0
+}
+
+/// RegisterClassExA/W and RegisterClassA/W: remember the class name -> wndProc binding.
+pub fn register_class_ex_a(st: WinState, cls: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if cls == 0 { return 0 }
+    lysis.ffi.WinMem.register_class(r64(cls + 64), 0, r64(cls + 8))
+    1
+}
+
+pub fn register_class_ex_w(st: WinState, cls: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if cls == 0 { return 0 }
+    lysis.ffi.WinMem.register_class(r64(cls + 64), 1, r64(cls + 8))
+    1
+}
+
+pub fn register_class_a(st: WinState, cls: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if cls == 0 { return 0 }
+    lysis.ffi.WinMem.register_class(r64(cls + 64), 0, r64(cls + 8))
+    1
+}
+
+pub fn register_class_w(st: WinState, cls: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if cls == 0 { return 0 }
+    lysis.ffi.WinMem.register_class(r64(cls + 64), 1, r64(cls + 8))
+    1
+}
+
+pub fn unregister_class_a(st: WinState, cls: u64, inst: u64) -> u32 { let _ = st; let _ = cls; let _ = inst; 1 }
+pub fn unregister_class_w(st: WinState, cls: u64, inst: u64) -> u32 { let _ = st; let _ = cls; let _ = inst; 1 }
+
+
+/// CreateWindowExA: bind the class's wndProc to the single headless window and return it.
+pub fn create_window_ex_a(st: WinState, ex_style: u32, class_name: u64, window_name: u64, style: u32, x: i32, y: i32, w: i32, h: i32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = ex_style; let _ = window_name; let _ = style; let _ = x; let _ = y; let _ = w; let _ = h
+    lysis.ffi.WinMem.create_window(class_name, 0)
+    HWND_MAIN
+}
+
+pub fn create_window_ex_w(st: WinState, ex_style: u32, class_name: u64, window_name: u64, style: u32, x: i32, y: i32, w: i32, h: i32) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = ex_style; let _ = window_name; let _ = style; let _ = x; let _ = y; let _ = w; let _ = h
+    lysis.ffi.WinMem.create_window(class_name, 1)
+    HWND_MAIN
+}
+
+pub fn set_window_text_a(st: WinState, hwnd: u64, s: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    lysis.ffi.WinMem.set_title(s, 0)
+    1
+}
+
+pub fn set_window_text_w(st: WinState, hwnd: u64, s: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    lysis.ffi.WinMem.set_title(s, 1)
+    1
+}
+
+// ---- keyboard / mouse state ----
+
+pub fn get_async_key_state(st: WinState, vk: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if vk < 0 || vk > 255 { return 0 }
+    lysis.ffi.WinMem.key_state(vk.to_u32()).to_i32()
+}
+
+pub fn get_key_state(st: WinState, vk: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if vk < 0 || vk > 255 { return 0 }
+    lysis.ffi.WinMem.key_down(vk.to_u32()).to_i32()
+}
+
+pub fn get_keyboard_state(st: WinState, out: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if out != 0 {
+        let i: u32 = 0
+        while i < 256 {
+            w8(out + i.to_u64(), if lysis.ffi.WinMem.key_down(i) != 0 { 0x80 } else { 0 })
+            i += 1
+        }
+    }
+    1
+}
+
+pub fn set_capture(st: WinState, hwnd: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    let prev = lysis.ffi.WinMem.get_capture()
+    lysis.ffi.WinMem.set_capture(hwnd)
+    prev
+}
+
+pub fn release_capture(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.set_capture(0)
+    1
+}
+
+pub fn get_capture(st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.get_capture()
+}
+
+pub fn clip_cursor(st: WinState, rect: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if rect == 0 {
+        lysis.ffi.WinMem.clip_cursor(0, 0, 0, 0, 0)
+    } else {
+        lysis.ffi.WinMem.clip_cursor(r32(rect).to_i32(), r32(rect + 4).to_i32(), r32(rect + 8).to_i32(), r32(rect + 12).to_i32(), 1)
+    }
+    1
+}
+
+pub fn get_clip_cursor(st: WinState, rect: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if rect != 0 {
+        w32(rect, lysis.ffi.WinMem.clip_get(0).to_u32())
+        w32(rect + 4, lysis.ffi.WinMem.clip_get(1).to_u32())
+        w32(rect + 8, lysis.ffi.WinMem.clip_get(2).to_u32())
+        w32(rect + 12, lysis.ffi.WinMem.clip_get(3).to_u32())
+    }
+    if lysis.ffi.WinMem.clip_on() != 0 { 1 } else { 0 }
+}
+
+pub fn set_cursor_pos(st: WinState, x: i32, y: i32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.set_cursor(x, y)
+    1
+}
+
+pub fn set_cursor(st: WinState, hcur: u64) -> u64 { let _ = st; let _ = hcur; 0 }
+pub fn load_cursor_a(st: WinState, inst: u64, name: u64) -> u64 { let _ = st; let _ = inst; let _ = name; 0x40001 }
+pub fn load_cursor_w(st: WinState, inst: u64, name: u64) -> u64 { let _ = st; let _ = inst; let _ = name; 0x40001 }
+pub fn load_icon_a(st: WinState, inst: u64, name: u64) -> u64 { let _ = st; let _ = inst; let _ = name; 0x40002 }
+pub fn load_icon_w(st: WinState, inst: u64, name: u64) -> u64 { let _ = st; let _ = inst; let _ = name; 0x40002 }
+
+
+pub fn get_system_metrics(st: WinState, index: i32) -> i32 {
+    let _ = st
+    if index == 0 { 1280 }
+    else if index == 1 { 720 }
+    else if index == 2 || index == 3 { 17 }
+    else if index == 4 { 23 }
+    else if index == 5 || index == 6 || index == 7 || index == 8 || index == 9 { 1 }
+    else if index == 10 { 17 }
+    else if index == 11 || index == 12 || index == 13 || index == 14 { 32 }
+    else if index == 15 { 19 }
+    else if index == 16 { 8 }
+    else if index == 17 { 31 }
+    else if index == 19 || index == 36 || index == 53 || index == 70 || index == 87 { 1 }
+    else if index == 88 { 1280 }
+    else if index == 89 { 720 }
+    else { 0 }
+}
+
+pub fn get_active_window(st: WinState) -> u64 { let _ = st; HWND_MAIN }
+pub fn get_desktop_window(st: WinState) -> u64 { let _ = st; HWND_MAIN }
+pub fn get_dpi_for_system(st: WinState) -> u32 { let _ = st; 96 }
+pub fn get_dpi_for_window(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 96 }
+
+pub fn get_focus(st: WinState) -> u64 { let _ = st; HWND_MAIN }
+pub fn set_focus(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; HWND_MAIN }
+pub fn set_active_window(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; HWND_MAIN }
+pub fn bring_window_to_top(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn is_window_enabled(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn enable_window(st: WinState, hwnd: u64, enable: u32) -> u32 { let _ = st; let _ = hwnd; let _ = enable; 1 }
+pub fn is_iconic(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 0 }
+pub fn is_zoomed(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 0 }
+pub fn is_window_unicode(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 0 }
+pub fn update_window(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn invalidate_rect(st: WinState, hwnd: u64, rect: u64, erase: u32) -> u32 { let _ = st; let _ = hwnd; let _ = rect; let _ = erase; 1 }
+pub fn validate_rect(st: WinState, hwnd: u64, rect: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rect; 1 }
+pub fn begin_paint(st: WinState, hwnd: u64, ps: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if ps != 0 { w64(ps, 0x30001); w32(ps + 8, 0); w32(ps + 12, 0); w32(ps + 16, 0); w32(ps + 20, 0); w32(ps + 24, 0); w32(ps + 28, 0) }
+    let _ = hwnd
+    0x30001
+}
+pub fn end_paint(st: WinState, hwnd: u64, ps: u64) -> u32 { let _ = st; let _ = hwnd; let _ = ps; 1 }
+pub fn get_window_dc(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0x30001 }
+pub fn get_dc_ex(st: WinState, hwnd: u64, clip: u64, flags: u32) -> u64 { let _ = st; let _ = hwnd; let _ = clip; let _ = flags; 0x30001 }
+pub fn redraw_window(st: WinState, hwnd: u64, update: u64, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = update; let _ = flags; 1 }
+pub fn lock_window_update(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn print_window(st: WinState, hwnd: u64, hdc: u64, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = hdc; let _ = flags; 1 }
+pub fn set_window_pos(st: WinState, hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = after; let _ = x; let _ = y; let _ = cx; let _ = cy; let _ = flags; 1 }
+pub fn move_window(st: WinState, hwnd: u64, x: i32, y: i32, w: i32, h: i32, repaint: u32) -> u32 { let _ = st; let _ = hwnd; let _ = x; let _ = y; let _ = w; let _ = h; let _ = repaint; 1 }
+pub fn show_window_async(st: WinState, hwnd: u64, cmd: u32) -> u32 { let _ = st; let _ = hwnd; let _ = cmd; 1 }
+pub fn get_top_window(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0 }
+pub fn get_window(st: WinState, hwnd: u64, cmd: u32) -> u64 { let _ = st; let _ = hwnd; let _ = cmd; 0 }
+pub fn get_parent(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0 }
+pub fn get_ancestor(st: WinState, hwnd: u64, flags: u32) -> u64 { let _ = st; let _ = hwnd; let _ = flags; 0 }
+pub fn get_shell_window(st: WinState) -> u64 { let _ = st; HWND_MAIN }
+pub fn find_window_a(st: WinState, cls: u64, title: u64) -> u64 { let _ = st; let _ = cls; let _ = title; HWND_MAIN }
+pub fn find_window_w(st: WinState, cls: u64, title: u64) -> u64 { let _ = st; let _ = cls; let _ = title; HWND_MAIN }
+pub fn enum_windows(st: WinState, cb: u64, lp: u64) -> u32 { let _ = st; let _ = cb; let _ = lp; 1 }
+pub fn get_window_text_a(st: WinState, hwnd: u64, buf: u64, max: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if buf != 0 && max > 0 { w8(buf, 0) }
+    0
+}
+pub fn get_window_text_w(st: WinState, hwnd: u64, buf: u64, max: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if buf != 0 && max > 0 { w16(buf, 0) }
+    0
+}
+pub fn get_class_name_a(st: WinState, hwnd: u64, buf: u64, max: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if buf != 0 && max > 0 { w8(buf, 0) }
+    0
+}
+pub fn get_class_name_w(st: WinState, hwnd: u64, buf: u64, max: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if buf != 0 && max > 0 { w16(buf, 0) }
+    0
+}
+pub fn get_window_placement(st: WinState, hwnd: u64, wp: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if wp != 0 { fill(wp, 0, 44); w32(wp, 44); w32(wp + 8, 1) }
+    1
+}
+pub fn set_window_placement(st: WinState, hwnd: u64, wp: u64) -> u32 { let _ = st; let _ = hwnd; let _ = wp; 1 }
+pub fn get_window_info(st: WinState, hwnd: u64, wi: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = hwnd
+    if wi != 0 { fill(wi, 0, 60); w32(wi, 60) }
+    1
+}
+pub fn get_class_info_ex_a(st: WinState, inst: u64, cls: u64, out: u64) -> u32 { let _ = st; let _ = inst; let _ = cls; let _ = out; 0 }
+pub fn get_class_info_ex_w(st: WinState, inst: u64, cls: u64, out: u64) -> u32 { let _ = st; let _ = inst; let _ = cls; let _ = out; 0 }
+pub fn get_class_info_a(st: WinState, inst: u64, cls: u64, out: u64) -> u32 { let _ = st; let _ = inst; let _ = cls; let _ = out; 0 }
+pub fn get_class_info_w(st: WinState, inst: u64, cls: u64, out: u64) -> u32 { let _ = st; let _ = inst; let _ = cls; let _ = out; 0 }
+pub fn get_class_long_a(st: WinState, cls: u64, index: i32) -> u64 { let _ = st; let _ = cls; let _ = index; 0 }
+pub fn set_class_long_a(st: WinState, cls: u64, index: i32, val: u64) -> u64 { let _ = st; let _ = cls; let _ = index; let _ = val; 0 }
+pub fn get_class_long_ptr_a(st: WinState, cls: u64, index: i32) -> u64 { let _ = st; let _ = cls; let _ = index; 0 }
+pub fn set_class_long_ptr_a(st: WinState, cls: u64, index: i32, val: u64) -> u64 { let _ = st; let _ = cls; let _ = index; let _ = val; 0 }
+pub fn get_window_long_a(st: WinState, hwnd: u64, index: i32) -> u64 { let _ = st; let _ = hwnd; let _ = index; 0 }
+pub fn set_window_long_a(st: WinState, hwnd: u64, index: i32, val: u64) -> u64 { let _ = st; let _ = hwnd; let _ = index; let _ = val; 0 }
+pub fn get_window_long_w(st: WinState, hwnd: u64, index: i32) -> u64 { let _ = st; let _ = hwnd; let _ = index; 0 }
+pub fn set_window_long_w(st: WinState, hwnd: u64, index: i32, val: u64) -> u64 { let _ = st; let _ = hwnd; let _ = index; let _ = val; 0 }
+pub fn get_message_pos(st: WinState) -> u32 { let _ = st; 0 }
+pub fn get_message_time(st: WinState) -> u32 { let _ = st; 0 }
+pub fn get_message_extra_info(st: WinState) -> u64 { let _ = st; 0 }
+pub fn set_message_extra_info(st: WinState, v: u64) -> u64 { let _ = st; let _ = v; 0 }
+pub fn get_queue_status(st: WinState, flags: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = flags
+    let _ = lysis.ffi.WinMem.pump()
+    if lysis.ffi.WinMem.event_count() > 0 { 0x0001 } else { 0 }
+}
+pub fn get_input_state(st: WinState) -> u32 { let _ = st; 0 }
+pub fn wait_message(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.sleep_ns(1_000_000)
+    1
+}
+pub fn msg_wait_for_multiple_objects(st: WinState, count: u32, handles: u64, ms: u32, wake: u32) -> u32 {
+    let _ = st; let _ = count; let _ = handles; let _ = ms; let _ = wake
+    0
+}
+pub fn get_last_input_info(st: WinState, lii: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if lii != 0 { fill(lii, 0, 8); w32(lii, 8) }
+    1
+}
+pub fn set_timer(st: WinState, hwnd: u64, id: u64, ms: u32, proc: u64) -> u64 { let _ = st; let _ = hwnd; let _ = id; let _ = ms; let _ = proc; 1 }
+pub fn kill_timer(st: WinState, hwnd: u64, id: u64) -> u32 { let _ = st; let _ = hwnd; let _ = id; 1 }
+pub fn map_virtual_key_a(st: WinState, code: u32, map_type: u32) -> u32 {
+    let _ = st
+    if map_type == 0 { code & 0xff } else if map_type == 2 { code & 0xff } else { 0 }
+}
+pub fn map_virtual_key_w(st: WinState, code: u32, map_type: u32) -> u32 { map_virtual_key_a(st, code, map_type) }
+pub fn get_key_name_text_a(st: WinState, lparam: i32, buf: u64, size: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if buf != 0 && size > 0 { w8(buf, 0) }
+    0
+}
+pub fn get_key_name_text_w(st: WinState, lparam: i32, buf: u64, size: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if buf != 0 && size > 0 { w16(buf, 0) }
+    0
+}
+pub fn get_keyboard_layout(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0x04090409 }
+pub fn get_keyboard_type(st: WinState, typ: i32) -> i32 { let _ = st; let _ = typ; 4 }
+pub fn get_cursor_info(st: WinState, ci: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if ci != 0 { fill(ci, 0, 20); w32(ci, 20); w32(ci + 4, 1); w32(ci + 8, lysis.ffi.WinMem.cursor_x().to_u32()); w32(ci + 12, lysis.ffi.WinMem.cursor_y().to_u32()) }
+    1
+}
+pub fn get_cursor(st: WinState) -> u64 { let _ = st; 0x40001 }
+pub fn set_system_cursor(st: WinState, id: u32, hcur: u64) -> u32 { let _ = st; let _ = id; let _ = hcur; 1 }
+pub fn swap_mouse_button(st: WinState, swap: u32) -> u32 { let _ = st; let _ = swap; 0 }
+pub fn get_double_click_time(st: WinState) -> u32 { let _ = st; 500 }
+pub fn set_double_click_time(st: WinState, ms: u32) -> u32 { let _ = st; let _ = ms; 1 }
+pub fn track_mouse_event(st: WinState, flags: u32, hwnd: u64, tme: u64) -> u32 { let _ = st; let _ = flags; let _ = hwnd; let _ = tme; 1 }
+pub fn get_icon_info(st: WinState, hicon: u64, info: u64) -> u32 { let _ = st; let _ = hicon; let _ = info; 0 }
+pub fn create_cursor(st: WinState, inst: u64, x: i32, y: i32, w: i32, h: i32, plane: u64, bits: u64) -> u64 { let _ = st; let _ = inst; let _ = x; let _ = y; let _ = w; let _ = h; let _ = plane; let _ = bits; 0x40001 }
+pub fn destroy_cursor(st: WinState, h: u64) -> u32 { let _ = st; let _ = h; 1 }
+pub fn copy_icon(st: WinState, h: u64) -> u64 { let _ = st; let _ = h; h }
+pub fn draw_icon(st: WinState, hdc: u64, x: i32, y: i32, hicon: u64) -> u32 { let _ = st; let _ = hdc; let _ = x; let _ = y; let _ = hicon; 1 }
+pub fn draw_icon_ex(st: WinState, hdc: u64, x: i32, y: i32, w: i32, h: i32, hicon: u64, istep: u32, flicker: u32, brush: u64) -> u32 { let _ = st; let _ = hdc; let _ = x; let _ = y; let _ = w; let _ = h; let _ = hicon; let _ = istep; let _ = flicker; let _ = brush; 1 }
+pub fn get_menu(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0 }
+pub fn get_system_menu(st: WinState, hwnd: u64, revert: u32) -> u64 { let _ = st; let _ = hwnd; let _ = revert; 0 }
+pub fn get_window_rgn(st: WinState, hwnd: u64, rgn: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rgn; 1 }
+pub fn set_window_rgn(st: WinState, hwnd: u64, rgn: u64, redraw: u32) -> u32 { let _ = st; let _ = hwnd; let _ = rgn; let _ = redraw; 1 }
+pub fn get_update_rect(st: WinState, hwnd: u64, rect: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rect; 0 }
+pub fn get_update_rgn(st: WinState, hwnd: u64, rgn: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rgn; 0 }
+pub fn set_layered_window_attributes(st: WinState, hwnd: u64, crkey: u32, alpha: u8, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = crkey; let _ = alpha; let _ = flags; 1 }
+pub fn update_layered_window(st: WinState, hwnd: u64, hdc: u64, pt: u64, size: u64, hdcsrc: u64, src: u64, crkey: u32, alpha: u8, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = hdc; let _ = pt; let _ = size; let _ = hdcsrc; let _ = src; let _ = crkey; let _ = alpha; let _ = flags; 1 }
+pub fn get_layered_window_attributes(st: WinState, hwnd: u64, crkey: u64, alpha: u64, flags: u64) -> u32 { let _ = st; let _ = hwnd; let _ = crkey; let _ = alpha; let _ = flags; 0 }
+pub fn set_window_display_affinity(st: WinState, hwnd: u64, aff: u32) -> u32 { let _ = st; let _ = hwnd; let _ = aff; 1 }
+pub fn get_window_display_affinity(st: WinState, hwnd: u64, aff: u64) -> u32 { let _ = st; let _ = hwnd; let _ = aff; 1 }
+pub fn is_hung_app_window(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 0 }
+pub fn is_gui_thread(st: WinState, tid: u32) -> u32 { let _ = st; let _ = tid; 1 }
+pub fn get_gui_resources(st: WinState, h: u64, flags: u32) -> u32 { let _ = st; let _ = h; let _ = flags; 0 }
+pub fn get_process_window_station(st: WinState) -> u64 { let _ = st; 0x50001 }
+pub fn get_thread_desktop(st: WinState, tid: u32) -> u64 { let _ = st; let _ = tid; 0x50002 }
+pub fn set_thread_desktop(st: WinState, desk: u64) -> u32 { let _ = st; let _ = desk; 1 }
+pub fn is_theme_active(st: WinState) -> u32 { let _ = st; 0 }
+pub fn is_app_themed(st: WinState) -> u32 { let _ = st; 0 }
+pub fn open_theme_data(st: WinState, hwnd: u64, cls: u64) -> u64 { let _ = st; let _ = hwnd; let _ = cls; 0 }
+pub fn close_theme_data(st: WinState, h: u64) -> u32 { let _ = st; let _ = h; 1 }
+pub fn get_window_theme(st: WinState, hwnd: u64, cls: u64) -> u64 { let _ = st; let _ = hwnd; let _ = cls; 0 }
+pub fn set_window_theme(st: WinState, hwnd: u64, cls: u64, theme: u64) -> u32 { let _ = st; let _ = hwnd; let _ = cls; let _ = theme; 1 }
+pub fn set_process_dpi_awareness_context(st: WinState, ctx: u64) -> u32 { let _ = st; let _ = ctx; 1 }
+pub fn get_dpi_for_monitor(st: WinState, mon: u64, typ: u32, x: u64, y: u64) -> i32 { let _ = st; let _ = mon; let _ = typ; let _ = x; let _ = y; 0 }
+pub fn get_caret_blink_time(st: WinState) -> u32 { let _ = st; 500 }
+pub fn get_caret_pos(st: WinState, pt: u64) -> u32 needs { lysis.ffi.WinMem } { let _ = st; if pt != 0 { w32(pt, 0); w32(pt + 4, 0) }; 1 }
+pub fn set_caret_pos(st: WinState, x: i32, y: i32) -> u32 { let _ = st; let _ = x; let _ = y; 1 }
+pub fn create_caret(st: WinState, hwnd: u64, w: i32, h: i32) -> u32 { let _ = st; let _ = hwnd; let _ = w; let _ = h; 1 }
+pub fn destroy_caret(st: WinState) -> u32 { let _ = st; 1 }
+pub fn show_caret(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn hide_caret(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn get_title_bar_info(st: WinState, hwnd: u64, info: u64) -> u32 { let _ = st; let _ = hwnd; let _ = info; 0 }
+pub fn get_scroll_bar_info(st: WinState, hwnd: u64, id: i32, info: u64) -> u32 { let _ = st; let _ = hwnd; let _ = id; let _ = info; 0 }
+pub fn get_combo_box_info(st: WinState, hwnd: u64, info: u64) -> u32 { let _ = st; let _ = hwnd; let _ = info; 0 }
+pub fn get_list_box_info(st: WinState, hwnd: u64, info: u64) -> u32 { let _ = st; let _ = hwnd; let _ = info; 0 }
+pub fn get_menu_bar_info(st: WinState, hwnd: u64, info: u64) -> u32 { let _ = st; let _ = hwnd; let _ = info; 0 }
+pub fn get_window_module_file_name_a(st: WinState, hwnd: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } { let _ = st; let _ = hwnd; if buf != 0 && size > 0 { w8(buf, 0) }; 0 }
+pub fn real_get_window_class_a(st: WinState, hwnd: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } { let _ = st; let _ = hwnd; if buf != 0 && size > 0 { w8(buf, 0) }; 0 }
+pub fn get_window_text_length_a(st: WinState, hwnd: u64) -> i32 { let _ = st; let _ = hwnd; 0 }
+pub fn get_window_text_length_w(st: WinState, hwnd: u64) -> i32 { let _ = st; let _ = hwnd; 0 }
+pub fn internal_get_window_text(st: WinState, hwnd: u64, buf: u64, max: i32) -> i32 needs { lysis.ffi.WinMem } { let _ = st; let _ = hwnd; if buf != 0 && max > 0 { w16(buf, 0) }; 0 }
+pub fn allow_set_foreground_window(st: WinState, pid: u32) -> u32 { let _ = st; let _ = pid; 1 }
+pub fn lock_set_foreground_window(st: WinState, lock: u32) -> u32 { let _ = st; let _ = lock; 1 }
+pub fn flash_window(st: WinState, hwnd: u64, invert: u32) -> u32 { let _ = st; let _ = hwnd; let _ = invert; 1 }
+pub fn flash_window_ex(st: WinState, fwi: u64) -> u32 { let _ = st; let _ = fwi; 1 }
+pub fn animate_window(st: WinState, hwnd: u64, time: u32, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = time; let _ = flags; 1 }
+pub fn is_window_in_destroy(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 0 }
+pub fn ghost_window_from_hung_window(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0 }
+pub fn hung_window_from_ghost_window(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0 }
+pub fn get_window_rgn_box(st: WinState, hwnd: u64, rect: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rect; 0 }
+pub fn exclude_update_rgn(st: WinState, hwnd: u64, rgn: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rgn; 0 }
+pub fn invalidate_rgn(st: WinState, hwnd: u64, rgn: u64, erase: u32) -> u32 { let _ = st; let _ = hwnd; let _ = rgn; let _ = erase; 1 }
+pub fn validate_rgn(st: WinState, hwnd: u64, rgn: u64) -> u32 { let _ = st; let _ = hwnd; let _ = rgn; 1 }
+pub fn scroll_window(st: WinState, hwnd: u64, dx: i32, dy: i32) -> u32 { let _ = st; let _ = hwnd; let _ = dx; let _ = dy; 1 }
+pub fn scroll_window_ex(st: WinState, hwnd: u64, dx: i32, dy: i32, rect: u64, clip: u64, flags: u32) -> u32 { let _ = st; let _ = hwnd; let _ = dx; let _ = dy; let _ = rect; let _ = clip; let _ = flags; 1 }
+pub fn set_scroll_info(st: WinState, hwnd: u64, bar: i32, si: u64, redraw: u32) -> u32 { let _ = st; let _ = hwnd; let _ = bar; let _ = si; let _ = redraw; 1 }
+pub fn get_scroll_info(st: WinState, hwnd: u64, bar: i32, si: u64) -> u32 { let _ = st; let _ = hwnd; let _ = bar; let _ = si; 0 }
+pub fn show_scroll_bar(st: WinState, hwnd: u64, bar: i32, show: u32) -> u32 { let _ = st; let _ = hwnd; let _ = bar; let _ = show; 1 }
+pub fn enable_scroll_bar(st: WinState, hwnd: u64, bar: i32, enable: u32) -> u32 { let _ = st; let _ = hwnd; let _ = bar; let _ = enable; 1 }
+pub fn set_scroll_pos(st: WinState, hwnd: u64, bar: i32, pos: i32) -> i32 { let _ = st; let _ = hwnd; let _ = bar; let _ = pos; 0 }
+pub fn get_scroll_pos(st: WinState, hwnd: u64, bar: i32) -> i32 { let _ = st; let _ = hwnd; let _ = bar; 0 }
+pub fn set_scroll_range(st: WinState, hwnd: u64, bar: i32, min: i32, max: i32, redraw: u32) -> u32 { let _ = st; let _ = hwnd; let _ = bar; let _ = min; let _ = max; let _ = redraw; 1 }
+pub fn get_scroll_range(st: WinState, hwnd: u64, bar: i32, min: u64, max: u64) -> u32 { let _ = st; let _ = hwnd; let _ = bar; let _ = min; let _ = max; 0 }
+pub fn begin_defer_window_pos(st: WinState, n: i32) -> u64 { let _ = st; let _ = n; 0 }
+pub fn defer_window_pos(st: WinState, hdwp: u64, hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u64 { let _ = st; let _ = hdwp; let _ = hwnd; let _ = after; let _ = x; let _ = y; let _ = cx; let _ = cy; let _ = flags; 0 }
+pub fn end_defer_window_pos(st: WinState, hdwp: u64) -> u32 { let _ = st; let _ = hdwp; 1 }
+pub fn adjust_window_rect_ex_for_dpi(st: WinState, rect: u64, style: u32, ex_style: u32, menu: u32, dpi: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = style; let _ = ex_style; let _ = menu; let _ = dpi
+    if rect != 0 {
+        w32(rect, (r32(rect).to_i32() - 8).to_u32())
+        w32(rect + 4, (r32(rect + 4).to_i32() - 31).to_u32())
+        w32(rect + 8, (r32(rect + 8).to_i32() + 8).to_u32())
+        w32(rect + 12, (r32(rect + 12).to_i32() + 8).to_u32())
+    }
+    1
+}
+pub fn map_window_points(st: WinState, from: u64, to: u64, pts: u64, count: u32) -> i32 { let _ = st; let _ = from; let _ = to; let _ = pts; let _ = count; 0 }
+pub fn window_from_point(st: WinState, pt: u64) -> u64 { let _ = st; let _ = pt; HWND_MAIN }
+pub fn child_window_from_point(st: WinState, parent: u64, pt: u64) -> u64 { let _ = st; let _ = parent; let _ = pt; 0 }
+pub fn child_window_from_point_ex(st: WinState, parent: u64, pt: u64, skip: u32) -> u64 { let _ = st; let _ = parent; let _ = pt; let _ = skip; 0 }
+pub fn real_child_window_from_point(st: WinState, parent: u64, pt: u64) -> u64 { let _ = st; let _ = parent; let _ = pt; 0 }
+pub fn window_from_dc(st: WinState, hdc: u64) -> u64 { let _ = st; let _ = hdc; HWND_MAIN }
+pub fn enum_child_windows(st: WinState, parent: u64, cb: u64, lp: u64) -> u32 { let _ = st; let _ = parent; let _ = cb; let _ = lp; 1 }
+pub fn enum_thread_windows(st: WinState, tid: u32, cb: u64, lp: u64) -> u32 { let _ = st; let _ = tid; let _ = cb; let _ = lp; 1 }
+pub fn message_box_ex_a(st: WinState, hwnd: u64, text: u64, caption: u64, typ: u32, lang: u16) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = hwnd; let _ = lang
+    message_box_a(st, text, caption, typ)
+}
+pub fn message_beep(st: WinState, typ: u32) -> u32 { let _ = st; let _ = typ; 1 }
+pub fn post_thread_message_a(st: WinState, tid: u32, msg: u32, wp: u64, lp: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = tid
+    lysis.ffi.WinMem.event_push(msg, 0, wp, lp, 0, 0, 0)
+    1
+}
+pub fn post_thread_message_w(st: WinState, tid: u32, msg: u32, wp: u64, lp: u64) -> u32 needs { lysis.ffi.WinMem } {
+    post_thread_message_a(st, tid, msg, wp, lp)
+}
+pub fn send_message_timeout_a(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64, flags: u32, timeout: u32, result: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = flags; let _ = timeout
+    let r = send_message_a(st, hwnd, msg, wp, lp)
+    if result != 0 { w64(result, r) }
+    1
+}
+pub fn send_message_timeout_w(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64, flags: u32, timeout: u32, result: u64) -> u64 needs { lysis.ffi.WinMem } {
+    send_message_timeout_a(st, hwnd, msg, wp, lp, flags, timeout, result)
+}
+pub fn send_notify_message_a(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = send_message_a(st, hwnd, msg, wp, lp)
+    1
+}
+pub fn send_notify_message_w(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64) -> u32 needs { lysis.ffi.WinMem } {
+    send_notify_message_a(st, hwnd, msg, wp, lp)
+}
+pub fn send_message_callback_a(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64, cb: u64, data: u64) -> u32 { let _ = st; let _ = hwnd; let _ = msg; let _ = wp; let _ = lp; let _ = cb; let _ = data; 1 }
+pub fn send_message_callback_w(st: WinState, hwnd: u64, msg: u32, wp: u64, lp: u64, cb: u64, data: u64) -> u32 { let _ = st; let _ = hwnd; let _ = msg; let _ = wp; let _ = lp; let _ = cb; let _ = data; 1 }
+pub fn broadcast_system_message_a(st: WinState, flags: u32, recip: u32, msg: u32, wp: u64, lp: u64) -> i32 { let _ = st; let _ = flags; let _ = recip; let _ = msg; let _ = wp; let _ = lp; 1 }
+pub fn broadcast_system_message_w(st: WinState, flags: u32, recip: u32, msg: u32, wp: u64, lp: u64) -> i32 { let _ = st; let _ = flags; let _ = recip; let _ = msg; let _ = wp; let _ = lp; 1 }
+pub fn register_window_message_a(st: WinState, name: u64) -> u32 { let _ = st; let _ = name; 0xC000 }
+pub fn register_window_message_w(st: WinState, name: u64) -> u32 { let _ = st; let _ = name; 0xC001 }
+pub fn reply_message(st: WinState, result: u64) -> u32 { let _ = st; let _ = result; 1 }
+pub fn in_send_message(st: WinState) -> u32 { let _ = st; 0 }
+pub fn in_send_message_ex(st: WinState, flags: u32) -> u32 { let _ = st; let _ = flags; 0 }
+pub fn map_virtual_key_ex_a(st: WinState, code: u32, map_type: u32, lang: u64) -> u32 { let _ = lang; map_virtual_key_a(st, code, map_type) }
+pub fn map_virtual_key_ex_w(st: WinState, code: u32, map_type: u32, lang: u64) -> u32 { let _ = lang; map_virtual_key_a(st, code, map_type) }
+pub fn vk_key_scan_a(st: WinState, ch: u32) -> i32 { let _ = st; let _ = ch; -1 }
+pub fn vk_key_scan_w(st: WinState, ch: u32) -> i32 { let _ = st; let _ = ch; -1 }
+pub fn vk_key_scan_ex_a(st: WinState, ch: u32, lang: u64) -> i32 { let _ = st; let _ = ch; let _ = lang; -1 }
+pub fn vk_key_scan_ex_w(st: WinState, ch: u32, lang: u64) -> i32 { let _ = st; let _ = ch; let _ = lang; -1 }
+pub fn to_ascii(st: WinState, vk: u32, scan: u32, key_state: u64, out: u64, cmd: u32) -> i32 { let _ = st; let _ = vk; let _ = scan; let _ = key_state; let _ = out; let _ = cmd; 0 }
+pub fn to_ascii_ex(st: WinState, vk: u32, scan: u32, key_state: u64, out: u64, cmd: u32, lang: u64) -> i32 { let _ = st; let _ = vk; let _ = scan; let _ = key_state; let _ = out; let _ = cmd; let _ = lang; 0 }
+pub fn to_unicode(st: WinState, vk: u32, scan: u32, key_state: u64, out: u64, size: i32, flags: u32) -> i32 { let _ = st; let _ = vk; let _ = scan; let _ = key_state; let _ = out; let _ = size; let _ = flags; 0 }
+pub fn to_unicode_ex(st: WinState, vk: u32, scan: u32, key_state: u64, out: u64, size: i32, flags: u32, lang: u64) -> i32 { let _ = st; let _ = vk; let _ = scan; let _ = key_state; let _ = out; let _ = size; let _ = flags; let _ = lang; 0 }
+pub fn oem_key_scan(st: WinState, ch: u32) -> u32 { let _ = st; let _ = ch; 0 }
+pub fn get_keyboard_layout_list(st: WinState, n: i32, out: u64) -> i32 { let _ = st; let _ = n; let _ = out; 0 }
+pub fn get_keyboard_layout_name_a(st: WinState, buf: u64) -> u32 needs { lysis.ffi.WinMem } { let _ = st; if buf != 0 { w8(buf, 0) }; 0 }
+pub fn get_keyboard_layout_name_w(st: WinState, buf: u64) -> u32 needs { lysis.ffi.WinMem } { let _ = st; if buf != 0 { w16(buf, 0) }; 0 }
+pub fn load_keyboard_layout_a(st: WinState, id: u64, flags: u32) -> u64 { let _ = st; let _ = id; let _ = flags; 0x04090409 }
+pub fn load_keyboard_layout_w(st: WinState, id: u64, flags: u32) -> u64 { let _ = st; let _ = id; let _ = flags; 0x04090409 }
+pub fn activate_keyboard_layout(st: WinState, id: u64, flags: u32) -> u64 { let _ = st; let _ = id; let _ = flags; 0x04090409 }
+pub fn unload_keyboard_layout(st: WinState, id: u64) -> u32 { let _ = st; let _ = id; 1 }
+pub fn set_windows_hook_ex_a(st: WinState, id: i32, proc: u64, mod: u64, tid: u32) -> u64 { let _ = st; let _ = id; let _ = proc; let _ = mod; let _ = tid; 0 }
+pub fn set_windows_hook_ex_w(st: WinState, id: i32, proc: u64, mod: u64, tid: u32) -> u64 { let _ = st; let _ = id; let _ = proc; let _ = mod; let _ = tid; 0 }
+pub fn unhook_windows_hook_ex(st: WinState, hook: u64) -> u32 { let _ = st; let _ = hook; 1 }
+pub fn call_next_hook_ex(st: WinState, hook: u64, code: i32, wp: u64, lp: u64) -> u64 { let _ = st; let _ = hook; let _ = code; let _ = wp; let _ = lp; 0 }
+pub fn set_win_event_hook(st: WinState, min: u32, max: u32, proc: u64, pid: u32, tid: u32, flags: u32) -> u64 { let _ = st; let _ = min; let _ = max; let _ = proc; let _ = pid; let _ = tid; let _ = flags; 0 }
+pub fn unhook_win_event(st: WinState, hook: u64) -> u32 { let _ = st; let _ = hook; 1 }
+pub fn block_input(st: WinState, block: u32) -> u32 { let _ = st; let _ = block; 1 }
+pub fn load_cursor_from_file_a(st: WinState, name: u64) -> u64 { let _ = st; let _ = name; 0x40001 }
+pub fn load_cursor_from_file_w(st: WinState, name: u64) -> u64 { let _ = st; let _ = name; 0x40001 }
+pub fn copy_cursor(st: WinState, h: u64) -> u64 { let _ = st; let _ = h; h }
+pub fn get_icon_info_ex_a(st: WinState, hicon: u64, info: u64) -> u32 { let _ = st; let _ = hicon; let _ = info; 0 }
+pub fn get_icon_info_ex_w(st: WinState, hicon: u64, info: u64) -> u32 { let _ = st; let _ = hicon; let _ = info; 0 }
+pub fn load_image_a(st: WinState, inst: u64, name: u64, typ: u32, cx: i32, cy: i32, flags: u32) -> u64 { let _ = st; let _ = inst; let _ = name; let _ = typ; let _ = cx; let _ = cy; let _ = flags; 0x40002 }
+pub fn load_image_w(st: WinState, inst: u64, name: u64, typ: u32, cx: i32, cy: i32, flags: u32) -> u64 { let _ = st; let _ = inst; let _ = name; let _ = typ; let _ = cx; let _ = cy; let _ = flags; 0x40002 }
+pub fn destroy_icon(st: WinState, h: u64) -> u32 { let _ = st; let _ = h; 1 }
+pub fn create_icon(st: WinState, inst: u64, w: i32, h: i32, plane: u8, bpp: u8, and_bits: u64, xor_bits: u64) -> u64 { let _ = st; let _ = inst; let _ = w; let _ = h; let _ = plane; let _ = bpp; let _ = and_bits; let _ = xor_bits; 0x40002 }
+pub fn create_icon_indirect(st: WinState, info: u64) -> u64 { let _ = st; let _ = info; 0x40002 }
+pub fn system_parameters_info_a(st: WinState, action: u32, param: u32, pv: u64, ini: u32) -> u32 { let _ = st; let _ = action; let _ = param; let _ = pv; let _ = ini; 0 }
+pub fn system_parameters_info_w(st: WinState, action: u32, param: u32, pv: u64, ini: u32) -> u32 { let _ = st; let _ = action; let _ = param; let _ = pv; let _ = ini; 0 }
+pub fn get_thread_dpi_awareness_context(st: WinState) -> u64 { let _ = st; 0 }
+pub fn get_window_dpi_awareness_context(st: WinState, hwnd: u64) -> u64 { let _ = st; let _ = hwnd; 0 }
+pub fn get_awareness_from_dpi_awareness_context(st: WinState, ctx: u64) -> u32 { let _ = st; let _ = ctx; 0 }
+pub fn are_dpi_awareness_contexts_equal(st: WinState, a: u64, b: u64) -> u32 { let _ = st; let _ = a; let _ = b; 1 }
+pub fn enable_non_client_dpi_scaling(st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
+pub fn set_thread_dpi_awareness_context(st: WinState, ctx: u64) -> u64 { let _ = st; let _ = ctx; 0 }
+pub fn set_process_dpiaware(st: WinState) -> u32 { let _ = st; 1 }
+pub fn is_process_dpiaware(st: WinState) -> u32 { let _ = st; 1 }
+pub fn set_process_dpi_awareness(st: WinState, v: u32) -> i32 { let _ = st; let _ = v; 0 }
+pub fn get_process_dpi_awareness(st: WinState, v: u64) -> i32 { let _ = st; let _ = v; 0 }
+pub fn get_scale_factor_for_device(st: WinState, dev: u32) -> u32 { let _ = st; let _ = dev; 100 }
+pub fn get_scale_factor_for_monitor(st: WinState, mon: u64) -> u32 { let _ = st; let _ = mon; 100 }
+pub fn send_input(st: WinState, n: u32, inputs: u64, size: i32) -> u32 { let _ = st; let _ = n; let _ = inputs; let _ = size; 0 }
+pub fn keybd_event(st: WinState, vk: u8, scan: u8, flags: u32, extra: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = scan; let _ = extra
+    let down = (flags & 2) == 0
+    let msg = if down { WM_KEYDOWN } else { WM_KEYUP }
+    lysis.ffi.WinMem.event_push(msg, HWND_MAIN, vk.to_u64(), 0, 0, vk.to_u32(), 0)
+    0
+}
+pub fn mouse_event(st: WinState, flags: u32, dx: u32, dy: u32, data: u32, extra: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = data; let _ = extra
+    let x = lysis.ffi.WinMem.cursor_x() + dx.to_i32()
+    let y = lysis.ffi.WinMem.cursor_y() + dy.to_i32()
+    lysis.ffi.WinMem.set_cursor(x, y)
+    let lp = ((y.to_u32().to_u64()) << 16) | (x.to_u32().to_u64() & 0xffff)
+    if (flags & 2) != 0 { lysis.ffi.WinMem.event_push(WM_LBUTTONDOWN, HWND_MAIN, 1, lp, 0, 0, 0) }
+    else if (flags & 4) != 0 { lysis.ffi.WinMem.event_push(WM_LBUTTONUP, HWND_MAIN, 0, lp, 0, 0, 0) }
+    else { lysis.ffi.WinMem.event_push(WM_MOUSEMOVE, HWND_MAIN, 0, lp, 0, 0, 0) }
+    0
+}

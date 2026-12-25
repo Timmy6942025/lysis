@@ -340,6 +340,11 @@ pub struct DllEntry {
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
 pub const THREAD_EXIT_RIP: u64 = 1
 
+/// Synthetic return address for a guest call issued by an API implementation (DispatchMessageA
+/// calling the window procedure): when the callee returns here the runner restores the caller's
+/// return address saved in WinState.call_ret.
+pub const DISPATCH_RET_RIP: u64 = 2
+
 /// First runnable guest thread slot after `from`, or `from` itself, or 8 when none is ready.
 priv fn pick_ready(th_state: [u32; 8], from: u64) -> u64 {
     let k: u64 = 1
@@ -488,6 +493,9 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
         } else if rip == lysis.runtime.HALT_RIP {
             exited = true
             running = false
+        } else if rip == DISPATCH_RET_RIP {
+            cpu.set_gpr(4, st.call_rsp)
+            cpu.set_rip(st.call_ret)
         } else if rip >= vk_base && rip < tramp_end {
             let id = (rip - vk_base) / API_STRIDE
             let args = read_ms_args16(cpu)
@@ -511,7 +519,27 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 let tb = std.bytes.of_str("PE api ${if idx >= API_COUNT { "unimplemented" } else { api_import_name(idx) }} -> ${ret}\n")
                 let _ = lysis.ffi.Libc.write(2, tb.view_of())
             }
-            if st.yield_req == 0 {
+            if st.guest_call != 0 {
+                // DispatchMessageA: call the guest window procedure with the saved MSG fields.
+                // The original return address stays on the guest stack; the callee returns to
+                // DISPATCH_RET_RIP, which restores RSP/RIP from WinState.call_ret/call_rsp.
+                st.guest_call = 0
+                let rsp = cpu.gpr(4)
+                st.call_ret = lysis.runtime.read_mem_u64(rsp)
+                st.call_rsp = rsp + 8
+                let nrsp = rsp - 48
+                lysis.runtime.write_mem_u64(nrsp, DISPATCH_RET_RIP)
+                lysis.runtime.write_mem_u64(nrsp + 8, 0)
+                lysis.runtime.write_mem_u64(nrsp + 16, 0)
+                lysis.runtime.write_mem_u64(nrsp + 24, 0)
+                lysis.runtime.write_mem_u64(nrsp + 32, 0)
+                cpu.set_gpr(4, nrsp)
+                cpu.set_gpr(1, st.call_a0)
+                cpu.set_gpr(2, st.call_a1)
+                cpu.set_gpr(8, st.call_a2)
+                cpu.set_gpr(9, st.call_a3)
+                cpu.set_rip(st.call_target)
+            } else if st.yield_req == 0 {
                 cpu.set_gpr(0, ret)
                 let rsp = cpu.gpr(4)
                 let retaddr = lysis.runtime.read_mem_u64(rsp)

@@ -123,10 +123,13 @@ pub fn get_window_thread_process_id(mut st: WinState, hwnd: u64, pid: u64) -> u3
     1
 }
 pub fn set_foreground_window(mut st: WinState, hwnd: u64) -> u32 { let _ = st; let _ = hwnd; 1 }
-pub fn show_cursor(mut st: WinState, show: i32) -> i32 { let _ = st; let _ = show; 0 }
+pub fn show_cursor(mut st: WinState, show: i32) -> i32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.show_cursor(show)
+}
 pub fn get_cursor_pos(mut st: WinState, pt: u64) -> u32 needs { lysis.ffi.WinMem } {
     let _ = st
-    if pt != 0 { w32(pt, 0); w32(pt + 4, 0) }
+    if pt != 0 { w32(pt, lysis.ffi.WinMem.cursor_x().to_u32()); w32(pt + 4, lysis.ffi.WinMem.cursor_y().to_u32()) }
     1
 }
 pub fn get_system_metrics_ex(mut st: WinState, index: i32) -> i32 { get_system_metrics(st, index) }
