@@ -1264,11 +1264,33 @@ pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                                 let lrc = lysis.isa.x86.XReg.code(lrr)
                                 let p = i
                                 let found = false
+                                let blocked_ldc = false
+                                let blocked_lrc = false
                                 while p > 0 && !found {
                                     p -= 1
                                     if !cfg.blocks[b].insns[p].removed && !cfg.blocks[b].insns[p].hoisted {
                                         match dest_reg(cfg.blocks[b].insns[p].insn) {
-                                            .Some(d) => { if d == ldc || d == lrc { found = true } }
+                                            .Some(d) => {
+                                                if d == ldc && !blocked_ldc {
+                                                    let cand = cfg.blocks[b].insns[p].insn
+                                                    if cand.nops >= 2 && cand.nops <= 3 && cand.prefix.op_size == logic.insn.prefix.op_size
+                                                        && (cand.op is .Shl || cand.op is .Shr || cand.op is .Sar || cand.op is .Ror || cand.op is .Rol) {
+                                                        found = true
+                                                    } else {
+                                                        blocked_ldc = true
+                                                    }
+                                                }
+                                                if !found && d == lrc && !blocked_lrc {
+                                                    let cand = cfg.blocks[b].insns[p].insn
+                                                    if cand.nops >= 2 && cand.nops <= 3 && cand.prefix.op_size == logic.insn.prefix.op_size
+                                                        && (cand.op is .Shl || cand.op is .Shr || cand.op is .Sar || cand.op is .Ror || cand.op is .Rol) {
+                                                        found = true
+                                                    } else {
+                                                        blocked_lrc = true
+                                                    }
+                                                }
+                                                if blocked_ldc && blocked_lrc { p = 0 }
+                                            }
                                             .None => {}
                                         }
                                     }
