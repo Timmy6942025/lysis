@@ -382,7 +382,6 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
     st.trace = if trace { 1 } else { 0 }
     let ids = special_api_ids()
     let steps: u64 = 0
-    let hot_blocks: u64 = 0
     let blocks: u64 = 0
     let api_calls: u64 = 0
     let unimplemented_calls: u64 = 0
@@ -606,19 +605,6 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 cpu.words[lysis.runtime.W_CHAIN_BUDGET] = CHAIN_BUDGET
                 let next = lysis.runtime.call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 steps += 1
-                let rem = cpu.words[lysis.runtime.W_CHAIN_BUDGET]
-                let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
-                match rt.meta.find_slot(rip) {
-                    .Some(s) => {
-                        let h_old = rt.meta.hotness(s)
-                        let h_new = rt.meta.bump_hotness_n(s, elapsed)
-                        if h_old <= lysis.runtime.HOT_THRESHOLD && h_new > lysis.runtime.HOT_THRESHOLD {
-                            let t2len = lysis.runtime.promote_hot_block(mut rt, s, rip, mut buf)
-                            if t2len != 0 { hot_blocks += 1 }
-                        }
-                    }
-                    .None => {}
-                }
                 cpu.set_rip(next)
             }
         }
