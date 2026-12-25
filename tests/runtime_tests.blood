@@ -2,7 +2,7 @@
 namespace lysis.tests.runtime
 
 priv fn loop_code() -> [u8; 16] {
-    [0x31, 0xC0, 0xB9, 0xDC, 0x05, 0x00, 0x00, 0x83, 0xC0, 0x01, 0x83, 0xE9, 0x01, 0x75, 0xF8, 0xC3]
+    [0x31, 0xC0, 0xB9, 0x10, 0x27, 0x00, 0x00, 0x83, 0xC0, 0x01, 0x83, 0xE9, 0x01, 0x75, 0xF8, 0xC3]
 }
 
 @budget(max_heap_allocs: 0)
@@ -81,14 +81,14 @@ test "metadata hotness threshold marks hot" {
         let s = lysis.runtime.Meta.reserve(mut m, 0x2000, 16) ?? 0
         lysis.runtime.Meta.set_host(mut m, s, 0x9000)
         let i: u32 = 0
-        while i < 1000 {
+        while i < lysis.runtime.HOT_THRESHOLD {
             let h = lysis.runtime.Meta.bump_hotness(mut m, s)
-            assert h <= 1000
+            assert h <= lysis.runtime.HOT_THRESHOLD
             i += 1
         }
         assert !lysis.runtime.Meta.is_hot(m, s)
         let last = lysis.runtime.Meta.bump_hotness(mut m, s)
-        assert last == 1001
+        assert last == lysis.runtime.HOT_THRESHOLD + 1
         assert lysis.runtime.Meta.is_hot(m, s)
     }
 }
@@ -134,10 +134,10 @@ test "loop over 1000 iterations runs hot and chains" {
     provide { std.Unsafe } {
         provide { lysis.ffi.Libc, lysis.ffi.Jit } {
         let cpu = lysis.runtime.Cpu.new()
-        let r = lysis.runtime.run_snippet(loop_code(), 0x1000, mut cpu, 20000)
+        let r = lysis.runtime.run_snippet(loop_code(), 0x1000, mut cpu, 200000)
         assert r.ok
         assert r.fault == 0
-        assert cpu.gpr(0) == 1500
+        assert cpu.gpr(0) == 10000
         assert cpu.gpr(1) == 0
         assert r.hot_blocks >= 1
         assert r.chain_hits > 0
@@ -206,9 +206,9 @@ test "runtime has no heap allocation and bounded regions" {
         let round: u64 = 0
         while round < 4 {
             let cpu = lysis.runtime.Cpu.new()
-            let r = run_zero_alloc(mut rt, loop_code(), mut cpu, 20000)
+            let r = run_zero_alloc(mut rt, loop_code(), mut cpu, 200000)
             assert r.ok
-            assert cpu.gpr(0) == 1500
+            assert cpu.gpr(0) == 10000
             round += 1
         }
         assert rt.cache.mem.base == base
