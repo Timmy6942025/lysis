@@ -406,6 +406,13 @@ static void wm_key(uint32_t vk, int down, uint32_t ch, uint32_t scan, int repeat
     if (down) {
         if (!g_wm_key_down[vk]) g_wm_key_pressed[vk] = 1;
         g_wm_key_down[vk] = 1;
+        if (ch == 0) {
+            if (vk == 0x0D) ch = 0x0D;
+            else if (vk == 0x08) ch = 0x08;
+            else if (vk == 0x09) ch = 0x09;
+            else if (vk == 0x1B) ch = 0x1B;
+            else if (vk == 0x20) ch = 0x20;
+        }
         if (ch != 0) g_wm_key_char[vk] = ch;
         uint64_t lp = 1u | ((uint64_t)sc << 16) | ((uint64_t)ext << 24) | (repeat ? (1ull << 30) : 0);
         wm_push(0x0100, WM_HWND, vk, lp, ch, vk, scan, 0);
@@ -530,7 +537,14 @@ static double send0d(id o, const char *s) {
 }
 
 static void wm_pump_events(void) {
-    if (!g_loaded || !g_app) return;
+    if (!g_loaded) gfx_load();
+    if (!g_loaded) return;
+    if (!g_app) {
+        g_app = send0(class_named("NSApplication"), "sharedApplication");
+        if (!g_app) return;
+        send1l(g_app, "setActivationPolicy:", 0);
+        send0v(g_app, "finishLaunching");
+    }
     g_wm_pump_count++;
     wm_script_fire();
     void *pool = p_objc_autoreleasePoolPush ? p_objc_autoreleasePoolPush() : 0;
@@ -551,7 +565,7 @@ static void wm_pump_events(void) {
             id chars = send0(ev, "characters");
             if (chars) {
                 const char *cs = send0s(chars, "UTF8String");
-                if (cs && cs[0] && (unsigned char)cs[0] >= 0x20 && (unsigned char)cs[0] < 0x7f) ch = (unsigned char)cs[0];
+                if (cs && cs[0] && (unsigned char)cs[0] < 0x80) ch = (unsigned char)cs[0];
             }
             long flags = send1lr(ev, "modifierFlags");
             int repeat = (int)(send1lr(ev, "isARepeat") & 0xff);
