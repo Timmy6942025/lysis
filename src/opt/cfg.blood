@@ -250,6 +250,11 @@ pub fn build(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         out.nblocks += 1
         bi += 1
     }
+    if out.nblocks == 0 {
+        out.fail_reason = 5
+        out.fail_at = start_rip
+        return false
+    }
     // Resolve successor block indices.
     let bi2: u64 = 0
     while bi2 < out.nblocks {

@@ -3141,6 +3141,7 @@ priv struct BaseFold {
 }
 
 priv fn writes_gpr_reg(n: lysis.ir.Insn, reg: u64) -> bool {
+    if ((lysis.opt.pass.implicit_writes(n) >> reg) & 1) != 0 { return true }
     if n.nops < 1 { return false }
     match n.ops[0] {
         .Reg(r) => {

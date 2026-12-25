@@ -113,7 +113,8 @@ pub fn implicit_writes(i: lysis.ir.Insn) -> u64 {
         .Cwd | .Cdq | .Cqo => (1 << 2),
         .Cbw | .Cwde | .Cdqe => (1 << 0),
         .Cpuid => (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
-        .Rdtsc | .Rdtscp => (1 << 0) | (1 << 2),
+        .Rdtsc => (1 << 0) | (1 << 2),
+        .Rdtscp => (1 << 0) | (1 << 1) | (1 << 2),
         .Lahf => (1 << 0),
         .Push | .Pop | .Call | .Ret | .Retf => (1 << 4),
         .Leave | .Enter => (1 << 4) | (1 << 5),
@@ -131,6 +132,7 @@ pub fn implicit_reads(i: lysis.ir.Insn) -> u64 {
         .Mul => (1 << 0),
         .Imul => if i.nops == 1 { (1 << 0) } else { 0 },
         .Cwd | .Cdq | .Cqo => (1 << 0),
+        .Cbw | .Cwde | .Cdqe => (1 << 0),
         .Cpuid => (1 << 0) | (1 << 1),
         .Sahf => (1 << 0),
         .Push | .Pop | .Call | .Ret | .Retf => (1 << 4),
@@ -140,6 +142,15 @@ pub fn implicit_reads(i: lysis.ir.Insn) -> u64 {
         .Jrcxz | .Jecxz => (1 << 1),
         .Cmpxchg => (1 << 0),
         _ => 0
+    }
+}
+
+/// True when this instruction writes GPR `r`, explicitly or implicitly.
+pub fn writes_gpr(i: lysis.ir.Insn, r: u64) -> bool {
+    if ((implicit_writes(i) >> r) & 1) != 0 { return true }
+    match dest_reg(i) {
+        .Some(d) => d == r,
+        .None => false
     }
 }
 
@@ -184,7 +195,17 @@ priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
 priv fn subst_reads(mut i: lysis.ir.Insn, from: u64, to: u64) -> bool {
     let .Some(tr) = lysis.isa.x86.XReg.from_code(to) else { return false }
     let n = i.nops.to_u64()
-    let start: u64 = if i.op is .Cmp || i.op is .Test || i.op is .Push { 0 } else { 1 }
+    // Operand 0 is a pure-write destination only for register-destination moves/lea.
+    // Stores, read-modify-write ops, cmp/test/push, div/mul and indirect jumps/calls
+    // read operand 0 (including a memory operand's base/index) and must substitute it.
+    let start: u64 = if i.op is .Mov || i.op is .Movzx || i.op is .Movsx || i.op is .Movsxd || i.op is .Lea {
+        match i.ops[0] {
+            .Reg(_) => 1
+            _ => 0
+        }
+    } else {
+        0
+    }
     let changed = false
     let k = start
     while k < n {
@@ -617,6 +638,12 @@ pub fn mem_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
             match dest_reg(cfg.blocks[b].insns[i].insn) {
                 .Some(dr) => drop_reg(mut has, mems, srcs, is_imm, n, dr),
                 .None => {}
+            }
+            let iw = implicit_writes(cfg.blocks[b].insns[i].insn)
+            let rw: u64 = 0
+            while rw < 16 {
+                if ((iw >> rw) & 1) != 0 { drop_reg(mut has, mems, srcs, is_imm, n, rw) }
+                rw += 1
             }
             i += 1
         }
@@ -1417,10 +1444,7 @@ pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                                                                                             if km != p && !cfg.blocks[b].insns[km].removed && !cfg.blocks[b].insns[km].hoisted {
                                                                                                 let mm = cfg.blocks[b].insns[km].insn
                                                                                                 if reads_gpr(mm, sdc) { okm = false }
-                                                                                                match dest_reg(mm) {
-                                                                                                    .Some(d) => { if d == sdc || d == rsrc { okm = false } }
-                                                                                                    .None => {}
-                                                                                                }
+                                                                                                if writes_gpr(mm, sdc) || writes_gpr(mm, rsrc) { okm = false }
                                                                                             }
                                                                                             km += 1
                                                                                         }
@@ -1439,12 +1463,7 @@ pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                                                                     if k != p && !cfg.blocks[b].insns[k].removed && !cfg.blocks[b].insns[k].hoisted {
                                                                         let mid = cfg.blocks[b].insns[k].insn
                                                                         if reads_gpr(mid, sdc) { ok_between = false }
-                                                                        match dest_reg(mid) {
-                                                                            .Some(d) => {
-                                                                                if d == sdc || (src_final != sdc && d == src_final) { ok_between = false }
-                                                                            }
-                                                                            .None => {}
-                                                                        }
+                                                                        if writes_gpr(mid, sdc) || (src_final != sdc && writes_gpr(mid, src_final)) { ok_between = false }
                                                                     }
                                                                     k += 1
                                                                 }
