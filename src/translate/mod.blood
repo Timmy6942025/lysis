@@ -97,12 +97,11 @@ priv fn track_gpr_writes(mut st: TrState, n: lysis.ir.Insn) {
             }
         }
         .Leave => { st.gpr_dirty |= (1u64 << 4) | (1u64 << 5) }
-        .Call | .Ret | .Loop | .Loope | .Loopne => {
-            st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 4)
+        .Call | .Ret => {}
+        .Loop | .Loope | .Loopne => {
+            st.gpr_dirty |= (1u64 << 1)
         }
-        .Syscall => {
-            st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 4) | (1u64 << 11)
-        }
+        .Syscall => {}
         .Hlt => {}
         .Movs | .Stos | .Scas | .Cmps => {
             st.gpr_dirty |= (1u64 << 1) | (1u64 << 6) | (1u64 << 7)
@@ -160,6 +159,77 @@ priv fn is_gpr_term(op: lysis.ir.OpKind) -> bool {
     op == .Jmp || op == .Jcc || op == .Call || op == .Ret || op == .Jrcxz
     || op == .Jecxz || op == .Loop || op == .Loope || op == .Loopne
     || op == .Hlt || op == .Syscall
+}
+
+priv fn is_flag_neutral(op: lysis.ir.OpKind) -> bool {
+    op == .Mov || op == .Movabs || op == .Movzx || op == .Movsx || op == .Movsxd
+    || op == .Lea || op == .Push || op == .Pop || op == .Nop || op == .Endbr64
+    || op == .Pause || op == .Cwd || op == .Cdq || op == .Cqo || op == .Cbw
+    || op == .Cwde || op == .Cdqe
+}
+
+priv fn is_flag_killer(op: lysis.ir.OpKind) -> bool {
+    op == .Add || op == .Sub || op == .And || op == .Or || op == .Xor
+    || op == .Cmp || op == .Test
+}
+
+/// True when a flag-neutral instruction leaves every guest register the pending lazy
+/// flag record depends on untouched, so the record can stay deferred.
+priv fn pending_regs_preserved(insn: lysis.ir.Insn, st: lysis.translate.TrState) -> bool {
+    let d = st.fl_dst
+    let rr = st.fl_rhs_reg
+    let touches = false
+    match insn.op {
+        .Mov | .Movzx | .Movsx | .Movsxd | .Lea => {
+            match insn.ops[0] {
+                .Reg(r) => {
+                    let c = r.code()
+                    if c == d || (rr != 255 && c == rr) { touches = true }
+                }
+                _ => {}
+            }
+        }
+        .Push => {
+            if d == 4 || (rr != 255 && rr == 4) { touches = true }
+        }
+        .Pop => {
+            if d == 4 || (rr != 255 && rr == 4) { touches = true }
+            match insn.ops[0] {
+                .Reg(r) => {
+                    let c = r.code()
+                    if c == d || (rr != 255 && c == rr) { touches = true }
+                }
+                _ => {}
+            }
+        }
+        .Nop | .Endbr64 | .Pause => {}
+        _ => { return false }
+    }
+    !touches
+}
+
+/// True when the next flag-relevant instruction overwrites all flags without reading them.
+priv fn flags_dead_before_use(code: [u8], rip: u64, start: u64) -> bool {
+    let off = start
+    while off < code.len() {
+        let sub = code[off..code.len()]
+        match lysis.decode.decode_one(sub, rip + off) {
+            .Ok(insn) => {
+                if insn.prefix.lock {
+                    return false
+                }
+                if is_flag_killer(insn.op) {
+                    return true
+                }
+                if !is_flag_neutral(insn.op) {
+                    return false
+                }
+                off += insn.len.to_u64()
+            }
+            .Err(_) => { return false }
+        }
+    }
+    false
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -286,6 +356,10 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     } else if insn.op == .Jcc && !lysis.translate.int.can_fast_jcc(insn.cc, st) {
                         lysis.translate.int.flush_pending_lazy(mut buf, mut st)
                     } else if insn.op == .Setcc && lysis.translate.int.can_fast_cc(insn.cc, st) {
+                    } else if is_flag_neutral(insn.op) && flags_dead_before_use(code, rip, off + insn.len.to_u64()) {
+                        st.fl_pending = false
+                        st.fl_recorded = false
+                    } else if !st.fl_recorded && is_flag_neutral(insn.op) && pending_regs_preserved(insn, st) {
                     } else {
                         lysis.translate.int.flush_pending(mut buf, mut st)
                     }
