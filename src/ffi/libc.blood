@@ -22,6 +22,7 @@ shareable extern service Libc {
     fn lysis_host_has_lse() -> i32 = "lysis_host_has_lse"
     fn lysis_host_has_aes() -> i32 = "lysis_host_has_aes"
     fn lysis_host_has_sha2() -> i32 = "lysis_host_has_sha2"
+    fn lysis_host_install_crash_handler() -> i32 = "lysis_host_install_crash_handler"
 }
 
 /// Raw native call: the first parameter is the target address, which is not passed to the

@@ -2,7 +2,12 @@
 // macOS arm64: MAP_JIT + pthread_jit_write_protect_np.
 // Linux arm64:  RWX anon mapping + __builtin___clear_cache.
 // Windows arm64: VirtualAlloc(PAGE_EXECUTE_READWRITE) + FlushInstructionCache.
+#define _DARWIN_C_SOURCE 1
+#define _XOPEN_SOURCE 700
 #include <stdint.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
@@ -132,4 +137,35 @@ int32_t lysis_host_has_sha2(void) {
 #else
     return 0;
 #endif
+}
+
+#if defined(__APPLE__)
+static void lysis_crash_handler(int sig, siginfo_t *si, void *vctx) {
+    ucontext_t *uc = (ucontext_t *)vctx;
+    uint64_t pc = (uint64_t)uc->uc_mcontext->__ss.__pc;
+    uint64_t lr = (uint64_t)uc->uc_mcontext->__ss.__lr;
+    uint64_t sp = (uint64_t)uc->uc_mcontext->__ss.__sp;
+    fprintf(stderr, "[lycrah] sig=%d addr=%p far=%llx pc=%llx lr=%llx sp=%llx\n",
+            sig, si ? si->si_addr : 0, (unsigned long long)(uintptr_t)(si ? si->si_addr : 0), (unsigned long long)pc,
+            (unsigned long long)lr, (unsigned long long)sp);
+    for (int i = 0; i <= 28; i++) {
+        fprintf(stderr, "x%d=%llx%s", i, (unsigned long long)uc->uc_mcontext->__ss.__x[i],
+                (i % 4 == 3) ? "\n" : " ");
+    }
+    fflush(stderr);
+    _exit(139);
+}
+#endif
+
+int32_t lysis_host_install_crash_handler(void) {
+#if defined(__APPLE__)
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = lysis_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &sa, 0);
+    sigaction(SIGBUS, &sa, 0);
+    sigaction(SIGILL, &sa, 0);
+#endif
+    return 0;
 }

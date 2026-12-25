@@ -5,6 +5,7 @@
 namespace lysis
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    provide { lysis.ffi.Libc } { let _ = lysis.ffi.Libc.lysis_host_install_crash_handler() }
     let argv = std.os.args()
     if argv.len() == 0 {
         // Built-in demo: run `mov eax, 42; ret` through decode → translate → ARM64 emit → MAP_JIT.
