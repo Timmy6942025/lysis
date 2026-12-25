@@ -274,7 +274,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut
     let got = lysis.runtime.read_bytes_upto(rip, mut raw, n)
     if got == 0 { return .None }
     let view = raw[0..got]
-    match lysis.translate.translate_block_win(view, rip, mut buf) {
+    match lysis.translate.translate_block_win_mode(view, rip, mut buf, rt.tso) {
         .Err(_) => .None,
         .Ok(blk) => {
             let clen = blk.code_len.to_u64()
@@ -408,7 +408,25 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
     th_state[0] = 1
     th_tid[0] = st.tid
     cpus[0] = cpu
+    let tso_poll: u64 = 0
+    if !rt.tso {
+        if st.tso_req != 0 || lysis.ffi.Libc.lysis_host_thread_count() > 1 {
+            lysis.runtime.enable_tso(mut rt)
+        }
+    }
     while running {
+        if !rt.tso {
+            let want = st.tso_req != 0
+            if !want && tso_poll != 0 && (tso_poll & 1023) == 0 {
+                if lysis.ffi.Libc.lysis_host_thread_count() > 1 {
+                    want = true
+                }
+            }
+            tso_poll += 1
+            if want {
+                lysis.runtime.enable_tso(mut rt)
+            }
+        }
         if st.yield_req != 0 {
             st.yield_req = 0
             th_kind[cur] = st.wait_kind
@@ -522,6 +540,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             let id = (rip - vk_base) / API_STRIDE
             let args = read_ms_args16(cpu)
             let ret = dispatch_vulkan(vk, id, args, vk_base)
+            st.tso_req = 1
             api_calls += 1
             if st.trace != 0 {
                 let tb = std.bytes.of_str("PE vk ${lysis.gfx.vulkan.name_of(id.to_u16())} -> ${ret}\n")

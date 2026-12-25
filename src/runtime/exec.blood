@@ -545,7 +545,7 @@ priv struct T2Pick {
 
 /// W2-9: probe growing guest windows at `at` for a compilable Tier-2 region, preferring
 /// one that contains a loop. The final CodeBuf is left holding the last compile.
-priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf: lysis.emit.CodeBuf, trace: bool) -> T2Pick needs { lysis.ffi.Libc, std.Unsafe } {
+priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf: lysis.emit.CodeBuf, trace: bool, tso: bool) -> T2Pick needs { lysis.ffi.Libc, std.Unsafe } {
 
     let raw: [u8; 512] = [0; 512]
     let got: u64 = 0
@@ -594,7 +594,7 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
         let l = std.num.min(sizes[si], got)
         if l >= 4 && l != last_l {
             let sub = src[0..l]
-            let info = lysis.opt.codegen.compile_hint(sub, at, mut buf, hint)
+            let info = lysis.opt.codegen.compile_hint_mode(sub, at, mut buf, hint, tso)
             if trace {
                 trace_line(true, "T2SR at=$at l=$l ok=${info.ok} loop=${info.has_loop} len=${info.code_len} kind=${info.fail_kind} fail_rip=${info.fail_rip} blocks=${info.blocks} glen=${info.guest_len}\n")
             }
@@ -659,7 +659,7 @@ priv fn t2cache_store(cache: Region, start: u64, clen: u64, buf: lysis.emit.Code
 
 /// W3-2: compile the candidate function containing `rip` into one region. Returns the
 /// emitted code length (0 when the function does not fit the fixed CFG limits).
-priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, shadow_base: u64, shadow_limit: u64, cache: Region, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
+priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, shadow_base: u64, shadow_limit: u64, cache: Region, mut buf: lysis.emit.CodeBuf, trace: bool, tso: bool) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
     let ci = t2cache_find(cache, fstart)
     if ci < T2_CACHE_CAP {
@@ -695,7 +695,7 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
     if got < 4 {
         return 0
     }
-    let info = lysis.opt.codegen.compile_fn(src, fstart, shadow_base, shadow_limit, mut buf)
+    let info = lysis.opt.codegen.compile_fn_mode(src, fstart, shadow_base, shadow_limit, mut buf, tso)
     if trace {
         trace_line(true, "T2FN at=$fstart ok=${info.ok} loop=${info.has_loop} len=${info.code_len} fail_rip=${info.fail_rip} kind=${info.fail_kind} blocks=${info.blocks} skips=${info.skips}\n")
     }
@@ -709,9 +709,6 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
 
 priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
-    if rt.tso {
-        return 0
-    }
     if trace {
         trace_line(true, "T2HOT rip=$rip slot=$slot fstart=${fn_pick(rt, rip)}\n")
     }
@@ -721,7 +718,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         match rt.meta.find_slot(fstart) {
             .Some(fs) => {
                 if rt.meta.host_pc(fs) != 0 && !rt.meta.is_t2(fs) {
-                    let flen = scan_fn_region(fstart, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+                    let flen = scan_fn_region(fstart, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace, rt.tso)
                     if flen != 0 {
                         return install_tier2(mut rt, fs, flen, buf, trace)
                     }
@@ -775,7 +772,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         if next_v == 0 {
             try_more = false
         } else {
-            let cl = scan_fn_region(next_v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+            let cl = scan_fn_region(next_v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace, rt.tso)
             if cl != 0 {
                 t2len = install_tier2(mut rt, next_slot, cl, buf, trace)
                 if t2len != 0 { try_more = false } else { last_span = next_span; last_v = next_v }
@@ -789,7 +786,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
     // (covers the loop plus its straight-line post-loop blocks in one region).
     let rlen: u64 = 0
     if t2len == 0 {
-        rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
+        rlen = scan_fn_region(rip, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace, rt.tso)
     }
     if rlen != 0 {
         let got = install_tier2(mut rt, slot, rlen, buf, trace)
@@ -799,7 +796,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         return t2len
     }
     // First try the block itself; if that yields a loop region, promote it.
-    let p1 = scan_region(rip, has_code, code, base_rip, mut buf, trace)
+    let p1 = scan_region(rip, has_code, code, base_rip, mut buf, trace, rt.tso)
     if p1.pick != 0 && p1.has_loop {
         return install_tier2(mut rt, slot, p1.code_len, buf, trace)
     }
@@ -816,7 +813,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         match rt.meta.find_slot(cand) {
             .Some(hs) => {
                 if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
-                    let p2 = scan_region(cand, has_code, code, base_rip, mut buf, trace)
+                    let p2 = scan_region(cand, has_code, code, base_rip, mut buf, trace, rt.tso)
                     if p2.pick != 0 && p2.has_loop {
                         return install_tier2(mut rt, hs, p2.code_len, buf, trace)
                     }
@@ -947,13 +944,13 @@ priv fn probe_failure(sub: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) needs { 
     }
 }
 
-priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf, trace: bool) -> Fetch needs { std.Unsafe, lysis.ffi.Libc } {
+priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf, trace: bool, tso: bool) -> Fetch needs { std.Unsafe, lysis.ffi.Libc } {
     if has_code {
         if rip < base_rip || rip >= base_rip + code.len() {
             return Fetch.BadTarget
         }
         let sub = code[rip - base_rip..code.len()]
-        match lysis.translate.translate_block(sub, rip, mut buf) {
+        match lysis.translate.translate_block_mode(sub, rip, mut buf, tso) {
             .Ok(blk) => Fetch.Ok(blk)
             .Err(e) => { trace_err(rip, e, trace); if trace { probe_failure(sub, rip, mut buf) }; Fetch.Translate }
         }
@@ -967,7 +964,7 @@ priv fn fetch_and_translate(rip: u64, code: [u8], base_rip: u64, has_code: bool,
         let raw: [u8; 256] = [0; 256]
         let got = read_bytes_upto(rip, mut raw, n)
         let view = raw[0..got]
-        match lysis.translate.translate_block(view, rip, mut buf) {
+        match lysis.translate.translate_block_mode(view, rip, mut buf, tso) {
             .Ok(blk) => Fetch.Ok(blk)
             .Err(e) => { trace_err(rip, e, trace); if trace { probe_failure(view, rip, mut buf) }; Fetch.Translate }
         }
@@ -1002,9 +999,8 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
     while running {
         if rt.dyn && !rt.tso {
             if lysis.ffi.Libc.lysis_dyn_thread_count() > 0 {
-                rt.tso = true
-                let gen = rt.meta.generation + 1
-                let _ = rt.meta.clear_generation(gen)
+                enable_tso(mut rt)
+                chain_ok = false
             }
         }
         let rip = cpu.rip()
@@ -1037,7 +1033,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                 }
             }
             if !have {
-                match fetch_and_translate(rip, code, base_rip, has_code, mut buf, false) {
+                match fetch_and_translate(rip, code, base_rip, has_code, mut buf, false, rt.tso) {
                     .Ok(blk) => {
                         let clen = blk.code_len.to_u64()
                         if clen == 0 || clen > rt.cache.mem.len {
@@ -1250,6 +1246,21 @@ priv fn chain_cache_clear(rt: Runtime) needs { std.Unsafe } {
     }
 }
 
+/// Flip the runtime to TSO-ordered T1 translation and drop every cached translation
+/// (metadata, IBTC, chain cache, pending edges) so plain-load blocks are re-translated
+/// with LDAR/STLR before any other thread can observe them.
+pub fn enable_tso(mut rt: Runtime) needs { std.Unsafe } {
+    if rt.tso {
+        return
+    }
+    rt.tso = true
+    let gen = rt.meta.generation + 1
+    let _ = rt.meta.clear_generation(gen)
+    rt.ibtc.clear()
+    chain_cache_clear(rt)
+    pending_clear(rt)
+}
+
 /// Run an ELF guest from `cpu.rip()` with syscall dispatch between blocks.
 /// After each block call a non-zero `Cpu` word 22 (`OFF_SYSCALL_PENDING`, set by the
 /// translated `syscall` instruction) is cleared and the syscall is dispatched through
@@ -1291,7 +1302,33 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
     let chain_host: u64 = 0
     let chain_slot: u64 = 0
     let rot: u64 = 0
+    let tso_poll: u64 = 0
+    let tso_check = false
+    if !rt.tso {
+        if st.tso_req != 0 || (rt.dyn && lysis.ffi.Libc.lysis_dyn_thread_count() > 0) || lysis.ffi.Libc.lysis_host_thread_count() > 1 {
+            enable_tso(mut rt)
+        }
+    }
     while running {
+        if !rt.tso {
+            let want = st.tso_req != 0
+            if !want && tso_check {
+                tso_check = false
+                if (rt.dyn && lysis.ffi.Libc.lysis_dyn_thread_count() > 0) || lysis.ffi.Libc.lysis_host_thread_count() > 1 {
+                    want = true
+                }
+            }
+            if !want && tso_poll != 0 && (tso_poll & 1023) == 0 {
+                if lysis.ffi.Libc.lysis_host_thread_count() > 1 {
+                    want = true
+                }
+            }
+            tso_poll += 1
+            if want {
+                enable_tso(mut rt)
+                chain_ok = false
+            }
+        }
         let rip = cpu.rip()
         if steps >= max_steps {
             fault = FAULT_MAX_STEPS
@@ -1324,7 +1361,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                 }
             }
             if !have {
-                match fetch_and_translate(rip, code_empty(), 0, false, mut buf, trace) {
+                match fetch_and_translate(rip, code_empty(), 0, false, mut buf, trace, rt.tso) {
                     .Ok(blk) => {
                         let clen = blk.code_len.to_u64()
                         if clen == 0 || clen > rt.cache.mem.len {
@@ -1403,6 +1440,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                     if lysis.syscall.SyscallState.is_exited(st) {
                         running = false
                     }
+                    tso_check = true
                 }
                 if !rt.meta.is_hot(slot) {
                     let h_old = rt.meta.hotness(slot)

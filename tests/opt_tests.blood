@@ -1017,3 +1017,39 @@ test "function-level match3 hoists the bound and folds the bases" {
     }
     assert found
 }
+
+priv fn t2_is_ordered(w: u32) -> bool {
+    let m = w & 0xFFFF_FC00
+    m == 0xC8DF_FC00 || m == 0x88DF_FC00 || m == 0x48DF_FC00 || m == 0x08DF_FC00
+    || m == 0xC89F_FC00 || m == 0x889F_FC00 || m == 0x489F_FC00 || m == 0x089F_FC00
+}
+
+test "tier-2 emit_ld/emit_st honor tso mode" {
+    // mov rax, [rdi] ; mov [rdi], rax ; ret
+    let code: [u8] = [0x48, 0x8B, 0x07, 0x48, 0x89, 0x07, 0xC3]
+    let bp = lysis.emit.CodeBuf.new()
+    let ip = lysis.opt.codegen.compile_hint_mode(code, 0x1000, mut bp, false, false)
+    assert ip.ok
+    let np = lysis.emit.CodeBuf.len(bp) / 4
+    let p_ldr = false
+    let p_str = false
+    let p_ord = false
+    for i in 0..np {
+        let w = lysis.emit.CodeBuf.word(bp, i * 4)
+        if w == 0xF940_00E0 { p_ldr = true }
+        if w == 0xF900_00E0 { p_str = true }
+        if t2_is_ordered(w) { p_ord = true }
+    }
+    assert p_ldr
+    assert p_str
+    assert !p_ord
+    let bt = lysis.emit.CodeBuf.new()
+    let it = lysis.opt.codegen.compile_hint_mode(code, 0x1000, mut bt, false, true)
+    assert it.ok
+    let nt = lysis.emit.CodeBuf.len(bt) / 4
+    let t_ord: u64 = 0
+    for i in 0..nt {
+        if t2_is_ordered(lysis.emit.CodeBuf.word(bt, i * 4)) { t_ord += 1 }
+    }
+    assert t_ord >= 2
+}

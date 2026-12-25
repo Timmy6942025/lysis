@@ -337,7 +337,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                     true
                 }
                 .Mem(m) => {
-                    lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
+                    lysis.translate.mem.emit_load_mode(mut b, m, insn.rip, insn.len, x16, 8, false, st.tso)
                     emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectJump)
                     true
                 }
@@ -380,7 +380,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
                     lysis.emit.arm64.str_x(mut b, x4, rx(28), lysis.runtime.W_RSP * 8)
-                    lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
+                    lysis.translate.mem.emit_load_mode(mut b, m, insn.rip, insn.len, x16, 8, false, st.tso)
                     emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
                     true
                 }

@@ -3143,7 +3143,7 @@ priv fn double_shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_left: bo
     true
 }
 
-priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool needs { lysis.ffi.Libc } {
+priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, tso: bool) -> bool needs { lysis.ffi.Libc } {
     if b.remaining() < 512 {
         return false
     }
@@ -3155,7 +3155,7 @@ priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bo
     match insn.op {
         .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Xchg | .Cmpxchg | .Xadd
         | .Movs | .Stos | .Lods | .Scas | .Cmps => {
-            if lysis.translate.mem.translate_mem(insn, mut b) {
+            if lysis.translate.mem.translate_mem_mode(insn, mut b, tso) {
                 return true
             }
         }
@@ -4087,7 +4087,7 @@ pub fn translate_int_ex(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: 
         .Setcc => { if fast_setcc(mut b, insn, mut st) { return true } }
         _ => {}
     }
-    translate_int_slow(insn, mut b)
+    translate_int_slow(insn, mut b, st.tso)
 }
 
 priv fn fresh_state() -> lysis.translate.TrState {

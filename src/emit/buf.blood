@@ -9,6 +9,7 @@ pub struct CodeBuf {
     pub bytes: [u8; 4096]
     pub len: u64
     pub pshuf_consts: bool = false
+    pub tso: bool = false
     pub clit_n: u64 = 0
     pub clit_site: [u64; 32] = [0; 32]
     pub clit_reg: [u64; 32] = [0; 32]
@@ -56,6 +57,7 @@ pub fn CodeBuf.remaining(b: CodeBuf) -> u64 {
 pub fn CodeBuf.clear(mut b: CodeBuf) {
     b.len = 0
     b.pshuf_consts = false
+    b.tso = false
     b.clit_n = 0
 }
 

@@ -150,6 +150,7 @@ pub fn create_thread(mut st: WinState, entry: u64, param: u64, flags: u32, tid_o
     st.nt_param = param
     st.nt_tid = tid.to_u64()
     st.nt_handle = h
+    st.tso_req = 1
     w64(st.scratch + 16, param)
     h
 }
