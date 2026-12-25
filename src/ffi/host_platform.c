@@ -22,9 +22,11 @@
 #ifdef __APPLE__
 #include <pthread.h>
 #include <libkern/OSCacheControl.h>
+#include <libproc.h>
 #endif
 #ifdef __linux__
 #include <sys/auxv.h>
+#include <fcntl.h>
 #endif
 #endif
 
@@ -532,6 +534,37 @@ static void lysis_crash_handler(int sig, siginfo_t *si, void *vctx) {
 #else
     (void)uc; (void)si; (void)sig;
     _exit(139);
+#endif
+}
+
+// Number of OS threads in this process (>= 1). Used by the run loops to flip TSO mode
+// when host threads that can touch guest memory appear (MoltenVK/DXVK/SDL2/etc.).
+int32_t lysis_host_thread_count(void) {
+#if defined(__APPLE__)
+    struct proc_taskinfo pti;
+    int r = proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &pti, sizeof pti);
+    if (r <= 0) return 1;
+    return pti.pti_threadnum > 0 ? (int32_t)pti.pti_threadnum : 1;
+#elif defined(__linux__)
+    int fd = open("/proc/self/status", O_RDONLY);
+    if (fd < 0) return 1;
+    char buf[1024];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 1;
+    buf[n] = 0;
+    const char *p = strstr(buf, "Threads:");
+    if (!p) return 1;
+    p += 8;
+    while (*p == ' ' || *p == '\t') p++;
+    int v = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        p++;
+    }
+    return v > 0 ? (int32_t)v : 1;
+#else
+    return 1;
 #endif
 }
 

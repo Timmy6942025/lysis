@@ -8,6 +8,18 @@ priv fn run(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.run
     lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
 }
 
+priv fn run_tso(code: [u8], mut cpu: lysis.runtime.Cpu, max_steps: u64) -> lysis.runtime.RunResult
+    needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let .Some(rt0) = lysis.runtime.Runtime.open() else {
+        assert false
+        return lysis.runtime.run_snippet(code, 0x1000, mut cpu, max_steps)
+    }
+    let rt = rt0
+    rt.tso = true
+    defer lysis.runtime.Runtime.close(rt)
+    lysis.runtime.run_snippet_in(mut rt, code, 0x1000, mut cpu, max_steps)
+}
+
 priv fn fresh() -> lysis.runtime.Cpu {
     lysis.runtime.Cpu.new()
 }
@@ -1008,7 +1020,7 @@ test "mem: unaligned scalar loads/stores 1/2/4/8 hot loop uses fault-driven stub
             c8.set_gpr(7, d.base + 4093)
             c8.set_gpr(1, 1000)
             c8.set_gpr(0, 0x1122334455667788)
-            let r8 = run(code8, mut c8, 100000)
+            let r8 = run_tso(code8, mut c8, 100000)
             assert r8.ok
             assert c8.gpr(0) == 0x1122334455667788
             assert lysis.runtime.read_u64(d, 4093) == 0x1122334455667788
@@ -1022,7 +1034,7 @@ test "mem: unaligned scalar loads/stores 1/2/4/8 hot loop uses fault-driven stub
             c4.set_gpr(7, d.base + 4093)
             c4.set_gpr(1, 1000)
             c4.set_gpr(0, 0xAABBCCDD)
-            let r4 = run(code4, mut c4, 100000)
+            let r4 = run_tso(code4, mut c4, 100000)
             assert r4.ok
             assert c4.gpr(0) == 0xAABBCCDD
             assert lysis.runtime.read_mem_u32(d.base + 4093) == 0xAABBCCDD
@@ -1036,7 +1048,7 @@ test "mem: unaligned scalar loads/stores 1/2/4/8 hot loop uses fault-driven stub
             c2.set_gpr(7, d.base + 4095)
             c2.set_gpr(1, 1000)
             c2.set_gpr(0, 0x1234)
-            let r2 = run(code2, mut c2, 100000)
+            let r2 = run_tso(code2, mut c2, 100000)
             assert r2.ok
             assert c2.gpr(0) == 0x1234
             assert lysis.runtime.read_mem_u16(d.base + 4095) == 0x1234
@@ -1050,7 +1062,7 @@ test "mem: unaligned scalar loads/stores 1/2/4/8 hot loop uses fault-driven stub
             c1.set_gpr(7, d.base + 4095)
             c1.set_gpr(1, 1000)
             c1.set_gpr(0, 0xAB)
-            let r1 = run(code1, mut c1, 100000)
+            let r1 = run_tso(code1, mut c1, 100000)
             assert r1.ok
             assert c1.gpr(0) == 0xAB
             assert lysis.runtime.read_mem_u8(d.base + 4095) == 0xAB
@@ -1165,6 +1177,125 @@ test "mem: atomic RMW uses LSE only when the host has it, else LL/SC" {
                 assert s.lse == 0
                 assert s.llsc > 0
             }
+        }
+    }
+}
+
+priv fn is_ldar_stlr(w: u32) -> bool {
+    let m = w & 0xFFFF_FC00
+    m == 0xC8DF_FC00 || m == 0x88DF_FC00 || m == 0x48DF_FC00 || m == 0x08DF_FC00
+    || m == 0xC89F_FC00 || m == 0x889F_FC00 || m == 0x489F_FC00 || m == 0x089F_FC00
+}
+
+test "mem: T1 emits plain LDR/STR when !tso and LDAR/STLR when tso" {
+    provide { lysis.ffi.Libc } {
+        // mov rax, [rdi] ; mov [rdi+8], rax ; mov rbx, [rdi+rcx*8] ; mov rax, [rdi-4] ; ret
+        let code: [u8] = [
+            0x48, 0x8B, 0x07,
+            0x48, 0x89, 0x47, 0x08,
+            0x48, 0x8B, 0x1C, 0xCF,
+            0x48, 0x8B, 0x47, 0xFC,
+            0xC3,
+        ]
+        let b = lysis.emit.CodeBuf.new()
+        match lysis.translate.translate_block_mode(code, 0x1000, mut b, false) {
+            .Ok(_) => {}
+            .Err(_) => assert false
+        }
+        let n = lysis.emit.CodeBuf.len(b) / 4
+        let saw_ldr = false
+        let saw_str = false
+        let saw_reg = false
+        let saw_ldur = false
+        let saw_ordered = false
+        for i in 0..n {
+            let w = lysis.emit.CodeBuf.word(b, i * 4)
+            if w == 0xF940_00E0 { saw_ldr = true }
+            if w == 0xF900_04E0 { saw_str = true }
+            if w == 0xF861_78E3 { saw_reg = true }
+            if w == 0xF85F_C0E0 { saw_ldur = true }
+            if is_ldar_stlr(w) { saw_ordered = true }
+        }
+        assert saw_ldr
+        assert saw_str
+        assert saw_reg
+        assert saw_ldur
+        assert !saw_ordered
+        let bt = lysis.emit.CodeBuf.new()
+        match lysis.translate.translate_block_mode(code, 0x1000, mut bt, true) {
+            .Ok(_) => {}
+            .Err(_) => assert false
+        }
+        let nt = lysis.emit.CodeBuf.len(bt) / 4
+        let ordered: u64 = 0
+        for i in 0..nt {
+            if is_ldar_stlr(lysis.emit.CodeBuf.word(bt, i * 4)) { ordered += 1 }
+        }
+        assert ordered >= 4
+    }
+}
+
+test "runtime: enable_tso flips mode and clears cached translations" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(rt0) = lysis.runtime.Runtime.open() else { assert false; return }
+            let rt = rt0
+            defer lysis.runtime.Runtime.close(rt)
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            lysis.runtime.write_u64(d, 0, 0x1122334455667788)
+            // mov rax, [rdi] ; ret
+            let code: [u8] = [0x48, 0x8B, 0x07, 0xC3]
+            let c1 = fresh()
+            c1.set_gpr(7, d.base)
+            let r1 = lysis.runtime.run_snippet_in(mut rt, code, 0x1000, mut c1, 64)
+            assert r1.ok
+            assert c1.gpr(0) == 0x1122334455667788
+            assert !rt.tso
+            assert rt.meta.count > 0
+            lysis.runtime.enable_tso(mut rt)
+            assert rt.tso
+            assert rt.meta.count == 0
+            let c2 = fresh()
+            c2.set_gpr(7, d.base)
+            let r2 = lysis.runtime.run_snippet_in(mut rt, code, 0x1000, mut c2, 64)
+            assert r2.ok
+            assert c2.gpr(0) == 0x1122334455667788
+            assert rt.tso
+            assert rt.meta.count > 0
+        }
+    }
+}
+
+test "linux mmap MAP_SHARED requests TSO, MAP_PRIVATE does not" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.syscall.Host } {
+            let st = lysis.syscall.SyscallState.new()
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 9)
+            cpu.set_gpr(7, 0)
+            cpu.set_gpr(6, 4096)
+            cpu.set_gpr(2, 3)
+            cpu.set_gpr(10, 0x21)
+            cpu.set_gpr(8, 0xFFFF_FFFF_FFFF_FFFF)
+            cpu.set_gpr(9, 0)
+            let r = lysis.syscall.dispatch_from_cpu(mut st, mut cpu)
+            assert r != 0xFFFF_FFFF_FFFF_FFFF
+            assert st.tso_req == 1
+            let _ = lysis.ffi.Libc.munmap(r, 4096)
+            let st2 = lysis.syscall.SyscallState.new()
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(0, 9)
+            cpu2.set_gpr(7, 0)
+            cpu2.set_gpr(6, 4096)
+            cpu2.set_gpr(2, 3)
+            cpu2.set_gpr(10, 0x22)
+            cpu2.set_gpr(8, 0xFFFF_FFFF_FFFF_FFFF)
+            cpu2.set_gpr(9, 0)
+            let r2 = lysis.syscall.dispatch_from_cpu(mut st2, mut cpu2)
+            assert r2 != 0xFFFF_FFFF_FFFF_FFFF
+            assert st2.tso_req == 0
+            let _ = lysis.ffi.Libc.munmap(r2, 4096)
         }
     }
 }

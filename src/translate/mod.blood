@@ -52,6 +52,8 @@ pub struct TrState {
     pub rax_val: u64 = 0
     // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
     pub win_abi: bool = false
+    // TSO mode: true emits LDAR/STLR for every guest load/store; false emits plain LDR/STR.
+    pub tso: bool = true
     pub vec_touched: bool = false
     pub vec_needed: bool = false
     pub gpr_dirty: u64 = 0
@@ -203,17 +205,28 @@ priv fn block_needs_vec(code: [u8], rip: u64) -> bool needs { lysis.ffi.Libc } {
 }
 
 pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
-    translate_block_abi(code, rip, mut buf, false)
+    translate_block_mode(code, rip, mut buf, true)
+}
+
+/// Mode-aware Tier-1 translation: `tso` false emits plain LDR/STR, true emits LDAR/STLR.
+pub fn translate_block_mode(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, tso: bool) -> BlockResult needs { lysis.ffi.Libc } {
+    translate_block_abi(code, rip, mut buf, false, tso)
 }
 
 pub fn translate_block_win(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
-    translate_block_abi(code, rip, mut buf, true)
+    translate_block_win_mode(code, rip, mut buf, true)
 }
 
-priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, win_abi: bool) -> BlockResult needs { lysis.ffi.Libc } {
+pub fn translate_block_win_mode(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, tso: bool) -> BlockResult needs { lysis.ffi.Libc } {
+    translate_block_abi(code, rip, mut buf, true, tso)
+}
+
+priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, win_abi: bool, tso: bool) -> BlockResult needs { lysis.ffi.Libc } {
     buf.clear()
+    buf.tso = tso
     let st = TrState {
         win_abi: win_abi
+        tso: tso
         terminated: false
         end: lysis.ir.EndKind.Fallthrough
         has_exit: false
@@ -279,7 +292,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                 }
                 let handled = lysis.translate.syscall.translate_syscall(insn, mut buf, mut st)
                 if !handled {
-                    handled = lysis.translate.x87.translate_x87(insn, mut buf)
+                    handled = lysis.translate.x87.translate_x87_mode(insn, mut buf, tso)
                 }
                 if !handled && insn.op == .Jcc {
                     handled = lysis.translate.int.fast_jcc(insn, mut buf, mut st)
@@ -304,13 +317,13 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     handled = lysis.translate.int.translate_int_ex(insn, mut buf, mut st)
                 }
                 if !handled {
-                    handled = lysis.translate.mem.translate_mem(insn, mut buf)
+                    handled = lysis.translate.mem.translate_mem_mode(insn, mut buf, tso)
                 }
                 if !handled {
                     if insn_uses_vec(insn) {
                         st.vec_touched = true
                     }
-                    handled = lysis.translate.sse.translate_sse(insn, mut buf)
+                    handled = lysis.translate.sse.translate_sse_mode(insn, mut buf, tso)
                 }
                 if !handled {
                     match emit_insn(mut buf, insn, mut st) {
@@ -551,7 +564,7 @@ priv fn alu_rr(mut b: lysis.emit.CodeBuf, op: lysis.ir.OpKind, w64: bool, d: lys
     }
 }
 
-priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind) -> Result<(), TranslateError> {
+priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, tso: bool) -> Result<(), TranslateError> {
     let w = n.prefix.op_size
     if w != 4 && w != 8 {
         return .Err(.Unsupported(op))
@@ -575,7 +588,7 @@ priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
                     }
                 }
                 .Mem(m) => {
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x17, w, false)
+                    lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, x17, w, false, tso)
                     if !alu_rr(mut b, op, w64, d, x17) {
                         return .Err(.Unsupported(op))
                     }
@@ -587,12 +600,12 @@ priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
         .Mem(m) => {
             match n.ops[1] {
                 .Reg(rs) => {
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x17, w, false)
+                    lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, x17, w, false, tso)
                     if !alu_rr(mut b, op, w64, x17, arm(rs)) {
                         return .Err(.Unsupported(op))
                     }
                     if op != .Cmp && op != .Test {
-                        lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x17, w)
+                        lysis.translate.mem.emit_store_mode(mut b, m, n.rip, n.len, x17, w, tso)
                     }
                     .Ok(())
                 }
@@ -604,7 +617,7 @@ priv fn emit_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
 }
 
 /// Emit `dst = dst op src` for a register destination.
-priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> Result<(), TranslateError> {
+priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, tso: bool) -> Result<(), TranslateError> {
     let w = n.prefix.op_size
     let _x16 = rx(16)
     let x17 = rx(17)
@@ -637,7 +650,7 @@ priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> Result<(), Tran
                     }
                 }
                 .Mem(m) => {
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, d, w, false)
+                    lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, d, w, false, tso)
                 }
                 _ => { return .Err(.Unsupported(.Mov)) }
             }
@@ -646,11 +659,11 @@ priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> Result<(), Tran
         .Mem(m) => {
             match n.ops[1] {
                 .Reg(rs) => {
-                    lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, arm(rs), w)
+                    lysis.translate.mem.emit_store_mode(mut b, m, n.rip, n.len, arm(rs), w, tso)
                 }
                 .Imm(v) => {
                     if w == 8 { lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64()) } else { lysis.emit.arm64.mov_imm_w(mut b, x17, v.to_u32()) }
-                    lysis.translate.mem.emit_store(mut b, m, n.rip, n.len, x17, w)
+                    lysis.translate.mem.emit_store_mode(mut b, m, n.rip, n.len, x17, w, tso)
                 }
                 _ => { return .Err(.Unsupported(.Mov)) }
             }
@@ -660,7 +673,7 @@ priv fn emit_mov(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> Result<(), Tran
     }
 }
 
-priv fn emit_mov_ext(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, signed: bool) -> Result<(), TranslateError> {
+priv fn emit_mov_ext(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, signed: bool, tso: bool) -> Result<(), TranslateError> {
     let w = n.prefix.op_size
     let src_size = n.src_size
     match n.ops[0] {
@@ -691,7 +704,7 @@ priv fn emit_mov_ext(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, signed: bool) 
                     }
                 }
                 .Mem(m) => {
-                    lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, d, src_size, signed)
+                    lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, d, src_size, signed, tso)
                     if signed && w == 8 {
                         lysis.emit.arm64.sxtw_x(mut b, d, d)
                     }
@@ -712,9 +725,9 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
     let x17 = rx(17)
     let x4 = rx(4)
     match n.op {
-        .Mov => emit_mov(mut b, n),
-        .Movzx => emit_mov_ext(mut b, n, false),
-        .Movsx => emit_mov_ext(mut b, n, true),
+        .Mov => emit_mov(mut b, n, st.tso),
+        .Movzx => emit_mov_ext(mut b, n, false, st.tso),
+        .Movsx => emit_mov_ext(mut b, n, true, st.tso),
         .Movsxd => {
             match n.ops[0] {
                 .Reg(rd) => {
@@ -728,7 +741,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                             }
                         }
                         .Mem(m) => {
-                            lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, d, 4, false)
+                            lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, d, 4, false, st.tso)
                             if n.prefix.op_size == 8 {
                                 lysis.emit.arm64.sxtw_x(mut b, d, d)
                             }
@@ -759,13 +772,13 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                 _ => .Err(.Unsupported(.Lea)),
             }
         }
-        .Add => emit_alu(mut b, n, .Add),
-        .Sub => emit_alu(mut b, n, .Sub),
-        .And => emit_alu(mut b, n, .And),
-        .Or => emit_alu(mut b, n, .Or),
-        .Xor => emit_alu(mut b, n, .Xor),
-        .Cmp => emit_alu(mut b, n, .Cmp),
-        .Test => emit_alu(mut b, n, .Test),
+        .Add => emit_alu(mut b, n, .Add, st.tso),
+        .Sub => emit_alu(mut b, n, .Sub, st.tso),
+        .And => emit_alu(mut b, n, .And, st.tso),
+        .Or => emit_alu(mut b, n, .Or, st.tso),
+        .Xor => emit_alu(mut b, n, .Xor, st.tso),
+        .Cmp => emit_alu(mut b, n, .Cmp, st.tso),
+        .Test => emit_alu(mut b, n, .Test, st.tso),
         .Neg => {
             match n.ops[0] {
                 .Reg(rd) => {
@@ -960,7 +973,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                             .Ok(())
                         }
                         .Mem(m) => {
-                            lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, x17, n.prefix.op_size, false)
+                            lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, x17, n.prefix.op_size, false, st.tso)
                             if w64 { lysis.emit.arm64.mul_x(mut b, d, d, x17) } else { lysis.emit.arm64.mul_w(mut b, d, d, x17) }
                             if w64 { lysis.emit.arm64.tst_reg_x(mut b, d, d) } else { lysis.emit.arm64.tst_reg_w(mut b, d, d) }
                             .Ok(())

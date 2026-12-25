@@ -400,6 +400,7 @@ test "kernel32 threads events modules strings" {
         let th = lysis.win32.create_thread(mut st, 0x4000, 7, 0, tid_out)
         assert th != 0
         assert lysis.win32.r32(tid_out) == 1001
+        assert st.tso_req == 1
         // A created thread stays unsignaled until it exits; mark it signaled here to
         // model thread completion without running a scheduler loop.
         assert lysis.win32.wait_for_single_object(mut st, th, 0) == lysis.win32.WAIT_TIMEOUT

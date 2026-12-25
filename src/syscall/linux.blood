@@ -261,6 +261,7 @@ pub struct SyscallState {
     pub altstack_flags: u32
     pub memfd_seq: u64
     pub robust_list: u64
+    pub tso_req: u32
 }
 
 pub fn SyscallState.new() -> SyscallState needs { Host } {
@@ -284,6 +285,7 @@ pub fn SyscallState.new() -> SyscallState needs { Host } {
         altstack_flags: 0
         memfd_seq: 1
         robust_list: 0
+        tso_req: 0
     }
 }
 
@@ -504,7 +506,7 @@ pub fn dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, nr: u64, a0: u
         return r.to_u64()
     }
     if nr == 9 { // mmap
-        return do_mmap(a0, a1, a2, a3, a4, a5)
+        return do_mmap(mut st, a0, a1, a2, a3, a4, a5)
     }
     if nr == 10 { // mprotect (guest bookkeeping only; host mapping stays RW)
         return 0
@@ -831,7 +833,7 @@ priv fn stat_at(dirfd: i32, path: u64, statbuf: u64, host_flags: i32) -> u64
     r.to_u64()
 }
 
-priv fn do_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> u64
+priv fn do_mmap(mut st: SyscallState, addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> u64
     needs { lysis.ffi.Libc } {
     if len == 0 { return lerr(EINVAL) }
     if (off & 0xFFF) != 0 { return lerr(EINVAL) }
@@ -849,6 +851,9 @@ priv fn do_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     let host_fd: i32 = if (flags & 0x20) != 0 { -1 } else { fd.to_i32() }
     let r = lysis.ffi.Libc.mmap(map_addr, map_len, host_prot, host_flags, host_fd, off.to_i64())
     if r == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
+    // MAP_SHARED (1) / MAP_SHARED_VALIDATE (3): another process or thread can observe
+    // these pages, so T1 must use TSO-ordered loads/stores from here on.
+    if (flags & 1) != 0 { st.tso_req = 1 }
     if fixed { addr } else { r }
 }
 

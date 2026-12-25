@@ -1110,6 +1110,10 @@ priv fn flush_const_lits(mut b: lysis.emit.CodeBuf) {
 }
 
 priv fn emit_ld(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, size: u8, signed: bool) {
+    if b.tso {
+        lysis.translate.mem.emit_load_mode(mut b, m, rip, len, out, size, signed, true)
+        return
+    }
     let x16 = rx(16)
     let x17 = rx(17)
     if reg_off_ok(m, size) {
@@ -1135,6 +1139,10 @@ priv fn emit_ld(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64
 }
 
 priv fn emit_st(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, src: lysis.isa.arm64.ArmReg, size: u8) {
+    if b.tso {
+        lysis.translate.mem.emit_store_mode(mut b, m, rip, len, src, size, true)
+        return
+    }
     let x16 = rx(16)
     let x17 = rx(17)
     if reg_off_ok(m, size) {
@@ -4976,7 +4984,12 @@ pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo
 }
 
 pub fn compile_hint(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, prev_fcmp: bool) -> CompileInfo {
+    compile_hint_mode(code, rip, mut buf, prev_fcmp, false)
+}
+
+pub fn compile_hint_mode(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, prev_fcmp: bool, tso: bool) -> CompileInfo {
     buf.clear()
+    buf.tso = tso
     let cfg = lysis.opt.ir.Cfg.new()
     if !lysis.opt.cfg.build(code, rip, mut cfg) {
         return CompileInfo.fail2(rip, 10 + cfg.fail_reason, cfg.fail_at)
@@ -5951,7 +5964,12 @@ priv fn plan_reg_mask(cfg: lysis.opt.ir.Cfg, bfold: BaseFold, pfold: PtrFold, vp
 }
 
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
+    compile_fn_mode(code, rip, shadow_base, shadow_limit, mut buf, false)
+}
+
+pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, tso: bool) -> CompileInfo {
     buf.clear()
+    buf.tso = tso
     let cfg = lysis.opt.ir.Cfg.new()
     if !lysis.opt.cfg.build_fn(code, rip, mut cfg) {
         return CompileInfo.fail2(rip, 1, cfg.fail_at)

@@ -878,6 +878,10 @@ pub fn translate_sse(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
     translate_sse_h(insn, mut b, 16448, 0)
 }
 
+pub fn translate_sse_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, tso: bool) -> bool {
+    translate_sse_h_mode(insn, mut b, 16448, 0, tso)
+}
+
 /// Variant used by the Tier-2 codegen: `hint` is a vector register unused anywhere in
 /// the compiled region (or >= 32 for none); handlers can use it as scratch without
 /// spilling/restoring the guest's live vector register.
@@ -918,6 +922,10 @@ pub fn emit_bcast_mul_f32(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, hint: u64
 }
 
 pub fn translate_sse_h(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64, eaf: u64) -> bool {
+    translate_sse_h_mode(insn, mut b, hint, eaf, true)
+}
+
+pub fn translate_sse_h_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64, eaf: u64, tso: bool) -> bool {
     let is256 = insn_is256(insn)
     let is_vex = insn_is_vex(insn)
     let cop = canon(insn.op)
@@ -1068,10 +1076,10 @@ pub fn translate_sse_h(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64
         .Movmskpd => handle_movmsk(mut b, insn, is256, 64),
         .Pmovmskb => handle_movmsk(mut b, insn, is256, 8),
         .Ptest => handle_ptest(mut b, insn, false, is_vex),
-        .Pinsrb => handle_pinsr(mut b, insn, is_vex, 8),
-        .Pinsrw => handle_pinsr(mut b, insn, is_vex, 16),
-        .Pinsrd => handle_pinsr(mut b, insn, is_vex, 32),
-        .Pinsrq => handle_pinsr(mut b, insn, is_vex, 64),
+        .Pinsrb => handle_pinsr(mut b, insn, is_vex, 8, tso),
+        .Pinsrw => handle_pinsr(mut b, insn, is_vex, 16, tso),
+        .Pinsrd => handle_pinsr(mut b, insn, is_vex, 32, tso),
+        .Pinsrq => handle_pinsr(mut b, insn, is_vex, 64, tso),
         .Pextrb => handle_pextr(mut b, insn, 8),
         .Pextrw => handle_pextr(mut b, insn, 16),
         .Pextrd => handle_pextr(mut b, insn, 32),
@@ -2830,7 +2838,7 @@ priv fn handle_pmovx(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
 // PINSR / PEXTR / EXTRACTPS / INSERTPS
 // ---------------------------------------------------------------------------
 
-priv fn load_elem_gpr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.isa.x86.Operand, esize: u32, dst_gpr: u64) -> bool {
+priv fn load_elem_gpr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.isa.x86.Operand, esize: u32, dst_gpr: u64, tso: bool) -> bool {
     match op {
         .Reg(r) => {
             let src = lysis.isa.x86.XReg.code(r)
@@ -2845,14 +2853,14 @@ priv fn load_elem_gpr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.isa
         }
         .Mem(m) => {
             let sz: u8 = if esize == 64 { 8 } else if esize == 32 { 4 } else if esize == 16 { 2 } else { 1 }
-            lysis.translate.mem.emit_load(mut b, m, n.rip, n.len, rx(dst_gpr), sz, false)
+            lysis.translate.mem.emit_load_mode(mut b, m, n.rip, n.len, rx(dst_gpr), sz, false, tso)
             true
         }
         _ => false
     }
 }
 
-priv fn handle_pinsr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, esize: u32) -> bool {
+priv fn handle_pinsr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, esize: u32, tso: bool) -> bool {
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
@@ -2865,7 +2873,7 @@ priv fn handle_pinsr(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, 
                 let c1 = src_reg(mut b, n, n.ops[1], false, 0, s0, 0, 0)
                 e_vmov(mut b, d, c1)
             }
-            if !load_elem_gpr(mut b, n, src_op, esize, 16) { return false }
+            if !load_elem_gpr(mut b, n, src_op, esize, 16, tso) { return false }
             let maxlane: u32 = if esize == 8 { 16 } else if esize == 16 { 8 } else if esize == 32 { 4 } else { 2 }
             e_ins_gen(mut b, esize, idx % maxlane, d, 16)
             vex_zero_upper(mut b, d, is_vex, false)
