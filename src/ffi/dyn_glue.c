@@ -41,6 +41,7 @@ static int dyn_trace_on(void);
 static uint64_t g_ctx = 0;
 uint64_t lysis_dyn_get_ctx(void) { return g_ctx; }
 void lysis_dyn_set_ctx(uint64_t p) { g_ctx = p; }
+int lysis_dyn_dump_enabled(void) { static int v = -1; if (v < 0) v = getenv("LYSIS_DUMP_BLOCKS") ? 1 : 0; return v; }
 
 // -- Gate 3.1: guest DT_NEEDED soname -> host dylib mapping -------------------------
 // Linux graphics binaries declare libSDL2-2.0.so.0 / libGL.so.1 / libvulkan.so.1 in

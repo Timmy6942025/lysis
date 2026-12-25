@@ -15,6 +15,7 @@ pub shareable extern service Libc {
     fn lysis_dyn_thread_count() -> u64 = "lysis_dyn_thread_count"
     fn lysis_host_thread_count() -> i32 = "lysis_host_thread_count"
     fn lysis_dyn_thunk_for_idx(idx: u64) -> u64 = "lysis_dyn_thunk_for_idx"
+    fn lysis_dyn_dump_enabled() -> i32 = "lysis_dyn_dump_enabled"
     fn lysis_dyn_thunk_for_guest(stub: u64) -> u64 = "lysis_dyn_thunk_for_guest"
     fn lysis_host_jit_alloc(len: u64) -> u64 = "lysis_host_jit_alloc"
     fn lysis_host_anon_map(hint: u64, len: u64, prot: i32) -> u64 = "lysis_host_anon_map"
