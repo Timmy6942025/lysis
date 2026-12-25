@@ -138,6 +138,34 @@ priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.
     e_str(mut b, rt, rn, size)
 }
 
+/// 8-byte LDAR/STLR with a spare scratch register: test alignment with one non-flag
+/// AND + CBNZ instead of three TB(N)Z tests.
+@overflow(wrap)
+priv fn e_ldar8_scratch(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, tmp: lysis.isa.arm64.ArmReg) {
+    if !lysis.emit.arm64.and_imm_w(mut b, tmp, rn, 7) {
+        e_ldar(mut b, rt, rn, 8)
+        return
+    }
+    lysis.emit.arm64.cbnz_x_here(mut b, tmp, 12)
+    b.emit32(0xC8DF_FC00 | (rb(rn) << 5) | rb(rt))
+    lysis.emit.arm64.b_here(mut b, 12)
+    e_ldr(mut b, rt, rn, 8)
+    lysis.emit.arm64.dmb_ish(mut b)
+}
+
+@overflow(wrap)
+priv fn e_stlr8_scratch(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, tmp: lysis.isa.arm64.ArmReg) {
+    if !lysis.emit.arm64.and_imm_w(mut b, tmp, rn, 7) {
+        e_stlr(mut b, rt, rn, 8)
+        return
+    }
+    lysis.emit.arm64.cbnz_x_here(mut b, tmp, 12)
+    b.emit32(0xC89F_FC00 | (rb(rn) << 5) | rb(rt))
+    lysis.emit.arm64.b_here(mut b, 12)
+    lysis.emit.arm64.dmb_ish(mut b)
+    e_str(mut b, rt, rn, 8)
+}
+
 priv fn has_lse() -> bool needs { lysis.ffi.Libc } {
     lysis.ffi.Libc.lysis_host_has_lse() != 0
 }
@@ -684,17 +712,17 @@ priv fn tr_push(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool 
                 // push rsp stores the pre-decrement stack pointer.
                 lysis.emit.arm64.mov_reg_x(mut b, x16, x4)
                 lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
-                e_stlr(mut b, x16, x4, 8)
+                e_stlr8_scratch(mut b, x16, x4, x17)
             } else {
                 lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
-                e_stlr(mut b, s, x4, 8)
+                e_stlr8_scratch(mut b, s, x4, x16)
             }
             true
         }
         .Imm(v) => {
             lysis.emit.arm64.mov_imm_x(mut b, x17, v.to_u64())
             lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
-            e_stlr(mut b, x17, x4, 8)
+            e_stlr8_scratch(mut b, x17, x4, x16)
             true
         }
         .Mem(m) => {
@@ -702,7 +730,7 @@ priv fn tr_push(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool 
             emit_ea_full(mut b, m, n.rip, n.len, x16, a32, true)
             e_ldar(mut b, x17, x16, 8)
             lysis.emit.arm64.sub_imm_x(mut b, x4, x4, 8)
-            e_stlr(mut b, x17, x4, 8)
+            e_stlr8_scratch(mut b, x17, x4, x16)
             true
         }
         _ => false
@@ -718,17 +746,17 @@ priv fn tr_pop(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
             let d = arm(rd)
             if rb(d) == 4 {
                 // pop rsp: the loaded value becomes RSP (no increment survives).
-                e_ldar(mut b, x16, x4, 8)
+                e_ldar8_scratch(mut b, x16, x4, x17)
                 lysis.emit.arm64.mov_reg_x(mut b, x4, x16)
             } else {
-                e_ldar(mut b, x16, x4, 8)
+                e_ldar8_scratch(mut b, x16, x4, x17)
                 lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
                 lysis.emit.arm64.mov_reg_x(mut b, d, x16)
             }
             true
         }
         .Mem(m) => {
-            e_ldar(mut b, x16, x4, 8)
+            e_ldar8_scratch(mut b, x16, x4, x17)
             lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
             // Destination address is computed after the increment; stash the value so the
             // EA scratch registers are free.
@@ -748,8 +776,9 @@ priv fn tr_leave(n: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
     let _ = n
     let x4 = r(4)
     let x5 = r(5)
+    let x16 = r(16)
     lysis.emit.arm64.mov_reg_x(mut b, x4, x5)
-    e_ldar(mut b, x5, x4, 8)
+    e_ldar8_scratch(mut b, x5, x4, x16)
     lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
     true
 }
