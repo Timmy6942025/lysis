@@ -1,6 +1,3 @@
-/// Shared T1 vector-dirty flag in unused Cpu word 23 (byte offset 184).
-const OFF_VEC_DIRTY: u64 = 184
-
 /// Tier-1 block translator: decode x86-64 instructions into ARM64 emitted into a CodeBuf.
 /// The block ABI: X0 = pointer to Cpu.words, X28 = copy of it, X0..X15 = guest RAX..R15
 /// reloaded in the prologue and stored back in the epilogue, return value X0 = next guest RIP.
@@ -149,6 +146,13 @@ priv fn flush_gpr_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
     }
 }
 
+priv fn flush_vec_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
+    if st.vec_touched {
+        lysis.translate.sse.emit_v_epilogue(mut b)
+        st.vec_touched = false
+    }
+}
+
 priv fn is_gpr_term(op: lysis.ir.OpKind) -> bool {
     op == .Jmp || op == .Jcc || op == .Call || op == .Ret || op == .Jrcxz
     || op == .Jecxz || op == .Loop || op == .Loope || op == .Loopne
@@ -201,10 +205,12 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                 return BlockResult.Err(.NoTerminator)
             }
             flush_gpr_dirty(mut buf, mut st)
+            flush_vec_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else if off > 0 && buf.remaining() < 2048 {
             flush_gpr_dirty(mut buf, mut st)
+            flush_vec_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else {
@@ -214,6 +220,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                 track_gpr_writes(mut st, insn)
                 if is_gpr_term(insn.op) {
                     flush_gpr_dirty(mut buf, mut st)
+                    flush_vec_dirty(mut buf, mut st)
                 }
                 let kill = match insn.op {
                     .Add | .Sub | .And | .Or | .Xor | .Cmp | .Test => !insn.prefix.lock
@@ -261,9 +268,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     handled = lysis.translate.mem.translate_mem(insn, mut buf)
                 }
                 if !handled {
-                    if !st.vec_touched && insn_uses_vec(insn) {
-                        lysis.emit.arm64.mov_imm_x(mut buf, rx(16), 1)
-                        lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), OFF_VEC_DIRTY)
+                    if insn_uses_vec(insn) {
                         st.vec_touched = true
                     }
                     handled = lysis.translate.sse.translate_sse(insn, mut buf)
@@ -347,6 +352,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                             return BlockResult.Err(.Decode(e))
                         }
                         flush_gpr_dirty(mut buf, mut st)
+                        flush_vec_dirty(mut buf, mut st)
                         emit_fallthrough(mut buf, mut st, rip + off)
                     }
                     _ => { return BlockResult.Err(.Decode(e)) }
@@ -368,15 +374,6 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
         buf.set_word(st.lit_site, (lw & 0xFF00_001F) | (limm << 5))
     }
     let epi = buf.len()
-    lysis.emit.arm64.ldr_x(mut buf, rx(17), rx(28), OFF_VEC_DIRTY)
-    let vskip = buf.len()
-    lysis.emit.arm64.cbz_x_here(mut buf, rx(17), 0)
-    lysis.translate.sse.emit_v_epilogue(mut buf)
-    let vafter = buf.len()
-    let vdelta = vafter.to_i64() - vskip.to_i64()
-    let vimm = ((vdelta >> 2) & 0x7FFFF).to_u32()
-    let vw = buf.word(vskip)
-    buf.set_word(vskip, (vw & 0xFF00_001F) | (vimm << 5))
     if !st.win_abi { lysis.emit.arm64.str_x(mut buf, rx(23), rx(28), lysis.runtime.OFF_CHAIN_BUDGET) }
     lysis.emit.arm64.mrs_nzcv(mut buf, rx(17))
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
@@ -468,7 +465,6 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.str_x_pre(mut b, rx(20), lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.str_x_pre(mut b, rx(21), lysis.isa.arm64.sp(), -16)
-    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), x28, OFF_VEC_DIRTY)
     let _ = x16
 }
 

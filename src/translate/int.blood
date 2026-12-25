@@ -3441,19 +3441,39 @@ priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
         // CMP (6) / TEST (7): d is the unchanged left operand
         lysis.emit.arm64.mov_imm_x(mut b, t, kbyte)
         if has_reg {
-            if op == 6 {
-                if w == 4 { lysis.emit.arm64.sub_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.sub_reg_x(mut b, u, d, rhsr) }
+            let same = rb(rhsr) == rb(d)
+            if same && (w == 4 || w == 8) {
+                if w == 8 {
+                    if op == 6 {
+                        lysis.emit.arm64.stp_x(mut b, t, zr, zb, 192)
+                    } else {
+                        lysis.emit.arm64.stp_x(mut b, t, d, zb, 192)
+                    }
+                    lysis.emit.arm64.stp_x(mut b, d, d, zb, 208)
+                } else {
+                    lysis.emit.arm64.mov_reg_w(mut b, u, d)
+                    if op == 6 {
+                        lysis.emit.arm64.stp_x(mut b, t, zr, zb, 192)
+                    } else {
+                        lysis.emit.arm64.stp_x(mut b, t, u, zb, 192)
+                    }
+                    lysis.emit.arm64.stp_x(mut b, u, u, zb, 208)
+                }
             } else {
-                if w == 4 { lysis.emit.arm64.and_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.and_reg_x(mut b, u, d, rhsr) }
-            }
-            if w == 8 {
-                lysis.emit.arm64.stp_x(mut b, t, u, zb, 192)
-                lysis.emit.arm64.stp_x(mut b, d, rhsr, zb, 208)
-            } else {
-                lysis.emit.arm64.stp_x(mut b, t, u, zb, 192)
-                lysis.emit.arm64.mov_reg_w(mut b, t, d)
-                lysis.emit.arm64.mov_reg_w(mut b, u, rhsr)
-                lysis.emit.arm64.stp_x(mut b, t, u, zb, 208)
+                if op == 6 {
+                    if w == 4 { lysis.emit.arm64.sub_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.sub_reg_x(mut b, u, d, rhsr) }
+                } else {
+                    if w == 4 { lysis.emit.arm64.and_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.and_reg_x(mut b, u, d, rhsr) }
+                }
+                if w == 8 {
+                    lysis.emit.arm64.stp_x(mut b, t, u, zb, 192)
+                    lysis.emit.arm64.stp_x(mut b, d, rhsr, zb, 208)
+                } else {
+                    lysis.emit.arm64.stp_x(mut b, t, u, zb, 192)
+                    lysis.emit.arm64.mov_reg_w(mut b, t, d)
+                    lysis.emit.arm64.mov_reg_w(mut b, u, rhsr)
+                    lysis.emit.arm64.stp_x(mut b, t, u, zb, 208)
+                }
             }
         } else {
             lysis.emit.arm64.str_x(mut b, t, zb, 192)
