@@ -3015,6 +3015,8 @@ priv struct BaseFold {
     pivot: [i64; 96]
     need_init: [bool; 96]
     last_use: [u64; 96]
+    skip_base: [bool; 96]
+    skip_ii: [u64; 96]
 }
 
 priv fn writes_gpr_reg(n: lysis.ir.Insn, reg: u64) -> bool {
@@ -3137,7 +3139,7 @@ priv fn block_reg_used(cfg: lysis.opt.ir.Cfg, bi: u64, reg: u64) -> bool {
 }
 
 priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> BaseFold {
-    let out = BaseFold { has_any: false, active: [false; 96], base_reg: [0; 96], ptr_reg: [64; 96], pivot: [0; 96], need_init: [false; 96], last_use: [0; 96] }
+    let out = BaseFold { has_any: false, active: [false; 96], base_reg: [0; 96], ptr_reg: [64; 96], pivot: [0; 96], need_init: [false; 96], last_use: [0; 96], skip_base: [false; 96], skip_ii: [0; 96] }
     let bi: u64 = 0
     while bi < cfg.nblocks {
         let cnt = cfg.blocks[bi].count
@@ -3276,6 +3278,53 @@ priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> BaseFold {
                                         out.pivot[bi] = mn
                                         out.need_init[bi] = first_write > first_use
                                         out.last_use[bi] = last_use
+                                        let bterm = cfg.blocks[bi].insns[cnt - 1].insn
+                                        if bterm.op is .Jcc && term_target(bterm) == cfg.blocks[bi].guest_rip && out.need_init[bi] {
+                                            let wcount: u64 = 0
+                                            let wj: u64 = 0
+                                            let wok = false
+                                            let jw: u64 = 0
+                                            while jw < cnt - 1 {
+                                                let iw = cfg.blocks[bi].insns[jw]
+                                                if !iw.removed && !iw.hoisted && writes_gpr_reg(iw.insn, b) {
+                                                    wcount += 1
+                                                    wj = jw
+                                                    if iw.flags_dead && jw >= last_use {
+                                                        if iw.insn.op is .Add || iw.insn.op is .Sub {
+                                                            match iw.insn.ops[1] {
+                                                                .Imm(_) => { wok = true }
+                                                                _ => {}
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                jw += 1
+                                            }
+                                            if wcount == 1 && wok {
+                                                let later_ok = true
+                                                let jr: u64 = wj + 1
+                                                while jr < cnt && later_ok {
+                                                    let ir = cfg.blocks[bi].insns[jr].insn
+                                                    let kr: u64 = 0
+                                                    while kr < ir.nops.to_u64() && later_ok {
+                                                        match ir.ops[kr] {
+                                                            .Reg(r) => { if lysis.isa.x86.XReg.code(r) == b { later_ok = false } }
+                                                            .Mem(m) => {
+                                                                if m.has_base && lysis.isa.x86.XReg.code(m.base) == b { later_ok = false }
+                                                                if m.has_index && lysis.isa.x86.XReg.code(m.index) == b { later_ok = false }
+                                                            }
+                                                            _ => {}
+                                                        }
+                                                        kr += 1
+                                                    }
+                                                    jr += 1
+                                                }
+                                                if later_ok {
+                                                    out.skip_base[bi] = true
+                                                    out.skip_ii[bi] = wj
+                                                }
+                                            }
+                                        }
                                         folded = true
                                     }
                                 }
@@ -3283,6 +3332,250 @@ priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> BaseFold {
                         }
                     }
                     b += 1
+                }
+            }
+        }
+        bi += 1
+    }
+    out
+}
+
+@derive(Copy)
+priv struct VPost {
+    has_any: bool
+    active: [u64; 96]
+    pair_ii: [u64; 96]
+    ptr_reg: [u64; 96]
+    base_reg: [u64; 96]
+    idx_reg: [u64; 96]
+    scale: [u64; 96]
+    off: [i64; 96]
+    inc: [u64; 96]
+}
+
+priv fn vpost_plan(cfg: lysis.opt.ir.Cfg, bfold: BaseFold) -> VPost {
+    let out = VPost {
+        has_any: false, active: [0; 96], pair_ii: [0; 96], ptr_reg: [0; 96],
+        base_reg: [0; 96], idx_reg: [0; 96], scale: [0; 96], off: [0; 96], inc: [0; 96]
+    }
+    let bi: u64 = 0
+    while bi < cfg.nblocks {
+        let cnt = cfg.blocks[bi].count
+        if cnt >= 4 {
+            let term = cfg.blocks[bi].insns[cnt - 1].insn
+            if term.op is .Jcc && term_target(term) == cfg.blocks[bi].guest_rip {
+                let found = false
+                let j: u64 = 0
+                while j + 1 < cnt - 1 && !found {
+                    let ir1 = cfg.blocks[bi].insns[j]
+                    let ir2 = cfg.blocks[bi].insns[j + 1]
+                    if !ir1.removed && !ir1.hoisted && !ir2.removed && !ir2.hoisted
+                        && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
+                        let vp = vec_pair_info(ir1.insn, ir2.insn)
+                        if vp.ok && vp.is_load {
+                            let idxc = vp.index
+                            let step: u64 = 0
+                            let wcnt: u64 = 0
+                            let k: u64 = 0
+                            while k < cnt - 1 {
+                                let ik = cfg.blocks[bi].insns[k]
+                                if !ik.removed && !ik.hoisted && writes_gpr_reg(ik.insn, idxc) {
+                                    wcnt += 1
+                                    if ik.insn.op is .Add {
+                                        match ik.insn.ops[1] {
+                                            .Imm(v) => { if v > 0 && v <= 4095 { step = v.to_u64() } }
+                                            _ => {}
+                                        }
+                                    } else if ik.insn.op is .Inc {
+                                        step = 1
+                                    }
+                                }
+                                k += 1
+                            }
+                            if wcnt == 1 && step > 0 && vp.scale > 0 && vp.scale <= 3 {
+                                let incb = step << vp.scale
+                                if incb > 0 && incb <= 1008 && (incb % 16) == 0 {
+                                    let used: u64 = 0
+                                    let k2: u64 = 0
+                                    while k2 < cnt - 1 {
+                                        let ik = cfg.blocks[bi].insns[k2].insn
+                                        let nk: u64 = 0
+                                        while nk < ik.nops.to_u64() {
+                                            match ik.ops[nk] {
+                                                .Reg(r) => { used |= 1u64 << lysis.isa.x86.XReg.code(r) }
+                                                .Mem(m) => {
+                                                    if m.has_base { used |= 1u64 << lysis.isa.x86.XReg.code(m.base) }
+                                                    if m.has_index { used |= 1u64 << lysis.isa.x86.XReg.code(m.index) }
+                                                }
+                                                _ => {}
+                                            }
+                                            nk += 1
+                                        }
+                                        k2 += 1
+                                    }
+                                    let reg: u64 = 64
+                                    let c: u64 = 0
+                                    while c < 16 && reg == 64 {
+                                        if c != 4 && ((used >> c) & 1) == 0 { reg = c }
+                                        c += 1
+                                    }
+                                    if reg < 16 {
+                                        out.active[bi] = bi + 1
+                                        out.has_any = true
+                                        out.pair_ii[bi] = j
+                                        out.ptr_reg[bi] = reg
+                                        out.base_reg[bi] = vp.base
+                                        out.idx_reg[bi] = idxc
+                                        out.scale[bi] = vp.scale
+                                        out.off[bi] = vp.off
+                                        out.inc[bi] = incb
+                                        found = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        bi += 1
+    }
+    out
+}
+
+@derive(Copy)
+priv struct LDwn {
+    has_any: bool
+    active: [u64; 96]
+    add_ii: [u64; 96]
+    cmp_ii: [u64; 96]
+    idx: [u64; 96]
+    bound: [u64; 96]
+    step: [u64; 96]
+    shift: [u64; 96]
+    cnt: [u64; 96]
+}
+
+priv fn loopcount_plan(cfg: lysis.opt.ir.Cfg, vpost: VPost) -> LDwn {
+    let out = LDwn {
+        has_any: false, active: [0; 96], add_ii: [0; 96], cmp_ii: [0; 96],
+        idx: [0; 96], bound: [0; 96], step: [0; 96], shift: [0; 96], cnt: [0; 96]
+    }
+    let bi: u64 = 0
+    while bi < cfg.nblocks {
+        let cnt = cfg.blocks[bi].count
+        if cnt >= 4 && vpost.active[bi] == bi + 1 {
+            let term = cfg.blocks[bi].insns[cnt - 1].insn
+            if term.op is .Jcc && term_target(term) == cfg.blocks[bi].guest_rip
+                && lysis.isa.x86.CondCode.code(term.cc) == 5 {
+                let ci = cfg.blocks[bi].insns[cnt - 2]
+                if !ci.removed && !ci.hoisted && ci.insn.op is .Cmp && ci.insn.nops == 2 {
+                    match ci.insn.ops[0] {
+                        .Reg(r) => {
+                            let idxc = lysis.isa.x86.XReg.code(r)
+                            match ci.insn.ops[1] {
+                                .Imm(bound) => {
+                                    if bound > 0 && bound <= 65535 {
+                                        let step: u64 = 0
+                                        let addj: u64 = 0
+                                        let wcnt: u64 = 0
+                                        let k: u64 = 0
+                                        while k < cnt - 2 {
+                                            let ik = cfg.blocks[bi].insns[k]
+                                            if !ik.removed && !ik.hoisted && writes_gpr_reg(ik.insn, idxc) {
+                                                wcnt += 1
+                                                addj = k
+                                                if ik.insn.op is .Add {
+                                                    match ik.insn.ops[1] {
+                                                        .Imm(v) => { if v > 0 && v <= 4095 { step = v.to_u64() } }
+                                                        _ => {}
+                                                    }
+                                                } else if ik.insn.op is .Inc {
+                                                    step = 1
+                                                }
+                                            }
+                                            k += 1
+                                        }
+                                        if wcnt == 1 && step > 0 {
+                                            let shift: u64 = 0
+                                            let p2 = true
+                                            let sv = step
+                                            while sv > 1 && p2 {
+                                                if (sv & 1) != 0 { p2 = false } else { sv >>= 1; shift += 1 }
+                                            }
+                                            if p2 && shift >= 1 && shift <= 30 {
+                                                let aik = cfg.blocks[bi].insns[addj]
+                                                let ok = aik.flags_dead
+                                                let pi0 = vpost.pair_ii[bi]
+                                                let j: u64 = 0
+                                                while j < cnt - 2 && ok {
+                                                    if j != addj {
+                                                        let iu = cfg.blocks[bi].insns[j].insn
+                                                        let jj: u64 = 0
+                                                        let ispair = j == pi0 || j == pi0 + 1
+                                                        if !ispair {
+                                                        while jj < iu.nops.to_u64() && ok {
+                                                            match iu.ops[jj] {
+                                                                .Reg(rr) => { if lysis.isa.x86.XReg.code(rr) == idxc { ok = false } }
+                                                                .Mem(m) => {
+                                                                    if m.has_base && lysis.isa.x86.XReg.code(m.base) == idxc { ok = false }
+                                                                    if m.has_index && lysis.isa.x86.XReg.code(m.index) == idxc { ok = false }
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                            jj += 1
+                                                        }
+                                                        }
+                                                    }
+                                                    j += 1
+                                                }
+                                                if ok {
+                                                    let used: u64 = 0
+                                                    let j2: u64 = 0
+                                                    while j2 < cnt - 2 {
+                                                        let ik = cfg.blocks[bi].insns[j2].insn
+                                                        let nk: u64 = 0
+                                                        while nk < ik.nops.to_u64() {
+                                                            match ik.ops[nk] {
+                                                                .Reg(rr) => { used |= 1u64 << lysis.isa.x86.XReg.code(rr) }
+                                                                .Mem(m) => {
+                                                                    if m.has_base { used |= 1u64 << lysis.isa.x86.XReg.code(m.base) }
+                                                                    if m.has_index { used |= 1u64 << lysis.isa.x86.XReg.code(m.index) }
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                            nk += 1
+                                                        }
+                                                        j2 += 1
+                                                    }
+                                                    let reg: u64 = 64
+                                                    let c: u64 = 0
+                                                    while c < 16 && reg == 64 {
+                                                        if c != 4 && ((used >> c) & 1) == 0 && c != vpost.ptr_reg[bi] { reg = c }
+                                                        c += 1
+                                                    }
+                                                    if reg < 16 {
+                                                        out.active[bi] = bi + 1
+                                                        out.has_any = true
+                                                        out.add_ii[bi] = addj
+                                                        out.cmp_ii[bi] = cnt - 2
+                                                        out.idx[bi] = idxc
+                                                        out.bound[bi] = bound.to_u64()
+                                                        out.step[bi] = step
+                                                        out.shift[bi] = shift
+                                                        out.cnt[bi] = reg
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -4120,6 +4413,8 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let vhint = region_hint(cfg)
     let bfold = base_fold_plan(mut cfg)
     let pfold = ptr_fold_plan(mut cfg)
+    let vpost = vpost_plan(cfg, bfold)
+    let ldwn = loopcount_plan(cfg, vpost)
     let xlive = lysis.opt.pass.compute_xmm_live_out(cfg)
     let self_calls: u64 = 0
     let self_ret: u64 = 0
@@ -4371,7 +4666,24 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 }
             }
         }
-        if pfold.active == bi + 1 || bfold_loop {
+        if vpost.active[bi] == bi + 1 {
+            let vpr = vpost.ptr_reg[bi]
+            lysis.emit.arm64.str_x(mut buf, rx(vpr), x28, vpr * 8)
+            lysis.emit.arm64.add_reg_lsl_x(mut buf, rx(vpr), rx(vpost.base_reg[bi]), rx(vpost.idx_reg[bi]), vpost.scale[bi])
+            if vpost.off[bi] < 0 {
+                lysis.emit.arm64.sub_imm_x(mut buf, rx(vpr), rx(vpr), (0 - vpost.off[bi]).to_u64())
+            } else if vpost.off[bi] > 0 {
+                lysis.emit.arm64.add_imm_x(mut buf, rx(vpr), rx(vpr), vpost.off[bi].to_u64())
+            }
+        }
+        if ldwn.active[bi] == bi + 1 {
+            let lc_reg = ldwn.cnt[bi]
+            lysis.emit.arm64.str_x(mut buf, rx(lc_reg), x28, lc_reg * 8)
+            lysis.emit.arm64.mov_imm_x(mut buf, x16, ldwn.bound[bi])
+            lysis.emit.arm64.sub_reg_x(mut buf, rx(lc_reg), x16, rx(ldwn.idx[bi]))
+            lysis.emit.arm64.lsr_imm_x(mut buf, rx(lc_reg), rx(lc_reg), ldwn.shift[bi])
+        }
+        if pfold.active == bi + 1 || bfold_loop || vpost.active[bi] == bi + 1 || ldwn.active[bi] == bi + 1 {
             pbody = buf.len()
         }
         let cnt = cfg.blocks[bi].count
@@ -4384,6 +4696,33 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let ii: u64 = 0
         while ii < body_end {
             let ir1 = cfg.blocks[bi].insns[ii]
+            if ldwn.active[bi] == bi + 1 && ii == ldwn.add_ii[bi] {
+                c16 = 0
+                c17 = 0
+                ii += 1
+                continue
+            }
+            if ldwn.active[bi] == bi + 1 && ii == ldwn.cmp_ii[bi] {
+                lysis.emit.arm64.subs_imm_x(mut buf, rx(ldwn.cnt[bi]), rx(ldwn.cnt[bi]), 1)
+                ii += 1
+                continue
+            }
+            if vpost.active[bi] == bi + 1 && ii == vpost.pair_ii[bi] {
+                let vp1 = lysis.emit.arm64.vreg(vec_pair_info(ir1.insn, cfg.blocks[bi].insns[ii + 1].insn).v1)
+                let vp2 = lysis.emit.arm64.vreg(vec_pair_info(ir1.insn, cfg.blocks[bi].insns[ii + 1].insn).v2)
+                lysis.emit.arm64.ldp_q_post(mut buf, vp1, vp2, rx(vpost.ptr_reg[bi]), vpost.inc[bi].to_i64())
+                c16 = 0
+                c17 = 0
+                ii += 2
+                continue
+            }
+            if bfold.active[bi] && bfold.skip_base[bi] && ii == bfold.skip_ii[bi] {
+                emit_bfold_update(mut buf, ir1.insn, bfold.base_reg[bi], bfold.ptr_reg[bi], bfold.pivot[bi])
+                c16 = 0
+                c17 = 0
+                ii += 1
+                continue
+            }
             if ii + 1 < body_end && !ir1.removed && !ir1.hoisted {
                 let ir2 = cfg.blocks[bi].insns[ii + 1]
                 if !ir2.removed && !ir2.hoisted && ir1.fusion == lysis.opt.ir.PairKind.None && ir2.fusion == lysis.opt.ir.PairKind.None {
@@ -4541,8 +4880,20 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                         pk += 1
                     }
                 }
+                if bfold.skip_base[bi] {
+                    emit_base_ptr(mut buf, rx(bfold.base_reg[bi]), rx(bfold.ptr_reg[bi]), 0 - bfold.pivot[bi])
+                }
                 if bfold_loop {
                     lysis.emit.arm64.ldr_x(mut buf, rx(bfold.ptr_reg[bi]), x28, bfold.ptr_reg[bi] * 8)
+                }
+                if vpost.active[bi] == bi + 1 {
+                    let vpr = vpost.ptr_reg[bi]
+                    lysis.emit.arm64.ldr_x(mut buf, rx(vpr), x28, vpr * 8)
+                }
+                if ldwn.active[bi] == bi + 1 {
+                    let lc_reg = ldwn.cnt[bi]
+                    lysis.emit.arm64.mov_imm_x(mut buf, rx(ldwn.idx[bi]), ldwn.bound[bi])
+                    lysis.emit.arm64.ldr_x(mut buf, rx(lc_reg), x28, lc_reg * 8)
                 }
                 match find_block(cfg, fall) {
                     .Some(k) => {
