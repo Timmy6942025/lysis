@@ -698,8 +698,16 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
     info.code_len
 }
 
+priv fn is_dyn_stub(rip: u64) -> bool needs { std.Unsafe } {
+    if lysis.ffi.raw_read_u8(rip) != 0xB8 { return false }
+    let imm = lysis.ffi.raw_read_u32(rip + 1).to_u64()
+    if imm < lysis.loader.elf.THUNK_BASE || imm >= lysis.loader.elf.THUNK_BASE + 4096 { return false }
+    lysis.ffi.raw_read_u8(rip + 5) == 0x0F && lysis.ffi.raw_read_u8(rip + 6) == 0x05
+}
+
 priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: u64, has_code: bool, mut buf: lysis.emit.CodeBuf, trace: bool) -> u64
     needs { lysis.ffi.Libc, std.Unsafe } {
+    if !has_code && is_dyn_stub(rip) { return 0 }
     if trace {
         trace_line(true, "T2HOT rip=$rip slot=$slot fstart=${fn_pick(rt, rip)}\n")
     }
