@@ -202,7 +202,7 @@ test "runtime has no heap allocation and bounded regions" {
         let ibtc_len = rt.ibtc.data.len
         assert code_len == 16 * 1024 * 1024
         assert meta_len == 65536 * lysis.runtime.META_COLUMNS * 4
-        assert ibtc_len == 4096 * 16
+        assert ibtc_len == lysis.runtime.IBTC_DEFAULT_ENTRIES * 16
         let round: u64 = 0
         while round < 4 {
             let cpu = lysis.runtime.Cpu.new()
