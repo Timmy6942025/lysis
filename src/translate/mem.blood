@@ -36,65 +36,11 @@ priv fn r(n: u64) -> lysis.isa.arm64.ArmReg {
 // TSO primitives (raw encodings verified against Apple clang 21)
 // ---------------------------------------------------------------------------
 
-/// Plain (unaligned-capable) LDR of width `size` (1/2/4/8) into `rt` from [rn].
-@overflow(wrap)
-priv fn e_ldr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF940_0000
-    } else if size == 4 {
-        0xB940_0000
-    } else if size == 2 {
-        0x7940_0000
-    } else {
-        0x3940_0000
-    }
-    b.emit32(base | (rb(rn) << 5) | rb(rt))
-}
-
-/// Plain (unaligned-capable) STR of width `size` (1/2/4/8) from `rt` to [rn].
-@overflow(wrap)
-priv fn e_str(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let base: u32 = if size == 8 {
-        0xF900_0000
-    } else if size == 4 {
-        0xB900_0000
-    } else if size == 2 {
-        0x7900_0000
-    } else {
-        0x3900_0000
-    }
-    b.emit32(base | (rb(rn) << 5) | rb(rt))
-}
-
-/// Number of low address bits that must be zero for a naturally aligned access of `size`.
-priv fn align_checks(size: u8) -> u64 {
-    if size == 8 {
-        3
-    } else if size == 4 {
-        2
-    } else if size == 2 {
-        1
-    } else {
-        0
-    }
-}
-
 /// LDAR of width `size` (1/2/4/8) into `rt` from [rn]. ARM64 LDAR requires natural
-/// alignment (SIGBUS / alignment fault otherwise) while x86 allows unaligned accesses, so
-/// for sizes > 1 the aligned path uses LDAR and an unaligned address falls back to a plain
-/// LDR followed by DMB ISH (acquire ordering, same as LDAR). The TB(N)Z tests leave NZCV
-/// untouched so guest flags are preserved.
+/// alignment on some hosts; an unaligned access faults and is handled by the host SIGBUS
+/// handler (src/ffi/host_platform.c), which patches the site to an LDR+DMB stub.
 @overflow(wrap)
 priv fn e_ldar(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let checks = align_checks(size)
-    if checks == 0 {
-        b.emit32(0x08DF_FC00 | (rb(rn) << 5) | rb(rt))
-        return
-    }
-    let unaligned: i64 = ((checks + 2) * 4).to_i64()
-    for i in 0..checks {
-        lysis.emit.arm64.tbnz(mut b, rn, i, unaligned - (i * 4).to_i64())
-    }
     let base: u32 = if size == 8 {
         0xC8DF_FC00
     } else if size == 4 {
@@ -105,24 +51,12 @@ priv fn e_ldar(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.
         0x08DF_FC00
     }
     b.emit32(base | (rb(rn) << 5) | rb(rt))
-    lysis.emit.arm64.b_here(mut b, 12)
-    e_ldr(mut b, rt, rn, size)
-    lysis.emit.arm64.dmb_ish(mut b)
 }
 
-/// STLR of width `size` (1/2/4/8) from `rt` to [rn]. Aligned addresses use STLR; unaligned
-/// addresses (which fault on STLR) fall back to DMB ISH + plain STR (release ordering).
+/// STLR of width `size` (1/2/4/8) from `rt` to [rn]. Unaligned accesses are handled by
+/// the host SIGBUS handler, which patches the site to a DMB+STR stub.
 @overflow(wrap)
 priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, size: u8) {
-    let checks = align_checks(size)
-    if checks == 0 {
-        b.emit32(0x089F_FC00 | (rb(rn) << 5) | rb(rt))
-        return
-    }
-    let unaligned: i64 = ((checks + 2) * 4).to_i64()
-    for i in 0..checks {
-        lysis.emit.arm64.tbnz(mut b, rn, i, unaligned - (i * 4).to_i64())
-    }
     let base: u32 = if size == 8 {
         0xC89F_FC00
     } else if size == 4 {
@@ -133,37 +67,18 @@ priv fn e_stlr(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.
         0x089F_FC00
     }
     b.emit32(base | (rb(rn) << 5) | rb(rt))
-    lysis.emit.arm64.b_here(mut b, 12)
-    lysis.emit.arm64.dmb_ish(mut b)
-    e_str(mut b, rt, rn, size)
 }
 
-/// 8-byte LDAR/STLR with a spare scratch register: test alignment with one non-flag
-/// AND + CBNZ instead of three TB(N)Z tests.
-@overflow(wrap)
+/// 8-byte LDAR with a spare scratch register (kept for callers; the alignment check is
+/// now fault-driven, so the scratch register is unused).
 priv fn e_ldar8_scratch(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, tmp: lysis.isa.arm64.ArmReg) {
-    if !lysis.emit.arm64.and_imm_w(mut b, tmp, rn, 7) {
-        e_ldar(mut b, rt, rn, 8)
-        return
-    }
-    lysis.emit.arm64.cbnz_x_here(mut b, tmp, 12)
-    b.emit32(0xC8DF_FC00 | (rb(rn) << 5) | rb(rt))
-    lysis.emit.arm64.b_here(mut b, 12)
-    e_ldr(mut b, rt, rn, 8)
-    lysis.emit.arm64.dmb_ish(mut b)
+    let _ = tmp
+    e_ldar(mut b, rt, rn, 8)
 }
 
-@overflow(wrap)
 priv fn e_stlr8_scratch(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, tmp: lysis.isa.arm64.ArmReg) {
-    if !lysis.emit.arm64.and_imm_w(mut b, tmp, rn, 7) {
-        e_stlr(mut b, rt, rn, 8)
-        return
-    }
-    lysis.emit.arm64.cbnz_x_here(mut b, tmp, 12)
-    b.emit32(0xC89F_FC00 | (rb(rn) << 5) | rb(rt))
-    lysis.emit.arm64.b_here(mut b, 12)
-    lysis.emit.arm64.dmb_ish(mut b)
-    e_str(mut b, rt, rn, 8)
+    let _ = tmp
+    e_stlr(mut b, rt, rn, 8)
 }
 
 priv fn has_lse() -> bool needs { lysis.ffi.Libc } {
