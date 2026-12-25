@@ -5673,6 +5673,48 @@ priv fn cfg_v_write_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
     lo | (hi << 32)
 }
 
+/// Rotate loop headers ahead of their fallthrough successor: the DFS can visit the
+/// loop body before the header (the entry jumps into the body, or the header is
+/// deferred on the stack), leaving an unconditional branch back to the body on every
+/// iteration.
+pub fn rotate_loop_headers(mut cfg: lysis.opt.ir.Cfg, mut ord: [u64; 96], on: u64) {
+    let hb: u64 = 0
+    while hb < cfg.nblocks {
+        if cfg.blocks[hb].is_header && cfg.blocks[hb].nsucc == 2 {
+            let f = cfg.blocks[hb].succ[1]
+            if f < cfg.nblocks && f != hb && cfg.blocks[f].in_loop {
+                let hp: u64 = 999
+                let fp: u64 = 999
+                let k: u64 = 0
+                while k < on {
+                    if ord[k] == hb { hp = k }
+                    if ord[k] == f { fp = k }
+                    k += 1
+                }
+                if hp < 999 && fp < 999 && fp > 0 && fp < hp && hp != fp + 1 {
+                    let prev = ord[fp - 1]
+                    let pfalls = false
+                    match cfg.blocks[prev].end {
+                        .Fallthrough => { pfalls = true }
+                        .Jump(t) => { if t == cfg.blocks[f].guest_rip { pfalls = true } }
+                        .Branch(_, fl) => { if fl == cfg.blocks[f].guest_rip { pfalls = true } }
+                        _ => {}
+                    }
+                    if !pfalls || !cfg.blocks[prev].in_loop {
+                        let m = hp
+                        while m > fp {
+                            ord[m] = ord[m - 1]
+                            m -= 1
+                        }
+                        ord[fp] = hb
+                    }
+                }
+            }
+        }
+        hb += 1
+    }
+}
+
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
@@ -5878,6 +5920,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         }
         ob += 1
     }
+    rotate_loop_headers(mut cfg, mut ord, on)
     let oi: u64 = 0
     while oi < on {
         let bi = ord[oi]
@@ -6146,11 +6189,13 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                 let t = term_target(term)
                 match find_block(cfg, t) {
                     .Some(k) => {
-                        pat_at[pon] = buf.len()
-                        pat_blk[pon] = k
-                        pat_cond[pon] = 255
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        pon += 1
+                        if k != next_ord {
+                            pat_at[pon] = buf.len()
+                            pat_blk[pon] = k
+                            pat_cond[pon] = 255
+                            lysis.emit.arm64.b_here(mut buf, 0)
+                            pon += 1
+                        }
                     }
                     .None => {
                         if t != 0 {

@@ -730,32 +730,47 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
             .None => {}
         }
     }
-    // W4-1: try enclosing loop headers observed on backward edges, nearest first. The
-    // candidate table is process-wide, so a header far below `rip` usually belongs to
-    // another function: promoting that one first would spend the compile and return,
-    // leaving the hot loop in Tier 1.
+    // W4-1: try enclosing loop headers observed on backward edges. Prefer the tightest
+    // enclosing loop (smallest back-edge span) so a secondary header or an inner loop
+    // inside the hot loop is not compiled first and superseded later. A loop whose header
+    // is already Tier-2 covers the hot block: skip promotion instead of compiling a
+    // redundant region inside it.
     let t2len: u64 = 0
-    let last_v: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    let last_span: u64 = 0
+    let last_v: u64 = 0
     let try_more = true
     while try_more {
         let next_v: u64 = 0
         let next_slot: u64 = 0
+        let next_span: u64 = 0xFFFF_FFFF_FFFF_FFFF
+        let covered = false
         let lc: u64 = 0
         while lc < LOOP_CAND_CAP {
             let v = read_u64(rt.loops, lc * 16)
             let e = read_u64(rt.loops, lc * 16 + 8)
-            if v != 0 && v < rip && rip <= e && rip - v <= LOOP_BACK_MAX && v < last_v && (next_v == 0 || v > next_v) {
-                match rt.meta.find_slot(v) {
-                    .Some(hs) => {
-                        if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
-                            next_v = v
-                            next_slot = hs
+            if v != 0 && v < rip && rip <= e && rip - v <= LOOP_BACK_MAX {
+                let span = e - v
+                if span > last_span || (span == last_span && v > last_v) {
+                    match rt.meta.find_slot(v) {
+                        .Some(hs) => {
+                            if rt.meta.host_pc(hs) != 0 {
+                                if rt.meta.is_t2(hs) {
+                                    covered = true
+                                } else if span < next_span {
+                                    next_v = v
+                                    next_slot = hs
+                                    next_span = span
+                                }
+                            }
                         }
+                        .None => {}
                     }
-                    .None => {}
                 }
             }
             lc += 1
+        }
+        if covered {
+            return 0
         }
         if next_v == 0 {
             try_more = false
@@ -763,8 +778,9 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
             let cl = scan_fn_region(next_v, has_code, code, base_rip, rt.shadow.base, rt.shadow.base + rt.shadow.len, rt.t2cache, mut buf, trace)
             if cl != 0 {
                 t2len = install_tier2(mut rt, next_slot, cl, buf, trace)
-                if t2len != 0 { try_more = false } else { last_v = next_v }
+                if t2len != 0 { try_more = false } else { last_span = next_span; last_v = next_v }
             } else {
+                last_span = next_span
                 last_v = next_v
             }
         }
