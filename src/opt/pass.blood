@@ -1167,25 +1167,49 @@ pub fn fuse_mov_shift(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                     .Imm(v) => {
                         if v >= 0 && ins.ops[0] is .Reg(rd) {
                             let j = i - 1
-                            if !cfg.blocks[b].insns[j].removed && cfg.blocks[b].insns[j].insn.op is .Mov
-                                && cfg.blocks[b].insns[j].insn.prefix.op_size == ins.prefix.op_size {
-                                match cfg.blocks[b].insns[j].insn.ops[0] {
-                                    .Reg(md) => {
-                                        if lysis.isa.x86.XReg.code(md) == lysis.isa.x86.XReg.code(rd) {
-                                            match cfg.blocks[b].insns[j].insn.ops[1] {
-                                                .Reg(rs) => {
-                                                    if !(ins.prefix.op_size == 4 && lysis.isa.x86.XReg.code(rd) == lysis.isa.x86.XReg.code(rs)) {
-                                                        cfg.blocks[b].insns[i].insn.ops[2] = .Reg(rs)
-                                                        cfg.blocks[b].insns[i].insn.nops = 3
-                                                        cfg.blocks[b].insns[j].removed = true
-                                                        stats.coalesced += 1
+                            if !cfg.blocks[b].insns[j].removed && cfg.blocks[b].insns[j].insn.prefix.op_size == ins.prefix.op_size {
+                                let prev = cfg.blocks[b].insns[j].insn
+                                if prev.op is .Mov {
+                                    match prev.ops[0] {
+                                        .Reg(md) => {
+                                            if lysis.isa.x86.XReg.code(md) == lysis.isa.x86.XReg.code(rd) {
+                                                match prev.ops[1] {
+                                                    .Reg(rs) => {
+                                                        if !(ins.prefix.op_size == 4 && lysis.isa.x86.XReg.code(rd) == lysis.isa.x86.XReg.code(rs)) {
+                                                            cfg.blocks[b].insns[i].insn.ops[2] = .Reg(rs)
+                                                            cfg.blocks[b].insns[i].insn.nops = 3
+                                                            cfg.blocks[b].insns[j].removed = true
+                                                            stats.coalesced += 1
+                                                        }
                                                     }
+                                                    _ => {}
                                                 }
-                                                _ => {}
                                             }
                                         }
+                                        _ => {}
                                     }
-                                    _ => {}
+                                } else if prev.op is .Movzx && prev.src_size == 2 && ins.op is .Shr {
+                                    if ins.prefix.op_size == 4 {
+                                        match prev.ops[0] {
+                                            .Reg(md) => {
+                                                if lysis.isa.x86.XReg.code(md) == lysis.isa.x86.XReg.code(rd) {
+                                                    match prev.ops[1] {
+                                                        .Reg(rs) => {
+                                                            if !lysis.isa.x86.XReg.high_byte(rs) {
+                                                                cfg.blocks[b].insns[i].insn.ops[2] = .Reg(rs)
+                                                                cfg.blocks[b].insns[i].insn.nops = 3
+                                                                cfg.blocks[b].insns[i].insn.src_size = 2
+                                                                cfg.blocks[b].insns[j].removed = true
+                                                                stats.coalesced += 1
+                                                            }
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                 }
                             }
                         }

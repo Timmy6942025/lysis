@@ -1445,6 +1445,10 @@ priv fn emit_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
                 }
                 .Mem(m) => {
                     emit_ld(mut b, m, n.rip, n.len, x17, w, false)
+                    if (op is .Xor || op is .Or) && !lysis.isa.x86.XReg.high_byte(rd) {
+                        if !small_bin(mut b, op, w, arm(rd), x17, dead, false, false) { return false }
+                        return true
+                    }
                     let rb = if allow_zx && (zx & 1) != 0 && !lysis.isa.x86.XReg.high_byte(rd) { arm(rd) } else { read_xreg(mut b, rd, x16, w); x16 }
                     if op is .Cmp && simple {
                         lysis.emit.arm64.subs_reg_w(mut b, x16, rb, x17)
@@ -1843,8 +1847,17 @@ priv fn emit_shift(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpK
             match n.ops[1] {
                 .Imm(v) => {
                     let s = v.to_u64() & 63
+                    let zx16 = op == .Shr && !w64 && n.nops >= 3 && n.src_size == 2
                     if op == .Shl {
                         if w64 { lysis.emit.arm64.lsl_imm_x(mut b, d, src, s) } else { lysis.emit.arm64.lsl_imm_w(mut b, d, src, s) }
+                    } else if zx16 {
+                        if s == 0 {
+                            lysis.emit.arm64.uxth_w(mut b, d, src)
+                        } else if s < 16 {
+                            lysis.emit.arm64.ubfx_w(mut b, d, src, s, 16 - s)
+                        } else {
+                            lysis.emit.arm64.mov_imm_w(mut b, d, 0)
+                        }
                     } else if op == .Shr {
                         if w64 { lysis.emit.arm64.lsr_imm_x(mut b, d, src, s) } else { lysis.emit.arm64.lsr_imm_w(mut b, d, src, s) }
                     } else {
