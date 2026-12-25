@@ -35,7 +35,7 @@ pub const FN_CAND_CAP: u64 = 64
 /// W3-2: shadow return-stack capacity in bytes (16-byte entries).
 pub const SHADOW_BYTES: u64 = 64 * 1024
 /// W2-9: Tier-2 compiled region layout (prologue: mov x28,x0 + 16 ldr + ldr nzcv + msr).
-pub const T2_BODY_OFF: u64 = 84
+pub const T2_BODY_OFF: u64 = 80
 
 /// W2-9 end-kind codes stored in metadata for deferred chain patching.
 pub const END_OTHER: u32 = 0
@@ -235,11 +235,11 @@ priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
     lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(17), x28, OFF_NZCV)
     lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(16), x28, OFF_RIP)
     lysis.emit.arm64.mov_reg_x(mut b, lysis.isa.arm64.r(0), lysis.isa.arm64.r(16))
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(23), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, x28, lysis.isa.arm64.sp(), 16)
+    let sp = lysis.isa.arm64.sp()
+    lysis.emit.arm64.ldr_x(mut b, lysis.isa.arm64.r(21), sp, 32)
+    lysis.emit.arm64.ldp_x(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.r(20), sp, 16)
+    lysis.emit.arm64.ldp_x(mut b, lysis.isa.arm64.r(28), lysis.isa.arm64.r(23), sp, 0)
+    lysis.emit.arm64.add_imm_x(mut b, sp, sp, 48)
     lysis.translate.sse.emit_host_v_restore(mut b)
     lysis.emit.arm64.ret_default(mut b)
 }
@@ -247,11 +247,11 @@ priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
 /// Shared frame-return stub: pop the block frame and return to the runtime. Used as the
 /// final `ret` of a Tier-2 region whose own epilogue already synced the guest state.
 priv fn emit_ret_stub(mut b: lysis.emit.CodeBuf) {
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(21), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(20), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(23), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut b, lysis.isa.arm64.r(28), lysis.isa.arm64.sp(), 16)
+    let sp = lysis.isa.arm64.sp()
+    lysis.emit.arm64.ldr_x(mut b, lysis.isa.arm64.r(21), sp, 32)
+    lysis.emit.arm64.ldp_x(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.r(20), sp, 16)
+    lysis.emit.arm64.ldp_x(mut b, lysis.isa.arm64.r(28), lysis.isa.arm64.r(23), sp, 0)
+    lysis.emit.arm64.add_imm_x(mut b, sp, sp, 48)
     lysis.emit.arm64.ret_default(mut b)
 }
 
