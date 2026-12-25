@@ -2402,7 +2402,7 @@ uint64_t lysis_dyn_thunk_for_idx(uint64_t idx) {
   if (!g_ctx || idx >= 1000) return 0;
   uint64_t e = g_ctx + 256 + idx * 32;
   uint64_t kind = *(uint64_t *)(uintptr_t)(e + 24);
-  if (kind != 0) return 0;
+  if (kind != 0 && kind < 0x100) return 0;
   return *(uint64_t *)(uintptr_t)(e + 8);
 }
 
