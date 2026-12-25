@@ -136,6 +136,11 @@ priv fn copy_mem_key(m: lysis.isa.x86.MemOperand) -> u64 {
     copy_mem_key_raw(m)
 }
 
+priv fn copy_mem_key_s(m: lysis.isa.x86.MemOperand) -> u64 {
+    if m.disp < -1024 || m.disp > 65520 || (m.disp & 15) != 0 { return 0 }
+    copy_mem_key_raw(m)
+}
+
 priv fn single_mov_key(n: lysis.ir.Insn, m: lysis.isa.x86.MemOperand) -> u64 {
     if !m.has_index { return 0 }
     let is_q = !(n.op is .Movd) && !(n.op is .Movq)
@@ -201,7 +206,7 @@ priv fn copy_pair_info(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> CopyPairInfo {
 @derive(Copy)
 priv struct VecPairInfo {
     key: u64
-    off: u64
+    off: i64
     v1: u64
     v2: u64
     base: u64
@@ -228,13 +233,13 @@ priv fn vec_pair_info(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> VecPairInfo {
                     let .Mem(m1) = n1.ops[1] else { return bad }
                     let .Mem(m2) = n2.ops[1] else { return bad }
                     if !m1.has_index || !m2.has_index { return bad }
-                    let k1 = copy_mem_key(m1)
-                    let k2 = copy_mem_key(m2)
+                    let k1 = copy_mem_key_s(m1)
+                    let k2 = copy_mem_key_s(m2)
                     if k1 == 0 || k1 != k2 { return bad }
                     if m1.disp > 1008 || m2.disp != m1.disp + 16 { return bad }
                     return VecPairInfo {
                         key: k1
-                        off: m1.disp.to_u64()
+                        off: m1.disp
                         v1: r1
                         v2: r2
                         base: lysis.isa.x86.XReg.code(m1.base)
@@ -252,13 +257,13 @@ priv fn vec_pair_info(n1: lysis.ir.Insn, n2: lysis.ir.Insn) -> VecPairInfo {
             let .Mem(m2) = n2.ops[0] else { return bad }
             let .Xmm(r2) = n2.ops[1] else { return bad }
             if !m1.has_index || !m2.has_index { return bad }
-            let k1 = copy_mem_key(m1)
-            let k2 = copy_mem_key(m2)
+            let k1 = copy_mem_key_s(m1)
+            let k2 = copy_mem_key_s(m2)
             if k1 == 0 || k1 != k2 { return bad }
             if m1.disp > 1008 || m2.disp != m1.disp + 16 { return bad }
             return VecPairInfo {
                 key: k1
-                off: m1.disp.to_u64()
+                off: m1.disp
                 v1: r1
                 v2: r2
                 base: lysis.isa.x86.XReg.code(m1.base)
@@ -331,12 +336,12 @@ priv fn emit_vec_pair(mut b: lysis.emit.CodeBuf, p: VecPairInfo, has_s: bool, ha
         if !has_s {
             lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(p.base), rx(p.index), p.scale)
         }
-        lysis.emit.arm64.ldp_q(mut b, lysis.emit.arm64.vreg(p.v1), lysis.emit.arm64.vreg(p.v2), rx(16), p.off.to_i64())
+        lysis.emit.arm64.ldp_q(mut b, lysis.emit.arm64.vreg(p.v1), lysis.emit.arm64.vreg(p.v2), rx(16), p.off)
     } else {
         if !has_d {
             lysis.emit.arm64.add_reg_lsl_x(mut b, rx(17), rx(p.base), rx(p.index), p.scale)
         }
-        lysis.emit.arm64.stp_q(mut b, lysis.emit.arm64.vreg(p.v1), lysis.emit.arm64.vreg(p.v2), rx(17), p.off.to_i64())
+        lysis.emit.arm64.stp_q(mut b, lysis.emit.arm64.vreg(p.v1), lysis.emit.arm64.vreg(p.v2), rx(17), p.off)
     }
 }
 
