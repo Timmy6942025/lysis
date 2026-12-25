@@ -66,3 +66,41 @@ test "T1 prologue saves and restores host V8-V15" {
     }
     assert ok
 }
+
+priv const SSE_LOOP: [u8; 19] = [0x31, 0xC0, 0xB9, 0xD0, 0x07, 0x00, 0x00, 0xF2, 0x0F, 0x58, 0xC0, 0x01, 0xC8, 0x83, 0xE9, 0x01, 0x75, 0xF5, 0xC3]
+
+priv fn touch_t2() -> f64 needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let cpu = lysis.runtime.Cpu.new()
+    let r = lysis.opt.run.run_tier2(SSE_LOOP, 0x1000, mut cpu, 100000)
+    if r.ok && r.recompiles >= 1 && cpu.gpr(0) == 2001000 { 1.0 } else { 0.0 }
+}
+
+priv fn workload_t2(seed: f64) -> f64 needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let v0 = seed + 1.0
+    let v1 = seed + 2.0
+    let v2 = seed + 3.0
+    let v3 = seed + 4.0
+    let v4 = seed + 5.0
+    let v5 = seed + 6.0
+    let v6 = seed + 7.0
+    let v7 = seed + 8.0
+    let v8 = seed + 9.0
+    let v9 = seed + 10.0
+    let v10 = seed + 11.0
+    let v11 = seed + 12.0
+    let v12 = seed + 13.0
+    let v13 = seed + 14.0
+    let v14 = seed + 15.0
+    let v15 = seed + 16.0
+    let c = touch_t2()
+    return v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + c
+}
+
+test "T2 cold entry saves and restores host V8-V15" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let s = workload_t2(0.25)
+            assert s == 141.0
+        }
+    }
+}
