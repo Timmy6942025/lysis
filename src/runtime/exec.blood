@@ -135,7 +135,7 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
         Cache.close(cache)
         return .None
     }
-    let .Some(loops) = alloc_data(LOOP_CAND_CAP * 8) else {
+    let .Some(loops) = alloc_data(LOOP_CAND_CAP * 16) else {
         free_region(pending)
         Ibtc.close(ibtc)
         Meta.close(meta)
@@ -354,15 +354,19 @@ priv fn patch_for_rip(rt: Runtime, slot: u64, off: u64, rip: u64) -> bool needs 
 }
 
 /// W2-9: record a backward branch target as a candidate loop header.
-priv fn loop_add(rt: Runtime, target: u64) needs { std.Unsafe } {
+priv fn loop_add(rt: Runtime, target: u64, end: u64) needs { std.Unsafe } {
     let i: u64 = 0
     while i < LOOP_CAND_CAP {
-        let v = read_u64(rt.loops, i * 8)
+        let v = read_u64(rt.loops, i * 16)
         if v == target {
+            if end > read_u64(rt.loops, i * 16 + 8) {
+                write_u64(rt.loops, i * 16 + 8, end)
+            }
             return
         }
         if v == 0 {
-            write_u64(rt.loops, i * 8, target)
+            write_u64(rt.loops, i * 16, target)
+            write_u64(rt.loops, i * 16 + 8, end)
             return
         }
         i += 1
@@ -404,8 +408,9 @@ priv fn loop_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
     let best: u64 = 0
     let i: u64 = 0
     while i < LOOP_CAND_CAP {
-        let v = read_u64(rt.loops, i * 8)
-        if v != 0 && v <= rip && v > best {
+        let v = read_u64(rt.loops, i * 16)
+        let e = read_u64(rt.loops, i * 16 + 8)
+        if v != 0 && v <= rip && rip <= e && v > best {
             best = v
         }
         i += 1
@@ -472,7 +477,7 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
         _ => 0
     }
     if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < blk.guest_rip {
-        loop_add(rt, tgt)
+        loop_add(rt, tgt, blk.guest_rip)
     }
     if ek == END_CALL && tgt != 0 {
         fn_add(rt, tgt)
@@ -561,8 +566,6 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
     }
     let pick: u64 = 0
     let pick_loop = false
-    let pick_any: u64 = 0
-    let any_len: u64 = 0
     let hint = false
     if has_code {
         hint = lysis.opt.codegen.prev_fcmp_hint(code, at, base_rip)
@@ -578,38 +581,48 @@ priv fn scan_region(at: u64, has_code: bool, code: [u8], base_rip: u64, mut buf:
     }
     let sizes: [u64; 3] = [128, 256, 512]
     let si: u64 = 0
-    while si < 3 && pick == 0 {
+    let last_l: u64 = 0
+    let last_len: u64 = 0
+    let last_blocks: u64 = 0
+    let last_ok = false
+    let closed = false
+    while si < 3 && pick == 0 && !closed {
         let l = std.num.min(sizes[si], got)
-        if l >= 4 {
+        if l >= 4 && l != last_l {
             let sub = src[0..l]
             let info = lysis.opt.codegen.compile_hint(sub, at, mut buf, hint)
             if trace {
-                trace_line(true, "T2SR at=$at l=$l ok=${info.ok} loop=${info.has_loop} len=${info.code_len} kind=${info.fail_kind} fail_rip=${info.fail_rip} blocks=${info.blocks}\n")
+                trace_line(true, "T2SR at=$at l=$l ok=${info.ok} loop=${info.has_loop} len=${info.code_len} kind=${info.fail_kind} fail_rip=${info.fail_rip} blocks=${info.blocks} glen=${info.guest_len}\n")
             }
             if info.ok && info.code_len >= 4 {
                 if info.has_loop {
                     pick = l
                     pick_loop = true
-                } else if pick_any == 0 {
-                    pick_any = l
-                    any_len = info.code_len
+                    last_len = info.code_len
+                } else {
+                    if last_ok && info.code_len == last_len && info.blocks == last_blocks {
+                        closed = true
+                    }
+                    last_l = l
+                    last_len = info.code_len
+                    last_blocks = info.blocks
+                    last_ok = true
+                    if info.guest_len < l {
+                        // The region ended before the slice end; larger slices add nothing.
+                        closed = true
+                    }
                 }
+            } else {
+                last_l = l
+                last_ok = false
             }
         }
         si += 1
     }
     if pick == 0 {
-        pick = pick_any
-    }
-    if pick == 0 {
         return T2Pick { pick: 0, has_loop: false, code_len: 0 }
     }
-    let final_sub = src[0..pick]
-    let finfo = lysis.opt.codegen.compile_hint(final_sub, at, mut buf, hint)
-    if !finfo.ok || finfo.code_len < 4 {
-        return T2Pick { pick: 0, has_loop: false, code_len: 0 }
-    }
-    T2Pick { pick: pick, has_loop: pick_loop, code_len: finfo.code_len }
+    T2Pick { pick: pick, has_loop: pick_loop, code_len: last_len }
 }
 
 priv fn t2cache_find(cache: Region, start: u64) -> u64 needs { std.Unsafe } {
@@ -723,8 +736,9 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         let next_slot: u64 = 0
         let lc: u64 = 0
         while lc < LOOP_CAND_CAP {
-            let v = read_u64(rt.loops, lc * 8)
-            if v != 0 && v < rip && v > last_v && (next_v == 0 || v < next_v) {
+            let v = read_u64(rt.loops, lc * 16)
+            let e = read_u64(rt.loops, lc * 16 + 8)
+            if v != 0 && v < rip && rip <= e && v > last_v && (next_v == 0 || v < next_v) {
                 match rt.meta.find_slot(v) {
                     .Some(hs) => {
                         if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
@@ -787,13 +801,6 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
                 }
             }
             .None => {}
-        }
-    }
-    if p1.pick != 0 {
-        // Re-compile at the original address: the candidate scan above reused `buf`.
-        let p1b = scan_region(rip, has_code, code, base_rip, mut buf, trace)
-        if p1b.pick != 0 {
-            return install_tier2(mut rt, slot, p1b.code_len, buf, trace)
         }
     }
     0

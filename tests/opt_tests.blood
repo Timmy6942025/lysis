@@ -265,6 +265,32 @@ test "cfg decodes loop into blocks and marks the back edge" {
     assert c.blocks[2].guest_rip == 0x100E
 }
 
+// test eax,eax; je +0x1c; mov eax,[rsp+0x4c]; test eax,eax; jne +0x14;
+// movsx eax,byte [rsp+0x49]; add rsp,0x58; ret; nop*10; mov eax,-1; jmp 0xE5B01
+// The trailing jmp targets the shared epilogue block (add rsp; ret), which cannot reach
+// the jmp again: a tail merge, not a loop.
+priv const TAIL_MERGE: [u8; 42] = [0x85, 0xC0, 0x74, 0x1C, 0x8B, 0x44, 0x24, 0x4C, 0x85, 0xC0, 0x75, 0x14, 0x0F, 0xBE, 0x44, 0x24, 0x49, 0x48, 0x83, 0xC4, 0x58, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xE9, 0xE7, 0xFF, 0xFF, 0xFF]
+
+test "cfg rejects a backward jump to a shared epilogue as a loop" {
+    let c = lysis.opt.ir.Cfg.new()
+    let ok = lysis.opt.cfg.build(TAIL_MERGE, 0xE5AF0, mut c)
+    assert ok
+    assert !c.has_loop
+    let f = lysis.opt.ir.Cfg.new()
+    let okf = lysis.opt.cfg.build_fn(TAIL_MERGE, 0xE5AF0, mut f)
+    assert okf
+    assert !f.has_loop
+    let buf = lysis.emit.CodeBuf.new()
+    let info = lysis.opt.codegen.compile_fn(TAIL_MERGE, 0xE5AF0, 0, 0, mut buf)
+    assert !info.ok
+    assert info.fail_kind == 2
+    let hbuf = lysis.emit.CodeBuf.new()
+    let hinfo = lysis.opt.codegen.compile_hint(TAIL_MERGE, 0xE5AF0, mut hbuf, false)
+    assert hinfo.ok
+    assert !hinfo.has_loop
+    assert hinfo.guest_len == 42
+}
+
 test "dead EFLAGS eliminates overwritten producer flags" {
     let c = one_block()
     put(mut c, 0, alu_rr(.Add, 0, 1, 4, 0x1000))
