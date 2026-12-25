@@ -260,32 +260,34 @@ priv fn emit_ret_stub(mut b: lysis.emit.CodeBuf) {
 
 /// Shared inline IBTC probe for guest ret / indirect jumps and calls: X16 = guest RIP,
 /// X28 = Cpu pointer, guest state live in X0..X15. On a hit it branches straight to the
-/// target block body; on a miss it falls back to the exit stub. Clobbers X17/X19/X20
+/// target block body; on a miss it falls back to the exit stub. Clobbers X17/X19-X21
 /// (saved in the host frame).
 priv fn emit_ibtc_stub(mut b: lysis.emit.CodeBuf, ibtc: Ibtc, stub_off: u64) {
     let x16 = lysis.isa.arm64.r(16)
     let x17 = lysis.isa.arm64.r(17)
     let x19 = lysis.isa.arm64.r(19)
     let x20 = lysis.isa.arm64.r(20)
+    let x21 = lysis.isa.arm64.r(21)
     let x28 = lysis.isa.arm64.r(28)
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     lysis.emit.arm64.str_x(mut b, x19, x28, OFF_TMP_NZCV)
     lysis.emit.arm64.mov_imm_x(mut b, x19, ibtc.data.base)
-    lysis.emit.arm64.lsr_imm_x(mut b, x17, x16, 12)
-    lysis.emit.arm64.eor_reg_x(mut b, x17, x16, x17)
-    lysis.emit.arm64.mov_imm_x(mut b, x20, ibtc.entries - 1)
-    lysis.emit.arm64.and_reg_x(mut b, x17, x17, x20)
+    lysis.emit.arm64.lsr_imm_w(mut b, x17, x16, 12)
+    lysis.emit.arm64.eor_reg_w(mut b, x17, x16, x17)
+    if !lysis.emit.arm64.and_imm_w(mut b, x17, x17, (ibtc.entries - 1).to_u32()) {
+        lysis.emit.arm64.mov_imm_x(mut b, x20, ibtc.entries - 1)
+        lysis.emit.arm64.and_reg_x(mut b, x17, x17, x20)
+    }
     lysis.emit.arm64.lsl_imm_x(mut b, x17, x17, 4)
     lysis.emit.arm64.add_reg_x(mut b, x17, x19, x17)
-    lysis.emit.arm64.ldr_x(mut b, x20, x17, 0)
+    lysis.emit.arm64.ldp_x(mut b, x20, x21, x17, 0)
     lysis.emit.arm64.cmp_reg_x(mut b, x20, x16)
     let ne_at = lysis.emit.CodeBuf.len(b)
     lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
-    lysis.emit.arm64.ldr_x(mut b, x20, x17, 8)
-    lysis.emit.arm64.cbz_x_here(mut b, x20, 16)
+    lysis.emit.arm64.cbz_x_here(mut b, x21, 16)
     lysis.emit.arm64.ldr_x(mut b, x19, x28, OFF_TMP_NZCV)
     lysis.emit.arm64.msr_nzcv(mut b, x19)
-    lysis.emit.arm64.br(mut b, x20)
+    lysis.emit.arm64.br(mut b, x21)
     let miss = lysis.emit.CodeBuf.len(b)
     lysis.emit.arm64.b_cond_patch(mut b, ne_at, lysis.isa.arm64.Cond.Ne, miss)
     lysis.emit.arm64.ldr_x(mut b, x19, x28, OFF_TMP_NZCV)
