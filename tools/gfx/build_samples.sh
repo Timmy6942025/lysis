@@ -159,9 +159,14 @@ fi
   "/out:$OUT/d3d11_quad.exe" "$OUT/d3d11_quad.obj" \
   "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
 
+"$CC" $CFLAGS -I. -c d3d11_bench.c -o "$OUT/d3d11_bench.obj"
+"$LLD_LINK" /entry:mainCRTStartup /subsystem:console /nodefaultlib /machine:x64 \
+  "/out:$OUT/d3d11_bench.exe" "$OUT/d3d11_bench.obj" \
+  "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib" "$OUT/d3d11.lib"
+
 "$CC" $CFLAGS -I. -c win32_input_test.c -o "$OUT/win32_input_test.obj"
 "$LLD_LINK" /entry:mainCRTStartup /subsystem:console /nodefaultlib /machine:x64 \
   "/out:$OUT/win32_input_test.exe" "$OUT/win32_input_test.obj" \
   "$OUT/kernel32.lib" "$OUT/ucrtbase.lib" "$OUT/user32.lib"
 
-ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe" "$OUT/d3d11_tri.exe" "$OUT/d3d11_scene.exe" "$OUT/d3d11_quad.exe" "$OUT/win32_input_test.exe"
+ls -la "$OUT/vk_clear.exe" "$OUT/vk_clear_native" "$OUT/d3d11_clear.exe" "$OUT/d3d11_tri.exe" "$OUT/d3d11_scene.exe" "$OUT/d3d11_quad.exe" "$OUT/d3d11_bench.exe" "$OUT/win32_input_test.exe"
