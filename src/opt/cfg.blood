@@ -342,9 +342,27 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
     let starts: [u64; 128] = [0; 128]
     let ns: u64 = 1
     starts[0] = start_rip
-    let wi: u64 = 0
-    while wi < ns {
-        let s = starts[wi]
+    // Decode the lowest-address pending start first so a function that exceeds
+    // MAX_CFG_BLOCKS keeps a contiguous prefix (a loop-header region closes its loop)
+    // instead of dropping blocks in BFS order.
+    let used: [bool; 128] = [false; 128]
+    let done_n: u64 = 0
+    while done_n < ns {
+        let pick: u64 = 0
+        let pick_s: u64 = 0
+        let found = false
+        let pk: u64 = 0
+        while pk < ns {
+            if !used[pk] && (!found || starts[pk] < pick_s) {
+                pick = pk
+                pick_s = starts[pk]
+                found = true
+            }
+            pk += 1
+        }
+        used[pick] = true
+        done_n += 1
+        let s = pick_s
         let b = lysis.opt.ir.BlockIr.blank()
         b.guest_rip = s
         let o = s - start_rip
@@ -436,7 +454,6 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         b.count = n
         out.blocks[out.nblocks] = b
         out.nblocks += 1
-        wi += 1
     }
     // Order blocks by guest address so fallthrough paths stay adjacent in emitted code.
     let si: u64 = 1
