@@ -3479,6 +3479,9 @@ let cpool = build_pool(cfg, 6)
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
+    if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_v_prologue(mut buf)
+    }
     if bfold.has_any {
         lysis.emit.arm64.str_x_pre(mut buf, rx(29), lysis.isa.arm64.sp(), -16)
     }
@@ -4208,6 +4211,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
+    if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_v_prologue(mut buf)
+    }
     let pshuf_use = cfg_pshuf_consts(cfg)
     if pshuf_use {
         lysis.emit.arm64.stp_q_pre(mut buf, lysis.emit.arm64.vreg(30), lysis.emit.arm64.vreg(31), lysis.isa.arm64.sp(), -32)

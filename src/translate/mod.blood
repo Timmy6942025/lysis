@@ -167,6 +167,33 @@ priv fn rx(i: u64) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.r(i)
 }
 
+priv fn block_needs_vec(code: [u8], rip: u64) -> bool {
+    let off: u64 = 0
+    while off < code.len() {
+        let sub = code[off..code.len()]
+        match lysis.decode.decode_one(sub, rip + off) {
+            .Ok(insn) => {
+                if insn_uses_vec(insn) {
+                    return true
+                }
+                let op = insn.op
+                if op == .Call || op == .Syscall || op == .Ret {
+                    return true
+                }
+                if op == .Jmp {
+                    return true
+                }
+                if is_gpr_term(op) {
+                    return false
+                }
+                off += insn.len.to_u64()
+            }
+            .Err(_) => { return true }
+        }
+    }
+    true
+}
+
 pub fn translate_block(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> BlockResult needs { lysis.ffi.Libc } {
     translate_block_abi(code, rip, mut buf, false)
 }
@@ -194,9 +221,11 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
         fall_rip: 0
     }
     emit_prologue(mut buf, win_abi)
-    lysis.translate.sse.emit_v_prologue(mut buf)
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
+    if block_needs_vec(code, rip) {
+        lysis.translate.sse.emit_v_prologue(mut buf)
+    }
     let off: u64 = 0
     let count: u64 = 0
     while !st.terminated {
