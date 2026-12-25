@@ -327,27 +327,54 @@ priv fn write_reg_any(mut b: lysis.emit.CodeBuf, r: lysis.isa.x86.XReg, src: lys
 
 /// Load width-w bytes from [ea] into out (zero-extended to 64 bits).
 priv fn load_at(mut b: lysis.emit.CodeBuf, ea: lysis.isa.arm64.ArmReg, out: lysis.isa.arm64.ArmReg, w: u8) {
+    load_at_off(mut b, ea, out, w, 0)
+}
+
+priv fn load_at_off(mut b: lysis.emit.CodeBuf, ea: lysis.isa.arm64.ArmReg, out: lysis.isa.arm64.ArmReg, w: u8, off: u64) {
     if w == 8 {
-        lysis.emit.arm64.ldr_x(mut b, out, ea, 0)
+        lysis.emit.arm64.ldr_x(mut b, out, ea, off)
     } else if w == 4 {
-        lysis.emit.arm64.ldr_w(mut b, out, ea, 0)
+        lysis.emit.arm64.ldr_w(mut b, out, ea, off)
     } else if w == 2 {
-        lysis.emit.arm64.ldrh_w(mut b, out, ea, 0)
+        lysis.emit.arm64.ldrh_w(mut b, out, ea, off)
     } else {
-        lysis.emit.arm64.ldrb_w(mut b, out, ea, 0)
+        lysis.emit.arm64.ldrb_w(mut b, out, ea, off)
+    }
+}
+
+priv fn disp_off(m: lysis.isa.x86.MemOperand, w: u8) -> Option<u64> {
+    let seg = lysis.isa.x86.Segment.code(m.seg)
+    if m.rip_rel || seg == 5 || seg == 6 || m.vsib || m.disp < 0 {
+        return .None
+    }
+    let d = m.disp.to_u64()
+    if w == 8 {
+        if d <= 32760 && (d & 7) == 0 { .Some(d) } else { .None }
+    } else if w == 4 {
+        if d <= 16380 && (d & 3) == 0 { .Some(d) } else { .None }
+    } else if w == 2 {
+        if d <= 8190 && (d & 1) == 0 { .Some(d) } else { .None }
+    } else if d <= 4095 {
+        .Some(d)
+    } else {
+        .None
     }
 }
 
 /// Store width-w low bytes of src to [ea].
 priv fn store_at(mut b: lysis.emit.CodeBuf, ea: lysis.isa.arm64.ArmReg, src: lysis.isa.arm64.ArmReg, w: u8) {
+    store_at_off(mut b, ea, src, w, 0)
+}
+
+priv fn store_at_off(mut b: lysis.emit.CodeBuf, ea: lysis.isa.arm64.ArmReg, src: lysis.isa.arm64.ArmReg, w: u8, off: u64) {
     if w == 8 {
-        lysis.emit.arm64.str_x(mut b, src, ea, 0)
+        lysis.emit.arm64.str_x(mut b, src, ea, off)
     } else if w == 4 {
-        lysis.emit.arm64.str_w(mut b, src, ea, 0)
+        lysis.emit.arm64.str_w(mut b, src, ea, off)
     } else if w == 2 {
-        lysis.emit.arm64.strh_w(mut b, src, ea, 0)
+        lysis.emit.arm64.strh_w(mut b, src, ea, off)
     } else {
-        lysis.emit.arm64.strb_w(mut b, src, ea, 0)
+        lysis.emit.arm64.strb_w(mut b, src, ea, off)
     }
 }
 
@@ -366,6 +393,25 @@ priv fn load_mem(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u6
         load_at(mut b, xr(m.base), out, w)
         return
     }
+    let seg = lysis.isa.x86.Segment.code(m.seg)
+    if !m.rip_rel && seg != 5 && seg != 6 && !m.vsib {
+        match disp_off(m, w) {
+            .Some(off) => {
+                if m.has_base && m.has_index {
+                    let base = xr(m.base)
+                    let idx = xr(m.index)
+                    lysis.emit.arm64.add_reg_lsl_x(mut b, x16(), base, idx, m.scale.to_u64())
+                    load_at_off(mut b, x16(), out, w, off)
+                    return
+                }
+                if m.has_base && !m.has_index {
+                    load_at_off(mut b, xr(m.base), out, w, off)
+                    return
+                }
+            }
+            .None => {}
+        }
+    }
     ea_to_x16(mut b, m, rip, len)
     load_at(mut b, x16(), out, w)
 }
@@ -374,6 +420,26 @@ priv fn store_mem(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u
     if simple_base(m) {
         store_at(mut b, xr(m.base), src, w)
         return
+    }
+    let seg = lysis.isa.x86.Segment.code(m.seg)
+    if !m.rip_rel && seg != 5 && seg != 6 && !m.vsib {
+        match disp_off(m, w) {
+            .Some(off) => {
+                if m.has_base && m.has_index {
+                    let base = xr(m.base)
+                    let idx = xr(m.index)
+                    let addr = if src == x16() { x17() } else { x16() }
+                    lysis.emit.arm64.add_reg_lsl_x(mut b, addr, base, idx, m.scale.to_u64())
+                    store_at_off(mut b, addr, src, w, off)
+                    return
+                }
+                if m.has_base && !m.has_index {
+                    store_at_off(mut b, xr(m.base), src, w, off)
+                    return
+                }
+            }
+            .None => {}
+        }
     }
     let sv: u64 = src
     if sv == 16 {
