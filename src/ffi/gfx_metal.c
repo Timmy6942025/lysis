@@ -90,10 +90,35 @@ static void wm_headless_activate(id self, SEL _cmd, long flag) {
 }
 
 static void (*p_orig_set_policy)(id, SEL, long);
+static void (*p_orig_finish_launching)(id, SEL);
 
 static void wm_headless_set_policy(id self, SEL _cmd, long policy) {
     (void)policy;
     if (p_orig_set_policy) p_orig_set_policy(self, _cmd, 1);
+}
+
+// SDL_MAC_BACKGROUND_APP=1 makes SDL2 skip its setActivationPolicy:Regular call, which
+// would leave the app at the default prohibited policy (slower GL swap path). Set the
+// accessory policy before finishLaunching so SDL2 apps run as accessory apps.
+static void wm_headless_finish_launching(id self, SEL _cmd) {
+    send1l(self, "setActivationPolicy:", 1);
+    if (p_orig_finish_launching) p_orig_finish_launching(self, _cmd);
+}
+
+// Swapping an NSOpenGLContext attached to a hidden window is slow (~0.5-0.7 ms/frame).
+// In headless mode flush pending GL commands instead of presenting to the hidden window.
+static void (*p_orig_flush_buffer)(id, SEL);
+static void (*p_gl_flush)(void);
+static int g_gl_flush_resolved;
+
+static void wm_headless_flush_buffer(id self, SEL _cmd) {
+    if (!g_gl_flush_resolved) {
+        g_gl_flush_resolved = 1;
+        dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW | RTLD_GLOBAL);
+        p_gl_flush = (void (*)(void))dlsym(RTLD_DEFAULT, "glFlush");
+    }
+    if (p_gl_flush) p_gl_flush();
+    else if (p_orig_flush_buffer) p_orig_flush_buffer(self, _cmd);
 }
 
 static void gfx_headless_swizzle(void) {
@@ -122,6 +147,13 @@ static void gfx_headless_swizzle(void) {
         if (m) set_impl(m, (void *)wm_headless_activate);
         m = get_method(app_cls, reg_sel("setActivationPolicy:"));
         if (m) p_orig_set_policy = (void (*)(id, SEL, long))set_impl(m, (void *)wm_headless_set_policy);
+        m = get_method(app_cls, reg_sel("finishLaunching"));
+        if (m) p_orig_finish_launching = (void (*)(id, SEL))set_impl(m, (void *)wm_headless_finish_launching);
+    }
+    Class gl_cls = get_class("NSOpenGLContext");
+    if (gl_cls) {
+        void *m = get_method(gl_cls, reg_sel("flushBuffer"));
+        if (m) p_orig_flush_buffer = (void (*)(id, SEL))set_impl(m, (void *)wm_headless_flush_buffer);
     }
 }
 
