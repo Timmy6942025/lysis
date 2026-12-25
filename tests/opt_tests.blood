@@ -149,6 +149,91 @@ priv const FIB20: [u8; 29] = [
     0xC3,
 ]
 
+// carry-flag polarity: mov rax,-1 ; mov ecx,2 ; mov edx,1500
+// L: add rax,rcx ; jb C ; add r8,1 ; jmp N ; C: add r8,16 ; N: sub rdx,1 ; jne L ; mov rax,r8 ; ret
+// The ADD leaves ARM C == x86 CF, so the JB must branch when C is set: the first iteration
+// carries (rax = -1 + 2), the other 1499 do not, so r8 = 16 + 1499 = 1515.
+priv const CFADDJB: [u8; 53] = [
+    0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xB9, 0x02, 0x00, 0x00, 0x00,
+    0xBA, 0xDC, 0x05, 0x00, 0x00,
+    0x48, 0x01, 0xC8,
+    0x0F, 0x82, 0x09, 0x00, 0x00, 0x00,
+    0x49, 0x83, 0xC0, 0x01,
+    0xE9, 0x04, 0x00, 0x00, 0x00,
+    0x49, 0x83, 0xC0, 0x10,
+    0x48, 0x83, 0xEA, 0x01,
+    0x0F, 0x85, 0xE0, 0xFF, 0xFF, 0xFF,
+    0x4C, 0x89, 0xC0,
+    0xC3,
+]
+
+test "tier-2 jb after add branches on carry" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let c1 = lysis.runtime.Cpu.new()
+            let r1 = lysis.runtime.run_snippet(CFADDJB, 0x1000, mut c1, 20000)
+            assert r1.ok
+            assert c1.gpr(0) == 1515
+            let c2 = lysis.runtime.Cpu.new()
+            let r2 = lysis.opt.run.run_tier2(CFADDJB, 0x1000, mut c2, 20000)
+            assert r2.ok
+            assert r2.recompiles >= 1
+            assert c2.gpr(0) == c1.gpr(0)
+        }
+    }
+}
+
+// wide-displacement base+index memory operands: xor ecx,ecx ; mov esi,1500
+// L: mov edx,[rdi+rcx*4-0x400] ; add edx,1 ; mov [rdi+rcx*4-0x400],edx ; add eax,edx
+//    ; add ecx,1 ; sub esi,1 ; jne L ; ret
+// The -0x400 displacement needs the general ea path, not a dropped load/store.
+priv const WIDEDISP: [u8; 35] = [
+    0x31, 0xC9,
+    0xBE, 0xDC, 0x05, 0x00, 0x00,
+    0x8B, 0x94, 0x8F, 0x00, 0xFC, 0xFF, 0xFF,
+    0x83, 0xC2, 0x01,
+    0x89, 0x94, 0x8F, 0x00, 0xFC, 0xFF, 0xFF,
+    0x01, 0xD0,
+    0x83, 0xC1, 0x01,
+    0x83, 0xEE, 0x01,
+    0x75, 0xE5,
+    0xC3,
+]
+
+test "tier-2 loads and stores base+index with a wide displacement" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(buf) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(buf)
+            let base = buf.base + 0x400
+            let i: u64 = 0
+            while i < 1500 {
+                lysis.runtime.write_mem_u32(buf.base + i * 4, 1)
+                i += 1
+            }
+            let c1 = lysis.runtime.Cpu.new()
+            c1.set_gpr(7, base)
+            let r1 = lysis.runtime.run_snippet(WIDEDISP, 0x1000, mut c1, 200000)
+            assert r1.ok
+            assert c1.gpr(0) == 3000
+            assert lysis.runtime.read_mem_u32(buf.base + 1499 * 4) == 2
+            i = 0
+            while i < 1500 {
+                lysis.runtime.write_mem_u32(buf.base + i * 4, 1)
+                i += 1
+            }
+            let c2 = lysis.runtime.Cpu.new()
+            c2.set_gpr(7, base)
+            let r2 = lysis.opt.run.run_tier2(WIDEDISP, 0x1000, mut c2, 200000)
+            assert r2.ok
+            assert r2.recompiles >= 1
+            assert c2.gpr(0) == c1.gpr(0)
+            assert lysis.runtime.read_mem_u32(buf.base + 1499 * 4) == 2
+        }
+    }
+}
+
 test "hotness table threshold is 1000 executions" {
     let t = lysis.opt.hot.HotnessTable.new()
     let i: u64 = 0
