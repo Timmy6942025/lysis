@@ -3387,6 +3387,23 @@ priv fn cf_entry_states(cfg: lysis.opt.ir.Cfg, mut out: [u8; 96]) {
     }
 }
 
+/// Cold-entry Tier-2 epilogue tail: pop the shared T1 host frame, restore host V8-V15,
+/// and return to the caller. Production chained exits patch over the first instruction of
+/// this tail to jump straight to the IBTC stub, leaving the shared T1 frame in place.
+pub const T2_COLD_EXIT_BYTES: u64 = 44
+
+priv fn emit_t2_cold_exit(mut buf: lysis.emit.CodeBuf, x16: lysis.isa.arm64.ArmReg) {
+    let sp = lysis.isa.arm64.sp()
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(21), sp, 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(20), sp, 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(19), sp, 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(23), sp, 16)
+    lysis.emit.arm64.ldr_x_post(mut buf, rx(28), sp, 16)
+    lysis.translate.sse.emit_host_v_restore(mut buf)
+    lysis.emit.arm64.mov_reg_x(mut buf, rx(0), x16)
+    lysis.emit.arm64.ret_default(mut buf)
+}
+
 pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
@@ -3469,13 +3486,9 @@ let cpool = build_pool(cfg, 6)
     let x28 = rx(28)
     let x17 = rx(17)
     let x16 = rx(16)
-    // Prologue (identical ABI to Tier-1).
-    lysis.emit.arm64.mov_reg_x(mut buf, x28, rx(0))
-    for i in 0..16 {
-        lysis.emit.arm64.ldr_x(mut buf, rx(i), x28, i * 8)
-    }
-    lysis.emit.arm64.ldr_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
-    lysis.emit.arm64.msr_nzcv(mut buf, x17)
+    // Prologue: full Tier-1 host frame (host V8-V15, X28/X23 and callee-saved X19-X21),
+    // then Tier-2's own X22-X27 save and vector state load.
+    lysis.translate.emit_prologue(mut buf, false)
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
@@ -3864,8 +3877,7 @@ let cpool = build_pool(cfg, 6)
     lysis.emit.arm64.ldp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
     lysis.emit.arm64.ldp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldp_x_post(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), 48)
-    lysis.emit.arm64.mov_reg_x(mut buf, rx(0), x16)
-    lysis.emit.arm64.ret_default(mut buf)
+    emit_t2_cold_exit(mut buf, x16)
     // Patch recorded branches.
     let pi: u64 = 0
     while pi < pon {
@@ -4201,13 +4213,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let x19 = rx(19)
     let x20 = rx(20)
     let x21 = rx(21)
-    // Prologue (identical 76-byte ABI to Tier-1/Tier-2 loop regions).
-    lysis.emit.arm64.mov_reg_x(mut buf, x28, rx(0))
-    for i in 0..16 {
-        lysis.emit.arm64.ldr_x(mut buf, rx(i), x28, i * 8)
-    }
-    lysis.emit.arm64.ldr_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
-    lysis.emit.arm64.msr_nzcv(mut buf, x17)
+    // Prologue: full Tier-1 host frame (host V8-V15, X28/X23 and callee-saved X19-X21),
+    // then Tier-2's own X22-X27 save and vector state load.
+    lysis.translate.emit_prologue(mut buf, false)
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
@@ -4779,8 +4787,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     lysis.emit.arm64.ldp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
     lysis.emit.arm64.ldp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldp_x_post(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), 48)
-    lysis.emit.arm64.mov_reg_x(mut buf, rx(0), x16)
-    lysis.emit.arm64.ret_default(mut buf)
+    emit_t2_cold_exit(mut buf, x16)
     let pi: u64 = 0
     while pi < pon {
         let at = pat_at[pi]

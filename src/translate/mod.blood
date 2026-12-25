@@ -476,7 +476,7 @@ priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u
     st.terminated = true
 }
 
-priv fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
+pub fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     let x0 = rx(0)
     let x16 = rx(16)
     let x17 = rx(17)

@@ -35,7 +35,7 @@ pub const FN_CAND_CAP: u64 = 64
 /// W3-2: shadow return-stack capacity in bytes (16-byte entries).
 pub const SHADOW_BYTES: u64 = 64 * 1024
 /// W2-9: Tier-2 compiled region layout (prologue: mov x28,x0 + 16 ldr + ldr nzcv + msr).
-pub const T2_BODY_OFF: u64 = 76
+pub const T2_BODY_OFF: u64 = 84
 
 /// W2-9 end-kind codes stored in metadata for deferred chain patching.
 pub const END_OTHER: u32 = 0
@@ -801,10 +801,9 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
     match rt.cache.alloc_block(clen, slot) {
         .Some(al) => {
             Cache.write_block(rt.cache, al.code_off, buf)
-            // Keep guest X0 (RAX): turn the epilogue's `mov x0, x16` into a skip-over nop so
-            // chained exits through the IBTC stub preserve live guest state in X0..X15.
-            let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - 8, al.host_pc + clen - 4)
-            let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - 4, rt.ibtc_stub_pc)
+            // Chained exits skip the cold T1-frame restore tail (and its `mov x0, x16`)
+            // and jump straight to the IBTC stub, leaving the shared T1 frame live.
+            let _ = Cache.patch_b_force(rt.cache, al.code_off + clen - lysis.opt.codegen.T2_COLD_EXIT_BYTES, rt.ibtc_stub_pc)
             let poked = Cache.patch_b_force(rt.cache, (old_host - rt.cache.mem.base) + body_off, al.host_pc + T2_BODY_OFF)
             if trace {
                 let w0 = read_mem_u32(old_host + body_off)
