@@ -2779,6 +2779,14 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                             }
                             _ => {}
                         }
+                    } else if ins.op is .Inc {
+                        match ins.ops[0] {
+                            .Reg(rd) => {
+                                let rc = lysis.isa.x86.XReg.code(rd)
+                                if idxc == 64 { idxc = rc } else if idxc != rc { ok = false }
+                            }
+                            _ => {}
+                        }
                     }
                     j0 += 1
                 }
@@ -2853,6 +2861,13 @@ priv fn ptr_fold_plan(mut cfg: lysis.opt.ir.Cfg) -> PtrFold {
                                             _ => {}
                                         }
                                     }
+                                }
+                                _ => {}
+                            }
+                        } else if ins.op is .Inc {
+                            match ins.ops[0] {
+                                .Reg(rd) => {
+                                    if lysis.isa.x86.XReg.code(rd) == idxc { step = 1; step_ii = j4 }
                                 }
                                 _ => {}
                             }
