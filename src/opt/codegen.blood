@@ -5831,6 +5831,41 @@ priv fn dead_rsp_slot(mut cfg: lysis.opt.ir.Cfg, fast_depth: bool, no_rsp_mem: b
     true
 }
 
+priv fn reg_bit(r: u64) -> u64 {
+    if r < 16 { 1u64 << r } else { 0 }
+}
+
+/// Every guest GPR a codegen plan loads or stores directly (pointer/induction registers
+/// the emitter substitutes for operand regs).
+priv fn plan_reg_mask(cfg: lysis.opt.ir.Cfg, bfold: BaseFold, pfold: PtrFold, vpost: VPost, ldwn: LDwn, m3: Match3, m2: Matmul2) -> u64 {
+    let mask: u64 = 0
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        if bfold.active[b] {
+            mask |= reg_bit(bfold.base_reg[b]) | reg_bit(bfold.ptr_reg[b])
+        }
+        if vpost.active[b] != 0 {
+            mask |= reg_bit(vpost.ptr_reg[b]) | reg_bit(vpost.base_reg[b]) | reg_bit(vpost.idx_reg[b])
+        }
+        if ldwn.active[b] != 0 {
+            mask |= reg_bit(ldwn.cnt[b]) | reg_bit(ldwn.idx[b])
+        }
+        b += 1
+    }
+    let k: u64 = 0
+    while k < pfold.nb {
+        mask |= reg_bit(pfold.ptr_reg[k]) | reg_bit(pfold.base_reg[k])
+        k += 1
+    }
+    if m3.ok && m3.host_ok {
+        mask |= reg_bit(m3.base_a) | reg_bit(m3.base_b) | reg_bit(m3.pos_reg)
+    }
+    if m2.ok {
+        mask |= reg_bit(m2.a_base) | reg_bit(m2.a_idx) | reg_bit(m2.b_base)
+    }
+    mask
+}
+
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
@@ -5841,6 +5876,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         return CompileInfo.fail2(rip, 2, cfg.fail_at)
     }
     let stats = lysis.opt.pass.run_all(mut cfg)
+    // The write set is taken before the codegen plans rewrite operands, so a register that
+    // only appeared in a folded addressing form is still stored.
+    let gwrite0 = cfg_g_write_mask(cfg)
     let m2 = matmul2_plan(cfg)
     let cf_in: [u8; 96] = [2; 96]
     cf_entry_states(cfg, mut cf_in)
@@ -5956,6 +5994,8 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     let x21 = rx(21)
     // Prologue: full Tier-1 host frame (host V8-V15, X28/X23 and callee-saved X19-X21),
     // then Tier-2's own X22-X27 save and vector state load.
+    let planregs = plan_reg_mask(cfg, bfold, pfold, vpost, ldwn, m3, m2)
+    let gmask = gwrite0 | cfg_g_write_mask(cfg) | planregs
     lysis.translate.emit_prologue(mut buf, false)
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
@@ -6597,7 +6637,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm & 0xFFFF_FFFF, vm >> 32)
     }
     for i in 0..16 {
-        lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+        if ((gmask >> i) & 1) != 0 {
+            lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+        }
     }
     lysis.emit.arm64.mrs_nzcv(mut buf, x17)
     lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
