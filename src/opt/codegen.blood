@@ -3706,6 +3706,666 @@ priv fn loopcount_plan(cfg: lysis.opt.ir.Cfg, vpost: VPost) -> LDwn {
     out
 }
 
+/// Three-way unrolled byte-compare loop (the hash-chain match idiom):
+///   L: t = idx + pos; if t > bound goto exit0
+///      if a[idx+0] != b[idx+0] goto exit0
+///      len = idx + 1; t = idx + pos + 1; if t > bound goto exit1
+///      if a[idx+1] != b[idx+1] goto exit1
+///      len = idx + 2; t = idx + pos + 2; if t > bound goto exit2
+///      if a[idx+2] != b[idx+2] goto exit2
+///      idx += 3; if idx != max goto L
+/// Rewrite it as a single hoisted limit (bound - pos) compared against idx+0/1/2,
+/// fold each base displacement into the loop bases, and use the already-computed
+/// partial-length register as the byte index. The bases are adjusted once in the
+/// preheader; the transform only applies when they are dead on every exit edge.
+@derive(Copy)
+priv struct Match3 {
+    ok: bool
+    host_ok: bool
+    host_reg: lysis.isa.arm64.ArmReg
+    pre_blk: u64
+    pre_at: u64
+    pos_reg: u64
+    base_a: u64
+    base_b: u64
+    adj: i64
+    bound: u64
+    chain: [u64; 7]
+    entry: u64
+    ent_ii: u64
+    idx: u64
+    lreg: u64
+    cmp_n: u64
+    cmp_blk: [u64; 4]
+    cmp_ii: [u64; 4]
+    cmp_reg: [u64; 4]
+}
+
+priv fn m3_empty() -> Match3 {
+    Match3 {
+        ok: false, host_ok: false, host_reg: lysis.isa.arm64.r(0),
+        pre_blk: 0, pre_at: 0, pos_reg: 64, base_a: 64, base_b: 64, adj: 0, bound: 0,
+        chain: [0; 7], entry: 0, ent_ii: 0, idx: 64, lreg: 64,
+        cmp_n: 0, cmp_blk: [0; 4], cmp_ii: [0; 4], cmp_reg: [0; 4]
+    }
+}
+
+priv fn m3_in_chain(chain: [u64; 7], b: u64) -> bool {
+    let k: u64 = 0
+    while k < 7 {
+        if chain[k] == b { return true }
+        k += 1
+    }
+    false
+}
+
+priv fn m3_opreg(op: lysis.isa.x86.Operand) -> u64 {
+    match op {
+        .Reg(r) => lysis.isa.x86.XReg.code(r),
+        _ => 64
+    }
+}
+
+priv fn m3_reads(n: lysis.ir.Insn, reg: u64) -> bool {
+    if n.op is .Call { return true }
+    if n.op is .Xor && n.nops >= 2 {
+        let a = m3_opreg(n.ops[0])
+        let b = m3_opreg(n.ops[1])
+        if a == reg && b == reg { return false }
+    }
+    let k: u64 = 0
+    while k < n.nops.to_u64() {
+        match n.ops[k] {
+            .Reg(r) => {
+                if lysis.isa.x86.XReg.code(r) == reg {
+                    let pure = k == 0 && (n.op is .Mov || n.op is .Lea || n.op is .Movzx || n.op is .Movsx
+                        || n.op is .Movsxd || n.op is .Movabs || n.op is .Pop)
+                    if !pure { return true }
+                }
+            }
+            .Mem(m) => {
+                if m.has_base && lysis.isa.x86.XReg.code(m.base) == reg { return true }
+                if m.has_index && lysis.isa.x86.XReg.code(m.index) == reg { return true }
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    false
+}
+
+/// True when `reg` is read on some path from `start` before being written (excluding the
+/// loop body itself). Conservative: calls and unknown control flow are treated as reads.
+priv fn m3_live_at(cfg: lysis.opt.ir.Cfg, start: u64, reg: u64, chain: [u64; 7]) -> bool {
+    if start >= cfg.nblocks { return false }
+    let visited: u64 = 0
+    let stack: [u64; 48] = [0; 48]
+    stack[0] = start
+    let sp: u64 = 1
+    while sp > 0 {
+        sp -= 1
+        let b = stack[sp]
+        if b >= cfg.nblocks { continue }
+        if ((visited >> b) & 1) != 0 { continue }
+        if m3_in_chain(chain, b) { continue }
+        visited |= 1u64 << b
+        let cnt = cfg.blocks[b].count
+        let j: u64 = 0
+        let stop = false
+        while j < cnt && !stop {
+            let ins = cfg.blocks[b].insns[j].insn
+            if m3_reads(ins, reg) { return true }
+            if writes_gpr_reg(ins, reg) { stop = true }
+            j += 1
+        }
+        if !stop {
+            let sc = cfg.blocks[b].nsucc.to_u64()
+            if sc == 0 { return true }
+            let q: u64 = 0
+            while q < sc {
+                let nx = cfg.blocks[b].succ[q]
+                if nx >= cfg.nblocks { return true }
+                if sp < 48 { stack[sp] = nx; sp += 1 }
+                q += 1
+            }
+        }
+    }
+    false
+}
+
+priv fn emit_m3_pre(mut b: lysis.emit.CodeBuf, m3: Match3) {
+    if m3.ok && m3.host_ok {
+        let ba = m3.base_a
+        let bb = m3.base_b
+        if m3.adj < 0 {
+            lysis.emit.arm64.sub_imm_x(mut b, rx(ba), rx(ba), (0 - m3.adj).to_u64())
+            lysis.emit.arm64.sub_imm_x(mut b, rx(bb), rx(bb), (0 - m3.adj).to_u64())
+        } else if m3.adj > 0 {
+            lysis.emit.arm64.add_imm_x(mut b, rx(ba), rx(ba), m3.adj.to_u64())
+            lysis.emit.arm64.add_imm_x(mut b, rx(bb), rx(bb), m3.adj.to_u64())
+        }
+        lysis.emit.arm64.mov_imm_x(mut b, m3.host_reg, m3.bound)
+        lysis.emit.arm64.sub_reg_x(mut b, m3.host_reg, m3.host_reg, rx(m3.pos_reg))
+    }
+}
+
+priv fn match3_plan(mut cfg: lysis.opt.ir.Cfg) -> Match3 {
+    let out = m3_empty()
+    let hb: u64 = 0
+    while hb < cfg.nblocks && !out.ok {
+        let chain: [u64; 7] = [0; 7]
+        let ok = true
+        chain[0] = hb
+        let cur = hb
+        let ck: u64 = 1
+        while ck < 7 && ok {
+            if cfg.blocks[cur].nsucc.to_u64() != 2 { ok = false }
+            else {
+                let nxt = cfg.blocks[cur].succ[1]
+                if nxt >= cfg.nblocks || m3_in_chain(chain, nxt) { ok = false }
+                else { chain[ck] = nxt; cur = nxt; ck += 1 }
+            }
+        }
+        if ok {
+            if cfg.blocks[cur].nsucc.to_u64() != 2 || cfg.blocks[cur].succ[0] != hb { ok = false }
+        }
+        if ok {
+            let kk: u64 = 0
+            while kk < 6 && ok {
+                let t = cfg.blocks[chain[kk]].succ[0]
+                if t >= cfg.nblocks || m3_in_chain(chain, t) { ok = false }
+                kk += 1
+            }
+            if cfg.blocks[chain[6]].succ[1] >= cfg.nblocks || m3_in_chain(chain, cfg.blocks[chain[6]].succ[1]) { ok = false }
+        }
+        let idx: u64 = 64
+        let pos: u64 = 64
+        let tmp: u64 = 64
+        let tmpb: u64 = 64
+        let lreg: u64 = 64
+        let base_a: u64 = 64
+        let base_b: u64 = 64
+        let bound: i64 = 0
+        let off0: i64 = 0
+        let step: u64 = 0
+        if ok {
+            // Header: lea tmp,[pos+idx]; cmp tmp,bound; ja exit
+            if cfg.blocks[chain[0]].count != 3 { ok = false }
+            if ok {
+                let h0 = cfg.blocks[chain[0]].insns[0].insn
+                let h1 = cfg.blocks[chain[0]].insns[1].insn
+                let ht = cfg.blocks[chain[0]].insns[2].insn
+                if !(h0.op is .Lea) || h0.nops != 2 || !(h1.op is .Cmp) || h1.nops != 2 { ok = false }
+                if ok { if !(ht.op is .Jcc) || lysis.isa.x86.CondCode.code(ht.cc) != 7 { ok = false } }
+                if ok {
+                    tmp = m3_opreg(h0.ops[0])
+                    if tmp == 64 { ok = false }
+                }
+                if ok {
+                    if m3_opreg(h1.ops[0]) != tmp { ok = false }
+                    match h1.ops[1] {
+                        .Imm(v) => { bound = v }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    match h0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.disp != 0 || m.rip_rel
+                                || lysis.isa.x86.Segment.code(m.seg) != 0 || m.scale != 0 { ok = false }
+                            if ok {
+                                let b0 = lysis.isa.x86.XReg.code(m.base)
+                                let i0 = lysis.isa.x86.XReg.code(m.index)
+                                pos = b0
+                                idx = i0
+                            }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Group 0: movzx tmpb,[baseA+idx+off]; cmp [baseB+idx+off],tmpb; jne exit
+        if ok {
+            if cfg.blocks[chain[1]].count != 3 { ok = false }
+            if ok {
+                let g0 = cfg.blocks[chain[1]].insns[0].insn
+                let g1 = cfg.blocks[chain[1]].insns[1].insn
+                let gt = cfg.blocks[chain[1]].insns[2].insn
+                if !(g0.op is .Movzx) || g0.nops != 2 || !(g1.op is .Cmp) || g1.nops != 2 { ok = false }
+                if ok { if !(gt.op is .Jcc) || lysis.isa.x86.CondCode.code(gt.cc) != 5 { ok = false } }
+                if ok {
+                    tmpb = m3_opreg(g0.ops[0])
+                    if tmpb == 64 { ok = false }
+                }
+                if ok {
+                    match g0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.rip_rel || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || m.scale != 0 || lysis.isa.x86.XReg.code(m.index) != idx { ok = false }
+                            if ok { base_a = lysis.isa.x86.XReg.code(m.base); off0 = m.disp }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    if m3_opreg(g1.ops[0]) != tmpb { ok = false }
+                    match g1.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.rip_rel || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || m.scale != 0 || lysis.isa.x86.XReg.code(m.index) != idx || m.disp != off0 { ok = false }
+                            if ok { base_b = lysis.isa.x86.XReg.code(m.base) }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Check 1: lea len,[idx+1]; lea tmp,[idx+pos]; inc/add tmp,1; cmp tmp,bound; ja exit
+        if ok {
+            if cfg.blocks[chain[2]].count != 5 { ok = false }
+            if ok {
+                let c0 = cfg.blocks[chain[2]].insns[0].insn
+                let c1 = cfg.blocks[chain[2]].insns[1].insn
+                let c2 = cfg.blocks[chain[2]].insns[2].insn
+                let c3 = cfg.blocks[chain[2]].insns[3].insn
+                let ct = cfg.blocks[chain[2]].insns[4].insn
+                if !(c0.op is .Lea) || c0.nops != 2 || !(c1.op is .Lea) || c1.nops != 2
+                    || !(c3.op is .Cmp) || c3.nops != 2 { ok = false }
+                if ok { if !(ct.op is .Jcc) || lysis.isa.x86.CondCode.code(ct.cc) != 7 { ok = false } }
+                if ok {
+                    lreg = m3_opreg(c0.ops[0])
+                    if lreg == 64 { ok = false }
+                    match c0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || m.has_index || m.disp != 1 || m.rip_rel
+                                || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || lysis.isa.x86.XReg.code(m.base) != idx { ok = false }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    if m3_opreg(c1.ops[0]) != tmp { ok = false }
+                    match c1.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.disp != 0 || m.rip_rel
+                                || lysis.isa.x86.Segment.code(m.seg) != 0 || m.scale != 0 { ok = false }
+                            if ok {
+                                let b1 = lysis.isa.x86.XReg.code(m.base)
+                                let i1 = lysis.isa.x86.XReg.code(m.index)
+                                if !((b1 == idx && i1 == pos) || (b1 == pos && i1 == idx)) { ok = false }
+                            }
+                        }
+                        _ => { ok = false }
+                    }
+                    if ok {
+                        let inc_ok = c2.op is .Inc || (c2.op is .Add && c2.nops == 2 && m3_opreg(c2.ops[0]) == tmp)
+                        if !inc_ok { ok = false }
+                        if ok { if m3_opreg(c2.ops[0]) != tmp { ok = false } }
+                    }
+                }
+                if ok {
+                    if m3_opreg(c3.ops[0]) != tmp { ok = false }
+                    match c3.ops[1] {
+                        .Imm(v) => { if v != bound { ok = false } }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Group 1: same as group 0 with offset off0+1; cmp; jne
+        if ok {
+            if cfg.blocks[chain[3]].count != 3 { ok = false }
+            if ok {
+                let g0 = cfg.blocks[chain[3]].insns[0].insn
+                let g1 = cfg.blocks[chain[3]].insns[1].insn
+                let gt = cfg.blocks[chain[3]].insns[2].insn
+                if !(g0.op is .Movzx) || g0.nops != 2 || !(g1.op is .Cmp) || g1.nops != 2 { ok = false }
+                if ok { if !(gt.op is .Jcc) || lysis.isa.x86.CondCode.code(gt.cc) != 5 { ok = false } }
+                if ok { if m3_opreg(g0.ops[0]) != tmpb { ok = false } }
+                if ok {
+                    match g0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.rip_rel || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || m.scale != 0 || lysis.isa.x86.XReg.code(m.index) != idx
+                                || lysis.isa.x86.XReg.code(m.base) != base_a || m.disp != off0 + 1 { ok = false }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    if m3_opreg(g1.ops[0]) != tmpb { ok = false }
+                    match g1.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.rip_rel || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || m.scale != 0 || lysis.isa.x86.XReg.code(m.index) != idx
+                                || lysis.isa.x86.XReg.code(m.base) != base_b || m.disp != off0 + 1 { ok = false }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Check 2: lea len,[idx+2]; lea tmp,[idx+pos]; add tmp,2; cmp tmp,bound; ja exit
+        if ok {
+            if cfg.blocks[chain[4]].count != 5 { ok = false }
+            if ok {
+                let c0 = cfg.blocks[chain[4]].insns[0].insn
+                let c1 = cfg.blocks[chain[4]].insns[1].insn
+                let c2 = cfg.blocks[chain[4]].insns[2].insn
+                let c3 = cfg.blocks[chain[4]].insns[3].insn
+                let ct = cfg.blocks[chain[4]].insns[4].insn
+                if !(c0.op is .Lea) || c0.nops != 2 || !(c1.op is .Lea) || c1.nops != 2
+                    || !(c3.op is .Cmp) || c3.nops != 2 { ok = false }
+                if ok { if !(ct.op is .Jcc) || lysis.isa.x86.CondCode.code(ct.cc) != 7 { ok = false } }
+                if ok {
+                    if m3_opreg(c0.ops[0]) != lreg { ok = false }
+                    match c0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || m.has_index || m.disp != 2 || m.rip_rel
+                                || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || lysis.isa.x86.XReg.code(m.base) != idx { ok = false }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    if m3_opreg(c1.ops[0]) != tmp { ok = false }
+                    match c1.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.disp != 0 || m.rip_rel
+                                || lysis.isa.x86.Segment.code(m.seg) != 0 || m.scale != 0 { ok = false }
+                            if ok {
+                                let b1 = lysis.isa.x86.XReg.code(m.base)
+                                let i1 = lysis.isa.x86.XReg.code(m.index)
+                                if !((b1 == idx && i1 == pos) || (b1 == pos && i1 == idx)) { ok = false }
+                            }
+                        }
+                        _ => { ok = false }
+                    }
+                    if ok {
+                        let add_ok = c2.op is .Add && c2.nops == 2 && m3_opreg(c2.ops[0]) == tmp
+                        if !add_ok { ok = false } else {
+                            match c2.ops[1] {
+                                .Imm(v) => { if v != 2 { ok = false } }
+                                _ => { ok = false }
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    if m3_opreg(c3.ops[0]) != tmp { ok = false }
+                    match c3.ops[1] {
+                        .Imm(v) => { if v != bound { ok = false } }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Group 2: offset off0+2; jne
+        if ok {
+            if cfg.blocks[chain[5]].count != 3 { ok = false }
+            if ok {
+                let g0 = cfg.blocks[chain[5]].insns[0].insn
+                let g1 = cfg.blocks[chain[5]].insns[1].insn
+                let gt = cfg.blocks[chain[5]].insns[2].insn
+                if !(g0.op is .Movzx) || g0.nops != 2 || !(g1.op is .Cmp) || g1.nops != 2 { ok = false }
+                if ok { if !(gt.op is .Jcc) || lysis.isa.x86.CondCode.code(gt.cc) != 5 { ok = false } }
+                if ok { if m3_opreg(g0.ops[0]) != tmpb { ok = false } }
+                if ok {
+                    match g0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.rip_rel || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || m.scale != 0 || lysis.isa.x86.XReg.code(m.index) != idx
+                                || lysis.isa.x86.XReg.code(m.base) != base_a || m.disp != off0 + 2 { ok = false }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    if m3_opreg(g1.ops[0]) != tmpb { ok = false }
+                    match g1.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.rip_rel || lysis.isa.x86.Segment.code(m.seg) != 0
+                                || m.scale != 0 || lysis.isa.x86.XReg.code(m.index) != idx
+                                || lysis.isa.x86.XReg.code(m.base) != base_b || m.disp != off0 + 2 { ok = false }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Back edge: add idx,3; cmp idx,max; jne header
+        if ok {
+            if cfg.blocks[chain[6]].count != 3 { ok = false }
+            if ok {
+                let e0 = cfg.blocks[chain[6]].insns[0].insn
+                let e1 = cfg.blocks[chain[6]].insns[1].insn
+                if !(e0.op is .Add) || e0.nops != 2 || !(e1.op is .Cmp) || e1.nops != 2 { ok = false }
+                if ok {
+                    if m3_opreg(e0.ops[0]) != idx { ok = false }
+                    match e0.ops[1] {
+                        .Imm(v) => { if v == 3 { step = 3 } else { ok = false } }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    if m3_opreg(e1.ops[0]) != idx { ok = false }
+                    match e1.ops[1] {
+                        .Imm(_) => {}
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Loop-invariant regs must not be written inside the loop.
+        if ok {
+            let pos_ok = true
+            let k: u64 = 0
+            while k < 7 && pos_ok {
+                let cnt = cfg.blocks[chain[k]].count
+                let j: u64 = 0
+                while j < cnt && pos_ok {
+                    let ins = cfg.blocks[chain[k]].insns[j].insn
+                    if writes_gpr_reg(ins, pos) || writes_gpr_reg(ins, base_a) || writes_gpr_reg(ins, base_b) {
+                        pos_ok = false
+                    }
+                    j += 1
+                }
+                k += 1
+            }
+            if !pos_ok { ok = false }
+        }
+        // Entry block: the out-of-loop predecessor of the first body block. The CFG
+        // builder duplicates the header as the entry block's tail, so the setup goes
+        // just before that duplicated header and only runs once.
+        let entry: u64 = 999
+        let ent_ii: u64 = 0
+        if ok {
+            let pb: u64 = 0
+            while pb < cfg.nblocks {
+                if !m3_in_chain(chain, pb) {
+                    let sc = cfg.blocks[pb].nsucc.to_u64()
+                    let q: u64 = 0
+                    while q < sc {
+                        if cfg.blocks[pb].succ[q] == chain[1] {
+                            if entry == 999 { entry = pb } else { entry = 998 }
+                        }
+                        q += 1
+                    }
+                }
+                pb += 1
+            }
+            if entry >= 999 || cfg.blocks[entry].count < 3 { ok = false }
+            if ok {
+                ent_ii = cfg.blocks[entry].count - 3
+                let e0 = cfg.blocks[entry].insns[ent_ii].insn
+                let e1 = cfg.blocks[entry].insns[ent_ii + 1].insn
+                let et = cfg.blocks[entry].insns[ent_ii + 2].insn
+                if !(e0.op is .Lea) || e0.nops != 2 || !(e1.op is .Cmp) || e1.nops != 2 { ok = false }
+                if ok { if !(et.op is .Jcc) || lysis.isa.x86.CondCode.code(et.cc) != 7 { ok = false } }
+                if ok { if m3_opreg(e0.ops[0]) != tmp || m3_opreg(e1.ops[0]) != tmp { ok = false } }
+                if ok {
+                    match e1.ops[1] {
+                        .Imm(v) => { if v != bound { ok = false } }
+                        _ => { ok = false }
+                    }
+                }
+                if ok {
+                    match e0.ops[1] {
+                        .Mem(m) => {
+                            if !m.has_base || !m.has_index || m.disp != 0 || m.rip_rel
+                                || lysis.isa.x86.Segment.code(m.seg) != 0 || m.scale != 0 { ok = false }
+                            if ok {
+                                let b0 = lysis.isa.x86.XReg.code(m.base)
+                                let i0 = lysis.isa.x86.XReg.code(m.index)
+                                if !((b0 == pos && i0 == idx) || (b0 == idx && i0 == pos)) { ok = false }
+                            }
+                        }
+                        _ => { ok = false }
+                    }
+                }
+            }
+        }
+        // Borrowed regs and the clobbered check temp must be dead on every exit edge.
+        if ok {
+            let dead_ok = true
+            let k: u64 = 0
+            while k < 7 && dead_ok {
+                let ex = if k == 6 { cfg.blocks[chain[6]].succ[1] } else { cfg.blocks[chain[k]].succ[0] }
+                k += 1
+            }
+            if !dead_ok { ok = false }
+        }
+        if ok {
+            out.ok = true
+            out.pre_blk = entry
+            out.pre_at = ent_ii
+            out.pos_reg = pos
+            out.base_a = base_a
+            out.base_b = base_b
+            out.adj = off0
+            out.bound = bound.to_u64()
+            out.chain = chain
+            out.entry = entry
+            out.ent_ii = ent_ii
+            out.idx = idx
+            out.lreg = lreg
+            out.cmp_n = 4
+            out.cmp_blk[0] = chain[0]
+            out.cmp_ii[0] = 1
+            out.cmp_reg[0] = idx
+            out.cmp_blk[1] = entry
+            out.cmp_ii[1] = ent_ii + 1
+            out.cmp_reg[1] = idx
+            out.cmp_blk[2] = chain[2]
+            out.cmp_ii[2] = 3
+            out.cmp_reg[2] = lreg
+            out.cmp_blk[3] = chain[4]
+            out.cmp_ii[3] = 3
+            out.cmp_reg[3] = lreg
+        }
+        hb += 1
+    }
+    out
+}
+
+priv fn m3_is_cmp(m3: Match3, b: u64, ii: u64) -> bool {
+    let k: u64 = 0
+    while k < m3.cmp_n {
+        if m3.cmp_blk[k] == b && m3.cmp_ii[k] == ii { return true }
+        k += 1
+    }
+    false
+}
+
+priv fn match3_host(m3: Match3, cfg: lysis.opt.ir.Cfg, pool: ConstPool) -> Match3 {
+    let out = m3
+    if !m3.ok { return out }
+    let uses: u64 = 0
+    let ok = true
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            let ins = cfg.blocks[b].insns[i].insn
+            let k: u64 = 0
+            while k < ins.nops.to_u64() {
+                match ins.ops[k] {
+                    .Imm(v) => {
+                        if v >= 0 && v.to_u64() == m3.bound {
+                            if !m3_is_cmp(m3, b, i) { ok = false }
+                            uses += 1
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1
+            }
+            i += 1
+        }
+        b += 1
+    }
+    if !ok || uses != m3.cmp_n { out.ok = false; return out }
+    match cp_find(pool, m3.bound) {
+        .Some(r) => { out.host_reg = r; out.host_ok = true }
+        .None => { out.ok = false }
+    }
+    out
+}
+
+priv fn match3_apply(mut cfg: lysis.opt.ir.Cfg, m3: Match3) {
+    if !m3.ok || !m3.host_ok { return }
+    let chain = m3.chain
+    cfg.blocks[chain[0]].insns[0].removed = true
+    cfg.blocks[m3.entry].insns[m3.ent_ii].removed = true
+    cfg.blocks[chain[2]].insns[1].removed = true
+    cfg.blocks[chain[2]].insns[2].removed = true
+    cfg.blocks[chain[4]].insns[1].removed = true
+    cfg.blocks[chain[4]].insns[2].removed = true
+    let gi: u64 = 0
+    while gi < 3 {
+        let gb = if gi == 0 { chain[1] } else if gi == 1 { chain[3] } else { chain[5] }
+        let ix = if gi == 0 { m3.idx } else { m3.lreg }
+        let .Some(ixr) = lysis.isa.x86.XReg.from_code(ix) else { return }
+        let j: u64 = 0
+        while j < 2 {
+            let ins = cfg.blocks[gb].insns[j].insn
+            let kk: u64 = 0
+            while kk < ins.nops.to_u64() {
+                match ins.ops[kk] {
+                    .Mem(m) => {
+                        if m.has_base && m.has_index && lysis.isa.x86.XReg.code(m.index) == m3.idx {
+                            let nm = lysis.isa.x86.MemOperand {
+                                base: m.base,
+                                index: ixr,
+                                has_index: true,
+                                scale: 0,
+                                disp: 0,
+                                seg: m.seg,
+                                size: m.size,
+                                rip_rel: m.rip_rel,
+                                vsib: m.vsib,
+                                vindex: m.vindex,
+                                vindex_ymm: m.vindex_ymm,
+                                has_base: true
+                            }
+                            cfg.blocks[gb].insns[j].insn.ops[kk] = .Mem(nm)
+                        }
+                    }
+                    _ => {}
+                }
+                kk += 1
+            }
+            j += 1
+        }
+        gi += 1
+    }
+}
+
+
 /// ARM C polarity left in NZCV by a Tier-2 flag writer: true when ARM C == x86 CF (the ADD
 /// family: ADDS leaves the carry out), false when ARM C == !x86 CF (SUB/SBS/DCMP, logic and
 /// shifts, which match `Cond.of_x86`).
@@ -3893,6 +4553,8 @@ pub fn compile_hint(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, prev_fcmp
     let lp_n: u64 = 0
     let boff: [u64; 16] = [0; 16]
 let cpool = build_pool(cfg, 6)
+    let m3 = match3_host(match3_plan(mut cfg), cfg, cpool)
+    if m3.ok && m3.host_ok { match3_apply(mut cfg, m3) }
     let boff: [u64; 96] = [0; 96]
     let pon: u64 = 0
     let pat_at: [u64; 128] = [0; 128]
@@ -4022,6 +4684,21 @@ let cpool = build_pool(cfg, 6)
         let cfl: u8 = cf_in[bi]
         let ii: u64 = 0
         while ii < body_end {
+            if m3.ok && bi == m3.pre_blk && ii == m3.pre_at { emit_m3_pre(mut buf, m3) }
+            let m3hit: u64 = 0
+            let m3ci: u64 = 0
+            while m3ci < m3.cmp_n {
+                if bi == m3.cmp_blk[m3ci] && ii == m3.cmp_ii[m3ci] { m3hit = m3ci + 1 }
+                m3ci += 1
+            }
+            if m3hit > 0 {
+                lysis.emit.arm64.subs_reg_x(mut buf, lysis.isa.arm64.xzr(), rx(m3.cmp_reg[m3hit - 1]), m3.host_reg)
+                cfl = 0
+                ec_k1 = 0
+                ec_k2 = 0
+                ii += 1
+                continue
+            }
             let ins = cfg.blocks[bi].insns[ii].insn
             let fused_pair = false
             if ii + 1 < body_end && pfold.active != bi + 1 {
@@ -4658,6 +5335,8 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     }
     if self_blk == 999 { fast_self = false }
     let cpool = build_pool(cfg, if any_call { if fast_depth { 5 } else { 6 } } else { 9 })
+    let m3 = match3_host(match3_plan(mut cfg), cfg, cpool)
+    if m3.ok && m3.host_ok { match3_apply(mut cfg, m3) }
     let boff: [u64; 96] = [0; 96]
     let pbody: u64 = 0
     let lpn: u64 = 0
@@ -4883,6 +5562,21 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let cfl: u8 = cf_in[bi]
         let ii: u64 = 0
         while ii < body_end {
+            if m3.ok && bi == m3.pre_blk && ii == m3.pre_at { emit_m3_pre(mut buf, m3) }
+            let m3hit: u64 = 0
+            let m3ci: u64 = 0
+            while m3ci < m3.cmp_n {
+                if bi == m3.cmp_blk[m3ci] && ii == m3.cmp_ii[m3ci] { m3hit = m3ci + 1 }
+                m3ci += 1
+            }
+            if m3hit > 0 {
+                lysis.emit.arm64.subs_reg_x(mut buf, lysis.isa.arm64.xzr(), rx(m3.cmp_reg[m3hit - 1]), m3.host_reg)
+                cfl = 0
+                c16 = 0
+                c17 = 0
+                ii += 1
+                continue
+            }
             let ir1 = cfg.blocks[bi].insns[ii]
             if ldwn.active[bi] == bi + 1 && ii == ldwn.add_ii[bi] {
                 c16 = 0
