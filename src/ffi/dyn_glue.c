@@ -31,6 +31,8 @@
 #include "arm64_baseline.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <mach/mach_host.h>
+#include <sys/sysctl.h>
 #endif
 
 static int dyn_trace_on(void);
@@ -263,9 +265,7 @@ void error(int status, int errnum, const char *fmt, ...) {
 
 int __fpurge(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) fflush(g); return 0; }
 int posix_fadvise(int fd, long off, long len, int adv) { (void)fd; (void)off; (void)len; (void)adv; return 0; }
-int sysinfo(void *info) { if (info) memset(info, 0, 112); return 0; }
 char *dcngettext(const char *d, const char *m1, const char *m2, unsigned long n, int cat) { (void)d;(void)m2;(void)n;(void)cat; return (char *)m1; }
-int __sched_cpucount(size_t sz, const void *set) { (void)sz;(void)set; return 1; }
 ssize_t getrandom(void *buf, size_t len, unsigned flags) { (void)flags; arc4random_buf(buf, len); return (ssize_t)len; }
 int euidaccess(const char *p, int m) { return access(p, m); }
 int inotify_init(void) { errno = ENOSYS; return -1; }
@@ -354,8 +354,412 @@ int lysis_setvbuf(FILE *f, char *buf, int mode, size_t size) { if (is_fake_strea
 void lysis_setbuf(FILE *f, char *buf) { if (is_fake_stream(f)) return; FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) setbuf(g, buf); }
 void lysis_setlinebuf(FILE *f) { if (is_fake_stream(f)) return; FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) setlinebuf(g); }
 
-int sched_getaffinity(int pid, size_t sz, void *mask) { (void)pid; if (mask && sz >= 8) { memset(mask, 0, sz); *(uint64_t *)mask = 1; return 0; } return -1; }
-int sched_setaffinity(int pid, size_t sz, const void *mask) { (void)pid;(void)sz;(void)mask; return 0; }
+static __thread int t_errno;
+
+static int host_cpu_count(void) {
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  if (n < 1) n = 1;
+  if (n > 1024) n = 1024;
+  return (int)n;
+}
+
+static long host_page_bytes(void) {
+  long p = sysconf(_SC_PAGESIZE);
+  return p > 0 ? p : 4096;
+}
+
+static long host_phys_pages(void) {
+  long p = sysconf(_SC_PHYS_PAGES);
+  return p > 0 ? p : 0;
+}
+
+static long host_avphys_pages(void) {
+#if defined(__APPLE__)
+  vm_statistics64_data_t vm;
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS)
+    return (long)(vm.free_count + vm.inactive_count + vm.speculative_count);
+#endif
+  return host_phys_pages();
+}
+
+static long sysctl_hw_long(const char *name) {
+#if defined(__APPLE__)
+  long v = 0;
+  size_t sz = sizeof v;
+  if (sysctlbyname(name, &v, &sz, NULL, 0) != 0) return -1;
+  return v;
+#else
+  (void)name;
+  return -1;
+#endif
+}
+
+// Linux _SC_* -> macOS _SC_* (glibc bits/confname.h vs macOS unistd.h).
+long lysis_sysconf(int name) {
+#if !defined(__APPLE__)
+  return sysconf(name);
+#else
+  long host_page = host_page_bytes();
+  const long guest_page = 4096;
+  switch (name) {
+    case 30: return guest_page; // _SC_PAGESIZE / _SC_PAGE_SIZE: guest ABI is 4096 (AT_PAGESZ)
+    case 85: return host_phys_pages() * (host_page / guest_page); // _SC_PHYS_PAGES
+    case 86: return host_avphys_pages() * (host_page / guest_page); // _SC_AVPHYS_PAGES
+    case 101: return 8; // _SC_CHAR_BIT
+    case 102: return 127; // _SC_CHAR_MAX
+    case 103: return -128; // _SC_CHAR_MIN
+    case 104: return 2147483647L; // _SC_INT_MAX
+    case 105: return (-2147483647L - 1); // _SC_INT_MIN
+    case 106: return 64; // _SC_LONG_BIT
+    case 107: return 64; // _SC_WORD_BIT
+    case 108: return 16; // _SC_MB_LEN_MAX
+    case 109: return 128; // _SC_NZERO
+    case 110: return 9223372036854775807L; // _SC_SSIZE_MAX
+    case 111: return 127; // _SC_SCHAR_MAX
+    case 112: return -128; // _SC_SCHAR_MIN
+    case 113: return 32767; // _SC_SHRT_MAX
+    case 114: return -32768; // _SC_SHRT_MIN
+    case 115: return 255; // _SC_UCHAR_MAX
+    case 116: return 4294967295L; // _SC_UINT_MAX
+    case 117: return -1L; // _SC_ULONG_MAX
+    case 118: return 65535; // _SC_USHRT_MAX
+    case 119: return 4096; // _SC_NL_ARGMAX
+    case 120: return 2048; // _SC_NL_LANGMAX
+    case 121: return 8192; // _SC_NL_MSGMAX
+    case 122: return 131072; // _SC_NL_NMAX
+    case 123: return 2048; // _SC_NL_SETMAX
+    case 124: return 8192; // _SC_NL_TEXTMAX
+    case 185: return sysctl_hw_long("hw.l1icachesize"); // _SC_LEVEL1_ICACHE_SIZE
+    case 187: return sysctl_hw_long("hw.cachelinesize"); // _SC_LEVEL1_ICACHE_LINESIZE
+    case 188: return sysctl_hw_long("hw.l1dcachesize"); // _SC_LEVEL1_DCACHE_SIZE
+    case 190: return sysctl_hw_long("hw.cachelinesize"); // _SC_LEVEL1_DCACHE_LINESIZE
+    case 191: return sysctl_hw_long("hw.l2cachesize"); // _SC_LEVEL2_CACHE_SIZE
+    case 193: return sysctl_hw_long("hw.cachelinesize"); // _SC_LEVEL2_CACHE_LINESIZE
+    case 194: return sysctl_hw_long("hw.l3cachesize"); // _SC_LEVEL3_CACHE_SIZE
+    case 196: return sysctl_hw_long("hw.cachelinesize"); // _SC_LEVEL3_CACHE_LINESIZE
+    case 213: return 2048; // _SC_MINSIGSTKSZ
+    case 214: return 8192; // _SC_SIGSTKSZ
+    default: break;
+  }
+  int mac = -1;
+  switch (name) {
+    case 0: mac = 1; break; // _SC_ARG_MAX
+    case 1: mac = 2; break; // _SC_CHILD_MAX
+    case 2: mac = 3; break; // _SC_CLK_TCK
+    case 3: mac = 4; break; // _SC_NGROUPS_MAX
+    case 4: mac = 5; break; // _SC_OPEN_MAX
+    case 5: mac = 26; break; // _SC_STREAM_MAX
+    case 6: mac = 27; break; // _SC_TZNAME_MAX
+    case 7: mac = 6; break; // _SC_JOB_CONTROL
+    case 8: mac = 7; break; // _SC_SAVED_IDS
+    case 9: mac = 36; break; // _SC_REALTIME_SIGNALS
+    case 10: mac = 35; break; // _SC_PRIORITY_SCHEDULING
+    case 11: mac = 41; break; // _SC_TIMERS
+    case 12: mac = 28; break; // _SC_ASYNCHRONOUS_IO
+    case 13: mac = 34; break; // _SC_PRIORITIZED_IO
+    case 14: mac = 40; break; // _SC_SYNCHRONIZED_IO
+    case 15: mac = 38; break; // _SC_FSYNC
+    case 16: mac = 47; break; // _SC_MAPPED_FILES
+    case 17: mac = 30; break; // _SC_MEMLOCK
+    case 18: mac = 31; break; // _SC_MEMLOCK_RANGE
+    case 19: mac = 32; break; // _SC_MEMORY_PROTECTION
+    case 20: mac = 33; break; // _SC_MESSAGE_PASSING
+    case 21: mac = 37; break; // _SC_SEMAPHORES
+    case 22: mac = 39; break; // _SC_SHARED_MEMORY_OBJECTS
+    case 23: mac = 42; break; // _SC_AIO_LISTIO_MAX
+    case 24: mac = 43; break; // _SC_AIO_MAX
+    case 25: mac = 44; break; // _SC_AIO_PRIO_DELTA_MAX
+    case 26: mac = 45; break; // _SC_DELAYTIMER_MAX
+    case 27: mac = 46; break; // _SC_MQ_OPEN_MAX
+    case 28: mac = 75; break; // _SC_MQ_PRIO_MAX
+    case 29: mac = 8; break; // _SC_VERSION
+    case 31: mac = 48; break; // _SC_RTSIG_MAX
+    case 32: mac = 49; break; // _SC_SEM_NSEMS_MAX
+    case 33: mac = 50; break; // _SC_SEM_VALUE_MAX
+    case 34: mac = 51; break; // _SC_SIGQUEUE_MAX
+    case 35: mac = 52; break; // _SC_TIMER_MAX
+    case 36: mac = 9; break; // _SC_BC_BASE_MAX
+    case 37: mac = 10; break; // _SC_BC_DIM_MAX
+    case 38: mac = 11; break; // _SC_BC_SCALE_MAX
+    case 39: mac = 12; break; // _SC_BC_STRING_MAX
+    case 40: mac = 13; break; // _SC_COLL_WEIGHTS_MAX
+    case 42: mac = 14; break; // _SC_EXPR_NEST_MAX
+    case 43: mac = 15; break; // _SC_LINE_MAX
+    case 44: mac = 16; break; // _SC_RE_DUP_MAX
+    case 46: mac = 17; break; // _SC_2_VERSION
+    case 47: mac = 18; break; // _SC_2_C_BIND
+    case 48: mac = 19; break; // _SC_2_C_DEV
+    case 49: mac = 21; break; // _SC_2_FORT_DEV
+    case 50: mac = 22; break; // _SC_2_FORT_RUN
+    case 51: mac = 24; break; // _SC_2_SW_DEV
+    case 52: mac = 23; break; // _SC_2_LOCALEDEF
+    case 60: mac = 56; break; // _SC_UIO_MAXIOV
+    case 67: mac = 96; break; // _SC_THREADS
+    case 68: mac = 91; break; // _SC_THREAD_SAFE_FUNCTIONS
+    case 69: mac = 70; break; // _SC_GETGR_R_SIZE_MAX
+    case 70: mac = 71; break; // _SC_GETPW_R_SIZE_MAX
+    case 71: mac = 73; break; // _SC_LOGIN_NAME_MAX
+    case 72: mac = 101; break; // _SC_TTY_NAME_MAX
+    case 73: mac = 85; break; // _SC_THREAD_DESTRUCTOR_ITERATIONS
+    case 74: mac = 86; break; // _SC_THREAD_KEYS_MAX
+    case 75: mac = 93; break; // _SC_THREAD_STACK_MIN
+    case 76: mac = 94; break; // _SC_THREAD_THREADS_MAX
+    case 77: mac = 82; break; // _SC_THREAD_ATTR_STACKADDR
+    case 78: mac = 83; break; // _SC_THREAD_ATTR_STACKSIZE
+    case 79: mac = 89; break; // _SC_THREAD_PRIORITY_SCHEDULING
+    case 80: mac = 87; break; // _SC_THREAD_PRIO_INHERIT
+    case 81: mac = 88; break; // _SC_THREAD_PRIO_PROTECT
+    case 82: mac = 90; break; // _SC_THREAD_PROCESS_SHARED
+    case 83: mac = 57; break; // _SC_NPROCESSORS_CONF
+    case 84: mac = 58; break; // _SC_NPROCESSORS_ONLN
+    case 87: mac = 107; break; // _SC_ATEXIT_MAX
+    case 88: mac = 131; break; // _SC_PASS_MAX
+    case 89: mac = 116; break; // _SC_XOPEN_VERSION
+    case 90: mac = 121; break; // _SC_XOPEN_XCU_VERSION
+    case 91: mac = 115; break; // _SC_XOPEN_UNIX
+    case 92: mac = 108; break; // _SC_XOPEN_CRYPT
+    case 93: mac = 109; break; // _SC_XOPEN_ENH_I18N
+    case 94: mac = 113; break; // _SC_XOPEN_SHM
+    case 95: mac = 20; break; // _SC_2_CHAR_TERM
+    case 97: mac = 25; break; // _SC_2_UPE
+    case 125: mac = 122; break; // _SC_XBS5_ILP32_OFF32
+    case 126: mac = 123; break; // _SC_XBS5_ILP32_OFFBIG
+    case 127: mac = 124; break; // _SC_XBS5_LP64_OFF64
+    case 128: mac = 125; break; // _SC_XBS5_LPBIG_OFFBIG
+    case 129: mac = 110; break; // _SC_XOPEN_LEGACY
+    case 130: mac = 111; break; // _SC_XOPEN_REALTIME
+    case 131: mac = 112; break; // _SC_XOPEN_REALTIME_THREADS
+    case 132: mac = 65; break; // _SC_ADVISORY_INFO
+    case 133: mac = 66; break; // _SC_BARRIERS
+    case 137: mac = 67; break; // _SC_CLOCK_SELECTION
+    case 138: mac = 68; break; // _SC_CPUTIME
+    case 139: mac = 84; break; // _SC_THREAD_CPUTIME
+    case 147: mac = 69; break; // _SC_FILE_LOCKING
+    case 149: mac = 74; break; // _SC_MONOTONIC_CLOCK
+    case 153: mac = 76; break; // _SC_READER_WRITER_LOCKS
+    case 154: mac = 80; break; // _SC_SPIN_LOCKS
+    case 155: mac = 77; break; // _SC_REGEXP
+    case 157: mac = 78; break; // _SC_SHELL
+    case 159: mac = 79; break; // _SC_SPAWN
+    case 160: mac = 81; break; // _SC_SPORADIC_SERVER
+    case 161: mac = 92; break; // _SC_THREAD_SPORADIC_SERVER
+    case 164: mac = 95; break; // _SC_TIMEOUTS
+    case 165: mac = 102; break; // _SC_TYPED_MEMORY_OBJECTS
+    case 168: mac = 59; break; // _SC_2_PBS
+    case 169: mac = 60; break; // _SC_2_PBS_ACCOUNTING
+    case 170: mac = 62; break; // _SC_2_PBS_LOCATE
+    case 171: mac = 63; break; // _SC_2_PBS_MESSAGE
+    case 172: mac = 64; break; // _SC_2_PBS_TRACK
+    case 173: mac = 120; break; // _SC_SYMLOOP_MAX
+    case 175: mac = 61; break; // _SC_2_PBS_CHECKPOINT
+    case 176: mac = 103; break; // _SC_V6_ILP32_OFF32
+    case 177: mac = 104; break; // _SC_V6_ILP32_OFFBIG
+    case 178: mac = 105; break; // _SC_V6_LP64_OFF64
+    case 179: mac = 106; break; // _SC_V6_LPBIG_OFFBIG
+    case 180: mac = 72; break; // _SC_HOST_NAME_MAX
+    case 181: mac = 97; break; // _SC_TRACE
+    case 182: mac = 98; break; // _SC_TRACE_EVENT_FILTER
+    case 183: mac = 99; break; // _SC_TRACE_INHERIT
+    case 184: mac = 100; break; // _SC_TRACE_LOG
+    case 235: mac = 118; break; // _SC_IPV6
+    case 236: mac = 119; break; // _SC_RAW_SOCKETS
+    case 241: mac = 126; break; // _SC_SS_REPL_MAX
+    case 242: mac = 127; break; // _SC_TRACE_EVENT_NAME_MAX
+    case 243: mac = 128; break; // _SC_TRACE_NAME_MAX
+    case 244: mac = 129; break; // _SC_TRACE_SYS_MAX
+    case 245: mac = 130; break; // _SC_TRACE_USER_EVENT_MAX
+    case 246: mac = 114; break; // _SC_XOPEN_STREAMS
+    default: break;
+  }
+  if (mac < 0) { errno = EINVAL; t_errno = EINVAL; return -1; }
+  long r = sysconf(mac);
+  if (r == -1) t_errno = errno;
+  return r;
+#endif
+}
+
+int lysis_getpagesize(void) { return 4096; }
+
+static int rlimit_linux_to_mac(int r) {
+#if !defined(__APPLE__)
+  return r;
+#else
+  switch (r) {
+    case 0: return 0; // CPU
+    case 1: return 1; // FSIZE
+    case 2: return 2; // DATA
+    case 3: return 3; // STACK
+    case 4: return 4; // CORE
+    case 5: return 5; // RSS -> AS/RSS
+    case 6: return 7; // NPROC
+    case 7: return 8; // NOFILE
+    case 8: return 6; // MEMLOCK
+    case 9: return 5; // AS
+    default: return -1;
+  }
+#endif
+}
+
+#define LINUX_RLIM_INFINITY (~(uint64_t)0)
+#define MAC_RLIM_INFINITY (((uint64_t)1 << 63) - 1)
+static uint64_t rlim_to_linux(uint64_t v) { return v == MAC_RLIM_INFINITY ? LINUX_RLIM_INFINITY : v; }
+static uint64_t rlim_to_mac(uint64_t v) { return v == LINUX_RLIM_INFINITY ? MAC_RLIM_INFINITY : v; }
+
+int lysis_getrlimit(int resource, void *rl) {
+  int mr = rlimit_linux_to_mac(resource);
+  if (mr < 0) { errno = EINVAL; t_errno = EINVAL; return -1; }
+  struct rlimit h;
+  if (getrlimit(mr, &h) != 0) { t_errno = errno; return -1; }
+  uint64_t *out = (uint64_t *)rl;
+#if defined(__APPLE__)
+  out[0] = rlim_to_linux((uint64_t)h.rlim_cur);
+  out[1] = rlim_to_linux((uint64_t)h.rlim_max);
+#else
+  out[0] = (uint64_t)h.rlim_cur;
+  out[1] = (uint64_t)h.rlim_max;
+#endif
+  return 0;
+}
+
+int lysis_setrlimit(int resource, const void *rl) {
+  int mr = rlimit_linux_to_mac(resource);
+  if (mr < 0) { errno = EINVAL; t_errno = EINVAL; return -1; }
+  const uint64_t *in = (const uint64_t *)rl;
+  struct rlimit h;
+#if defined(__APPLE__)
+  h.rlim_cur = (rlim_t)rlim_to_mac(in[0]);
+  h.rlim_max = (rlim_t)rlim_to_mac(in[1]);
+#else
+  h.rlim_cur = (rlim_t)in[0];
+  h.rlim_max = (rlim_t)in[1];
+#endif
+  if (setrlimit(mr, &h) != 0) { t_errno = errno; return -1; }
+  return 0;
+}
+
+int lysis_prlimit(int pid, int resource, const void *new_limit, void *old_limit) {
+  if (pid != 0) { errno = EPERM; t_errno = EPERM; return -1; }
+  if (old_limit && lysis_getrlimit(resource, old_limit) != 0) return -1;
+  if (new_limit && lysis_setrlimit(resource, new_limit) != 0) return -1;
+  return 0;
+}
+
+static char g_prctl_name[16] = "lysis";
+static int g_prctl_no_new_privs = 0;
+static int g_prctl_thp_disable = 0;
+static int g_prctl_child_subreaper = 0;
+static unsigned long g_prctl_timerslack = 50000;
+
+int lysis_prctl(int option, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5) {
+  (void)a3; (void)a4; (void)a5;
+  switch (option) {
+    case 1: return 0; // PR_SET_PDEATHSIG
+    case 2: if (a2) *(int *)(uintptr_t)a2 = 0; return 0; // PR_GET_PDEATHSIG
+    case 3: return 1; // PR_GET_DUMPABLE
+    case 4: return 0; // PR_SET_DUMPABLE
+    case 7: return 0; // PR_GET_KEEPCAPS
+    case 8: return 0; // PR_SET_KEEPCAPS
+    case 13: return 0; // PR_GET_TIMING
+    case 14: return 0; // PR_SET_TIMING
+    case 15: { // PR_SET_NAME
+      if (a2) {
+        const char *src = (const char *)(uintptr_t)a2;
+        size_t i = 0;
+        for (; i < 15 && src[i]; i++) g_prctl_name[i] = src[i];
+        g_prctl_name[i] = 0;
+      }
+      return 0;
+    }
+    case 16: { // PR_GET_NAME
+      if (a2) {
+        char *dst = (char *)(uintptr_t)a2;
+        size_t i = 0;
+        for (; i < 15 && g_prctl_name[i]; i++) dst[i] = g_prctl_name[i];
+        dst[i] = 0;
+      }
+      return 0;
+    }
+    case 19: return 1; // PR_GET_ENDIAN -> PR_ENDIAN_LITTLE
+    case 20: return 0; // PR_SET_ENDIAN
+    case 21: return 0; // PR_GET_SECCOMP (disabled)
+    case 22: errno = EINVAL; t_errno = EINVAL; return -1; // PR_SET_SECCOMP unsupported
+    case 23: return 0; // PR_CAPBSET_READ
+    case 24: return 0; // PR_CAPBSET_DROP
+    case 29: g_prctl_timerslack = a2; return 0; // PR_SET_TIMERSLACK
+    case 30: return (int)g_prctl_timerslack; // PR_GET_TIMERSLACK
+    case 35: errno = EPERM; t_errno = EPERM; return -1; // PR_SET_MM
+    case 36: g_prctl_child_subreaper = (int)a2; return 0; // PR_SET_CHILD_SUBREAPER
+    case 37: if (a2) *(int *)(uintptr_t)a2 = g_prctl_child_subreaper; return 0; // PR_GET_CHILD_SUBREAPER
+    case 38: g_prctl_no_new_privs = 1; return 0; // PR_SET_NO_NEW_PRIVS
+    case 39: return g_prctl_no_new_privs; // PR_GET_NO_NEW_PRIVS
+    case 41: g_prctl_thp_disable = (int)a2; return 0; // PR_SET_THP_DISABLE
+    case 42: return g_prctl_thp_disable; // PR_GET_THP_DISABLE
+    case 52: case 53: errno = EINVAL; t_errno = EINVAL; return -1; // speculation ctrl unsupported
+    case 0x53564d41: return 0; // PR_SET_VMA (no-op)
+    default: errno = EINVAL; t_errno = EINVAL; return -1;
+  }
+}
+
+int lysis_get_nprocs(void) { return host_cpu_count(); }
+int lysis_get_nprocs_conf(void) { return host_cpu_count(); }
+
+static unsigned char g_aux_random[16];
+static int g_aux_random_init = 0;
+
+unsigned long lysis_getauxval(unsigned long type) {
+  switch (type) {
+    case 6: return 4096; // AT_PAGESZ
+    case 17: return 100; // AT_CLKTCK
+    case 15: return (unsigned long)(uintptr_t)"x86_64"; // AT_PLATFORM
+    case 25: // AT_RANDOM
+      if (!g_aux_random_init) { arc4random_buf(g_aux_random, sizeof g_aux_random); g_aux_random_init = 1; }
+      return (unsigned long)(uintptr_t)g_aux_random;
+    case 16: return 0; // AT_HWCAP (conservative)
+    case 26: return 0; // AT_HWCAP2
+    default: return 0;
+  }
+}
+
+int lysis_sched_getaffinity(int pid, size_t sz, void *mask) {
+  (void)pid;
+  if (!mask || sz == 0) { errno = EINVAL; t_errno = EINVAL; return -1; }
+  memset(mask, 0, sz);
+  int n = host_cpu_count();
+  unsigned char *m = (unsigned char *)mask;
+  for (int i = 0; i < n && (size_t)(i / 8) < sz; i++) m[i / 8] |= (unsigned char)(1u << (i % 8));
+  return 0;
+}
+
+int lysis_sched_setaffinity(int pid, size_t sz, const void *mask) { (void)pid;(void)sz;(void)mask; return 0; }
+
+int lysis_sched_cpucount(size_t sz, const void *set) {
+  if (!set) return 0;
+  const unsigned char *m = (const unsigned char *)set;
+  int c = 0;
+  for (size_t i = 0; i < sz; i++) c += __builtin_popcount((unsigned)m[i]);
+  return c;
+}
+
+int lysis_sysinfo(void *info) {
+  if (!info) return -1;
+  unsigned char *b = (unsigned char *)info;
+  memset(b, 0, 112);
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) *(uint64_t *)(b + 0) = (uint64_t)ts.tv_sec;
+  double loads[3] = {0, 0, 0};
+  if (getloadavg(loads, 3) > 0) {
+    for (int i = 0; i < 3; i++) *(uint64_t *)(b + 8 + i * 8) = (uint64_t)(loads[i] * 65536.0);
+  }
+  long host_page = host_page_bytes();
+  uint64_t total = (uint64_t)host_phys_pages() * (uint64_t)host_page;
+  uint64_t freeb = (uint64_t)host_avphys_pages() * (uint64_t)host_page;
+  *(uint64_t *)(b + 32) = total;
+  *(uint64_t *)(b + 40) = freeb;
+  *(uint16_t *)(b + 80) = 1;
+  *(uint32_t *)(b + 104) = 1; // mem_unit = 1 byte
+  return 0;
+}
 
 int freecon(char *con) { (void)con; return 0; }
 ssize_t __readlink_chk(const char *path, char *buf, size_t len, size_t dl) { (void)dl; return readlink(path, buf, len); }
@@ -367,8 +771,17 @@ static uint64_t dlsym_impl(const char *name) {
   if (!strcmp(name, "lysis_host_sum8")) return (uint64_t)(uintptr_t)lysis_host_sum8;
   if (!strcmp(name, "lysis_host_ldiv")) return (uint64_t)(uintptr_t)lysis_host_ldiv;
   if (!strcmp(name, "uname")) return (uint64_t)(uintptr_t)lysis_uname;
-  if (!strcmp(name, "sched_getaffinity")) return (uint64_t)(uintptr_t)sched_getaffinity;
-  if (!strcmp(name, "sched_setaffinity")) return (uint64_t)(uintptr_t)sched_setaffinity;
+  if (!strcmp(name, "sysconf")) return (uint64_t)(uintptr_t)lysis_sysconf;
+  if (!strcmp(name, "getpagesize")) return (uint64_t)(uintptr_t)lysis_getpagesize;
+  if (!strcmp(name, "getrlimit")) return (uint64_t)(uintptr_t)lysis_getrlimit;
+  if (!strcmp(name, "setrlimit")) return (uint64_t)(uintptr_t)lysis_setrlimit;
+  if (!strcmp(name, "prlimit")) return (uint64_t)(uintptr_t)lysis_prlimit;
+  if (!strcmp(name, "prctl")) return (uint64_t)(uintptr_t)lysis_prctl;
+  if (!strcmp(name, "get_nprocs")) return (uint64_t)(uintptr_t)lysis_get_nprocs;
+  if (!strcmp(name, "get_nprocs_conf")) return (uint64_t)(uintptr_t)lysis_get_nprocs_conf;
+  if (!strcmp(name, "getauxval")) return (uint64_t)(uintptr_t)lysis_getauxval;
+  if (!strcmp(name, "sched_getaffinity")) return (uint64_t)(uintptr_t)lysis_sched_getaffinity;
+  if (!strcmp(name, "sched_setaffinity")) return (uint64_t)(uintptr_t)lysis_sched_setaffinity;
   if (!strcmp(name, "setvbuf")) return (uint64_t)(uintptr_t)lysis_setvbuf;
   if (!strcmp(name, "setbuf")) return (uint64_t)(uintptr_t)lysis_setbuf;
   if (!strcmp(name, "setlinebuf")) return (uint64_t)(uintptr_t)lysis_setlinebuf;
@@ -399,9 +812,9 @@ static uint64_t dlsym_impl(const char *name) {
   if (!strcmp(name, "explicit_bzero")) return (uint64_t)(uintptr_t)explicit_bzero;
   if (!strcmp(name, "__fpurge")) return (uint64_t)(uintptr_t)__fpurge;
   if (!strcmp(name, "posix_fadvise")) return (uint64_t)(uintptr_t)posix_fadvise;
-  if (!strcmp(name, "sysinfo")) return (uint64_t)(uintptr_t)sysinfo;
+  if (!strcmp(name, "sysinfo")) return (uint64_t)(uintptr_t)lysis_sysinfo;
   if (!strcmp(name, "dcngettext")) return (uint64_t)(uintptr_t)dcngettext;
-  if (!strcmp(name, "__sched_cpucount")) return (uint64_t)(uintptr_t)__sched_cpucount;
+  if (!strcmp(name, "__sched_cpucount")) return (uint64_t)(uintptr_t)lysis_sched_cpucount;
   if (!strcmp(name, "getrandom")) return (uint64_t)(uintptr_t)getrandom;
   if (!strcmp(name, "euidaccess")) return (uint64_t)(uintptr_t)euidaccess;
   if (!strcmp(name, "inotify_init")) return (uint64_t)(uintptr_t)inotify_init;
@@ -1180,7 +1593,6 @@ uint64_t lysis_dyn_pthread_self_c(uint64_t *w) {
 
 uint64_t lysis_dyn_pthread_equal_c(uint64_t *w) { return w[7] == w[6] ? 1 : 0; }
 
-static __thread int t_errno;
 uint64_t lysis_dyn_errno_loc_c(uint64_t *w) {
   (void)w;
   return (uint64_t)(uintptr_t)&t_errno;
