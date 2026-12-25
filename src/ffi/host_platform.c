@@ -12,6 +12,8 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include "arm64_baseline.h"
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -139,26 +141,402 @@ int32_t lysis_host_has_sha2(void) {
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Unaligned LDAR/STLR fault handling (TSO loads/stores)
+// ---------------------------------------------------------------------------
+// The JIT emits plain LDAR/STLR for every guest load/store. On hosts where an
+// unaligned LDAR/STLR faults (SIGBUS), the handler decodes the instruction at PC,
+// allocates a 12-byte LDR/STR + DMB ISH stub within +/-128 MiB, patches PC to
+// `b stub`, and returns so the CPU re-executes PC into the stub. A fixed
+// PC -> stub table stores the original instruction word so re-translated code at
+// the same PC is re-patched. When the table or stub arena is full, the access is
+// emulated directly in the handler. The handler is async-signal-safe: no heap, no
+// locks, only atomic counters and raw syscalls.
+
+#define LYSIS_UNALIGN_TABLE_CAP 8192u
+#define LYSIS_UNALIGN_TABLE_MASK (LYSIS_UNALIGN_TABLE_CAP - 1u)
+#define LYSIS_UNALIGN_ARENA_MAX 4
+#define LYSIS_UNALIGN_ARENA_BYTES (64u * 1024u)
+#define LYSIS_UNALIGN_STUB_BYTES 12u
+#define LYSIS_BRANCH_MARGIN 0x07FF0000LL
+
+typedef struct {
+    uint64_t key;   // (pc & ~3) | state: 0 empty, 1 claiming, 2 ready
+    uint64_t stub;
+    uint32_t orig;
+    uint32_t pad;
+} LysisUnalignEntry;
+
+typedef struct {
+    uint32_t state; // 0 empty, 1 claiming, 2 ready
+    uint64_t base;
+    uint64_t len;
+    uint64_t next;  // atomic byte offset
+} LysisUnalignArena;
+
+static LysisUnalignEntry g_unalign_table[LYSIS_UNALIGN_TABLE_CAP];
+static LysisUnalignArena g_unalign_arenas[LYSIS_UNALIGN_ARENA_MAX];
+static uint64_t g_unalign_faults;
+static uint64_t g_unalign_stubs;
+static uint64_t g_unalign_direct;
+
+LYSIS_ARM64_BASELINE uint64_t lysis_host_unaligned_faults(void) {
+    return __atomic_load_n(&g_unalign_faults, __ATOMIC_RELAXED);
+}
+
+LYSIS_ARM64_BASELINE uint64_t lysis_host_unaligned_stubs(void) {
+    return __atomic_load_n(&g_unalign_stubs, __ATOMIC_RELAXED);
+}
+
+LYSIS_ARM64_BASELINE uint64_t lysis_host_unaligned_direct(void) {
+    return __atomic_load_n(&g_unalign_direct, __ATOMIC_RELAXED);
+}
+
+LYSIS_ARM64_BASELINE void lysis_host_unaligned_reset_stats(void) {
+    __atomic_store_n(&g_unalign_faults, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_unalign_stubs, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_unalign_direct, 0, __ATOMIC_RELAXED);
+}
+
+#if defined(__APPLE__) || (defined(__linux__) && defined(__aarch64__))
+
 #if defined(__APPLE__)
+static uint64_t *lysis_uc_x(ucontext_t *uc, int i) {
+    if (i >= 0 && i <= 28) return (uint64_t *)&uc->uc_mcontext->__ss.__x[i];
+    if (i == 29) return (uint64_t *)&uc->uc_mcontext->__ss.__fp;
+    if (i == 30) return (uint64_t *)&uc->uc_mcontext->__ss.__lr;
+    return 0;
+}
+static uint64_t lysis_uc_sp(ucontext_t *uc) { return (uint64_t)uc->uc_mcontext->__ss.__sp; }
+static uint64_t lysis_uc_pc(ucontext_t *uc) { return (uint64_t)uc->uc_mcontext->__ss.__pc; }
+static void lysis_uc_set_pc(ucontext_t *uc, uint64_t pc) { uc->uc_mcontext->__ss.__pc = (uint64_t)pc; }
+#else
+static uint64_t *lysis_uc_x(ucontext_t *uc, int i) {
+    if (i >= 0 && i <= 30) return (uint64_t *)&uc->uc_mcontext.regs[i];
+    return 0;
+}
+static uint64_t lysis_uc_sp(ucontext_t *uc) { return (uint64_t)uc->uc_mcontext.sp; }
+static uint64_t lysis_uc_pc(ucontext_t *uc) { return (uint64_t)uc->uc_mcontext.pc; }
+static void lysis_uc_set_pc(ucontext_t *uc, uint64_t pc) { uc->uc_mcontext.pc = pc; }
+#endif
+
+static inline uint32_t lysis_unalign_hash(uint64_t pc) {
+    uint64_t h = (pc >> 2) * 0x9E3779B97F4A7C15ULL;
+    return (uint32_t)(h >> (64 - 13));
+}
+
+static inline int lysis_unalign_decode(uint32_t w, int *is_store, int *size, int *rn, int *rt) {
+    if ((w & 0x3FDFFC00u) == 0x08DFFC00u) {
+        *is_store = 0;
+    } else if ((w & 0x3F9FFC00u) == 0x089FFC00u) {
+        *is_store = 1;
+    } else {
+        return 0;
+    }
+    *size = 1 << (w >> 30);
+    *rn = (int)((w >> 5) & 31u);
+    *rt = (int)(w & 31u);
+    return 1;
+}
+
+static inline uint32_t lysis_unalign_ldr(int rt, int rn, int size) {
+    uint32_t base = size == 8 ? 0xF9400000u : size == 4 ? 0xB9400000u : size == 2 ? 0x79400000u : 0x39400000u;
+    return base | ((uint32_t)rn << 5) | (uint32_t)rt;
+}
+
+static inline uint32_t lysis_unalign_str(int rt, int rn, int size) {
+    uint32_t base = size == 8 ? 0xF9000000u : size == 4 ? 0xB9000000u : size == 2 ? 0x79000000u : 0x39000000u;
+    return base | ((uint32_t)rn << 5) | (uint32_t)rt;
+}
+
+static inline uint32_t lysis_unalign_b(uint64_t from, uint64_t to) {
+    int64_t delta = (int64_t)to - (int64_t)from;
+    return 0x14000000u | (((uint32_t)(delta >> 2)) & 0x03FFFFFFu);
+}
+
+static inline int lysis_unalign_branch_ok(uint64_t from, uint64_t to) {
+    int64_t d = (int64_t)to - (int64_t)from;
+    return d >= -LYSIS_BRANCH_MARGIN && d <= LYSIS_BRANCH_MARGIN;
+}
+
+static uint64_t lysis_unalign_mmap(uint64_t hint, uint64_t len) {
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef __APPLE__
+    flags |= MAP_JIT;
+#endif
+    void *p = mmap((void *)(uintptr_t)hint, (size_t)len, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
+    return p == MAP_FAILED ? 0 : (uint64_t)(uintptr_t)p;
+}
+
+static uint64_t lysis_unalign_map_near(uint64_t pc, uint64_t len) {
+    static const int64_t offs[14] = {
+        0x100000, -0x100000, 0x200000, -0x200000, 0x400000, -0x400000,
+        0x800000, -0x800000, 0x1000000, -0x1000000, 0x2000000, -0x2000000,
+        0x4000000, -0x4000000
+    };
+    uint64_t base_hint = pc & ~0xFFFFFULL;
+    for (int k = 0; k < 14; k++) {
+        int64_t h = (int64_t)base_hint + offs[k];
+        if (h <= 0) continue;
+        uint64_t a = lysis_unalign_mmap((uint64_t)h, len);
+        if (a != 0) {
+            if (lysis_unalign_branch_ok(pc, a) && lysis_unalign_branch_ok(pc, a + len - LYSIS_UNALIGN_STUB_BYTES)) return a;
+            munmap((void *)(uintptr_t)a, (size_t)len);
+        }
+    }
+    uint64_t a = lysis_unalign_mmap(0, len);
+    if (a != 0) {
+        if (lysis_unalign_branch_ok(pc, a) && lysis_unalign_branch_ok(pc, a + len - LYSIS_UNALIGN_STUB_BYTES)) return a;
+        munmap((void *)(uintptr_t)a, (size_t)len);
+    }
+    return 0;
+}
+
+LYSIS_ARM64_BASELINE static uint64_t lysis_unalign_alloc_stub(uint64_t pc) {
+    for (int i = 0; i < LYSIS_UNALIGN_ARENA_MAX; i++) {
+        if (__atomic_load_n(&g_unalign_arenas[i].state, __ATOMIC_ACQUIRE) != 2) continue;
+        uint64_t base = g_unalign_arenas[i].base;
+        uint64_t len = g_unalign_arenas[i].len;
+        if (!lysis_unalign_branch_ok(pc, base) || !lysis_unalign_branch_ok(pc, base + len - LYSIS_UNALIGN_STUB_BYTES)) continue;
+        uint64_t off = __atomic_load_n(&g_unalign_arenas[i].next, __ATOMIC_RELAXED);
+        for (;;) {
+            if (off + LYSIS_UNALIGN_STUB_BYTES > len) break;
+            uint64_t expected = off;
+            if (__atomic_compare_exchange_n(&g_unalign_arenas[i].next, &expected, off + LYSIS_UNALIGN_STUB_BYTES, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                uint64_t stub = base + off;
+                if (lysis_unalign_branch_ok(pc, stub) && lysis_unalign_branch_ok(stub + 8, pc + 4)) return stub;
+                break;
+            }
+            off = expected;
+        }
+    }
+    for (int i = 0; i < LYSIS_UNALIGN_ARENA_MAX; i++) {
+        uint32_t expected = 0;
+        if (__atomic_compare_exchange_n(&g_unalign_arenas[i].state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            uint64_t len = LYSIS_UNALIGN_ARENA_BYTES;
+            uint64_t base = lysis_unalign_map_near(pc, len);
+            if (base != 0) {
+                g_unalign_arenas[i].base = base;
+                g_unalign_arenas[i].len = len;
+                __atomic_store_n(&g_unalign_arenas[i].next, LYSIS_UNALIGN_STUB_BYTES, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_unalign_arenas[i].state, 2, __ATOMIC_RELEASE);
+                return base;
+            }
+            __atomic_store_n(&g_unalign_arenas[i].state, 0, __ATOMIC_RELEASE);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+LYSIS_ARM64_BASELINE static void lysis_unalign_write_stub(uint64_t stub, uint64_t pc, int is_store, int size, int rn, int rt) {
+    uint32_t back = lysis_unalign_b(stub + 8, pc + 4);
+    uint32_t w0, w1, w2;
+    if (is_store) {
+        w0 = 0xD5033BBFu; // dmb ish
+        w1 = lysis_unalign_str(rt, rn, size);
+        w2 = back;
+    } else {
+        w0 = lysis_unalign_ldr(rt, rn, size);
+        w1 = 0xD5033BBFu; // dmb ish
+        w2 = back;
+    }
+    lysis_host_jit_writable(stub, LYSIS_UNALIGN_STUB_BYTES);
+    uint32_t *p = (uint32_t *)(uintptr_t)stub;
+    __atomic_store_n(&p[0], w0, __ATOMIC_RELAXED);
+    __atomic_store_n(&p[1], w1, __ATOMIC_RELAXED);
+    __atomic_store_n(&p[2], w2, __ATOMIC_RELAXED);
+    lysis_host_jit_executable(stub, LYSIS_UNALIGN_STUB_BYTES);
+    lysis_host_icache_flush(stub, LYSIS_UNALIGN_STUB_BYTES);
+}
+
+LYSIS_ARM64_BASELINE static uint64_t lysis_unalign_lookup_or_install(uint64_t pc, uint32_t w, int is_store, int size, int rn, int rt) {
+    uint32_t start = lysis_unalign_hash(pc) & LYSIS_UNALIGN_TABLE_MASK;
+    uint32_t i = start;
+    for (uint32_t n = 0; n < LYSIS_UNALIGN_TABLE_CAP; n++) {
+        uint64_t key = __atomic_load_n(&g_unalign_table[i].key, __ATOMIC_ACQUIRE);
+        if (key == 0) break;
+        if ((key & ~3ULL) == pc) {
+            uint32_t state = (uint32_t)(key & 3ULL);
+            if (state == 2) {
+                uint32_t orig = g_unalign_table[i].orig;
+                uint64_t st = g_unalign_table[i].stub;
+                if (orig == w) return st;
+                uint64_t expected = key;
+                if (!__atomic_compare_exchange_n(&g_unalign_table[i].key, &expected, pc | 1ULL, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    return 0;
+                }
+                uint64_t new_stub = lysis_unalign_alloc_stub(pc);
+                if (new_stub != 0) {
+                    lysis_unalign_write_stub(new_stub, pc, is_store, size, rn, rt);
+                    g_unalign_table[i].orig = w;
+                    g_unalign_table[i].stub = new_stub;
+                    __atomic_store_n(&g_unalign_table[i].key, pc | 2ULL, __ATOMIC_RELEASE);
+                    return new_stub;
+                }
+                return 0;
+            }
+            return 0;
+        }
+        i = (i + 1) & LYSIS_UNALIGN_TABLE_MASK;
+    }
+    i = start;
+    for (uint32_t n = 0; n < LYSIS_UNALIGN_TABLE_CAP; n++) {
+        uint64_t key = __atomic_load_n(&g_unalign_table[i].key, __ATOMIC_ACQUIRE);
+        if (key == 0) {
+            uint64_t expected = 0;
+            if (__atomic_compare_exchange_n(&g_unalign_table[i].key, &expected, pc | 1ULL, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                uint64_t new_stub = lysis_unalign_alloc_stub(pc);
+                if (new_stub != 0) {
+                    lysis_unalign_write_stub(new_stub, pc, is_store, size, rn, rt);
+                    g_unalign_table[i].orig = w;
+                    g_unalign_table[i].stub = new_stub;
+                    __atomic_store_n(&g_unalign_table[i].key, pc | 2ULL, __ATOMIC_RELEASE);
+                    return new_stub;
+                }
+                return 0;
+            }
+            key = __atomic_load_n(&g_unalign_table[i].key, __ATOMIC_ACQUIRE);
+        }
+        if ((key & ~3ULL) == pc) {
+            if ((key & 3ULL) == 2 && g_unalign_table[i].orig == w) return g_unalign_table[i].stub;
+            return 0;
+        }
+        i = (i + 1) & LYSIS_UNALIGN_TABLE_MASK;
+    }
+    return 0;
+}
+
+LYSIS_ARM64_BASELINE static int lysis_unalign_patch_pc(uint64_t pc, uint32_t expected, uint64_t stub) {
+    if (!lysis_unalign_branch_ok(pc, stub)) return 0;
+    uint32_t cur = __atomic_load_n((uint32_t *)(uintptr_t)pc, __ATOMIC_ACQUIRE);
+    if (cur != expected) {
+        return (cur >> 26) == 0x05u;
+    }
+    uint32_t b = lysis_unalign_b(pc, stub);
+    lysis_host_jit_writable(pc, 4);
+    __atomic_store_n((uint32_t *)(uintptr_t)pc, b, __ATOMIC_RELEASE);
+    lysis_host_jit_executable(pc, 4);
+    lysis_host_icache_flush(pc, 4);
+    return 1;
+}
+
+LYSIS_ARM64_BASELINE static int lysis_unalign_handle(ucontext_t *uc, uint64_t pc) {
+    if ((pc & 3) != 0) return 0;
+    uint32_t w = __atomic_load_n((uint32_t *)(uintptr_t)pc, __ATOMIC_ACQUIRE);
+    int is_store = 0, size = 0, rn = 0, rt = 0;
+    if (!lysis_unalign_decode(w, &is_store, &size, &rn, &rt)) return 0;
+    uint64_t addr;
+    if (rn == 31) {
+        addr = lysis_uc_sp(uc);
+    } else {
+        uint64_t *rp = lysis_uc_x(uc, rn);
+        if (!rp) return 0;
+        addr = *rp;
+    }
+    if ((addr & (uint64_t)(size - 1)) == 0) return 0;
+    __atomic_fetch_add(&g_unalign_faults, 1, __ATOMIC_RELAXED);
+    if (size < 2) return 0;
+    uint64_t stub = lysis_unalign_lookup_or_install(pc, w, is_store, size, rn, rt);
+    if (stub != 0 && lysis_unalign_patch_pc(pc, w, stub)) {
+        __atomic_fetch_add(&g_unalign_stubs, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    __atomic_fetch_add(&g_unalign_direct, 1, __ATOMIC_RELAXED);
+    if (is_store) {
+        uint64_t val = 0;
+        if (rt != 31) {
+            uint64_t *rp = lysis_uc_x(uc, rt);
+            if (!rp) return 0;
+            val = *rp;
+        }
+        if (size == 8) {
+            uint64_t v = val;
+            memcpy((void *)(uintptr_t)addr, &v, 8);
+        } else if (size == 4) {
+            uint32_t v = (uint32_t)val;
+            memcpy((void *)(uintptr_t)addr, &v, 4);
+        } else if (size == 2) {
+            uint16_t v = (uint16_t)val;
+            memcpy((void *)(uintptr_t)addr, &v, 2);
+        } else {
+            uint8_t v = (uint8_t)val;
+            memcpy((void *)(uintptr_t)addr, &v, 1);
+        }
+        __asm__ volatile("dmb ish" ::: "memory");
+    } else {
+        uint64_t val = 0;
+        if (size == 8) {
+            uint64_t v;
+            memcpy(&v, (void *)(uintptr_t)addr, 8);
+            val = v;
+        } else if (size == 4) {
+            uint32_t v;
+            memcpy(&v, (void *)(uintptr_t)addr, 4);
+            val = v;
+        } else if (size == 2) {
+            uint16_t v;
+            memcpy(&v, (void *)(uintptr_t)addr, 2);
+            val = v;
+        } else {
+            uint8_t v;
+            memcpy(&v, (void *)(uintptr_t)addr, 1);
+            val = v;
+        }
+        __asm__ volatile("dmb ish" ::: "memory");
+        if (rt != 31) {
+            uint64_t *rp = lysis_uc_x(uc, rt);
+            if (!rp) return 0;
+            *rp = val;
+        }
+    }
+    lysis_uc_set_pc(uc, pc + 4);
+    return 1;
+}
+
+LYSIS_ARM64_BASELINE static uint64_t lysis_unalign_stub_orig_pc(uint64_t stub) {
+    for (uint32_t i = 0; i < LYSIS_UNALIGN_TABLE_CAP; i++) {
+        uint64_t key = __atomic_load_n(&g_unalign_table[i].key, __ATOMIC_ACQUIRE);
+        if ((key & 3ULL) == 2 && g_unalign_table[i].stub == stub) return key & ~3ULL;
+    }
+    return 0;
+}
+
+#endif
+
 static void lysis_crash_handler(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = (ucontext_t *)vctx;
-    uint64_t pc = (uint64_t)uc->uc_mcontext->__ss.__pc;
-    uint64_t lr = (uint64_t)uc->uc_mcontext->__ss.__lr;
-    uint64_t sp = (uint64_t)uc->uc_mcontext->__ss.__sp;
+#if defined(__APPLE__) || (defined(__linux__) && defined(__aarch64__))
+    uint64_t pc = lysis_uc_pc(uc);
+    if (sig == SIGBUS) {
+        if (lysis_unalign_handle(uc, pc)) return;
+    }
+    uint64_t lr = 0;
+    uint64_t sp = lysis_uc_sp(uc);
+    uint64_t *lrp = lysis_uc_x(uc, 30);
+    if (lrp) lr = *lrp;
     fprintf(stderr, "[lycrah] sig=%d addr=%p far=%llx pc=%llx lr=%llx sp=%llx\n",
             sig, si ? si->si_addr : 0, (unsigned long long)(uintptr_t)(si ? si->si_addr : 0), (unsigned long long)pc,
             (unsigned long long)lr, (unsigned long long)sp);
+    uint64_t orig = lysis_unalign_stub_orig_pc(pc);
+    if (orig != 0) {
+        fprintf(stderr, "[lycrah] stub_orig_pc=%llx\n", (unsigned long long)orig);
+    }
     for (int i = 0; i <= 28; i++) {
-        fprintf(stderr, "x%d=%llx%s", i, (unsigned long long)uc->uc_mcontext->__ss.__x[i],
+        uint64_t *xp = lysis_uc_x(uc, i);
+        fprintf(stderr, "x%d=%llx%s", i, (unsigned long long)(xp ? *xp : 0),
                 (i % 4 == 3) ? "\n" : " ");
     }
     fflush(stderr);
     _exit(139);
-}
+#else
+    (void)uc; (void)si; (void)sig;
+    _exit(139);
 #endif
+}
 
 int32_t lysis_host_install_crash_handler(void) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || (defined(__linux__) && defined(__aarch64__))
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = lysis_crash_handler;

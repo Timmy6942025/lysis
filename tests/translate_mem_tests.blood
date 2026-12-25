@@ -995,6 +995,72 @@ test "mem: unaligned 16/32/64-bit loads and stores (TSO aligned fast path + fall
     }
 }
 
+test "mem: unaligned scalar loads/stores 1/2/4/8 hot loop uses fault-driven stubs" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let _ = lysis.ffi.Libc.lysis_host_install_crash_handler()
+            let .Some(d) = lysis.runtime.alloc_data(8192) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // 8-byte: mov [rdi], rax ; mov rbx, [rdi] ; dec rcx ; jnz -11 ; mov rax, rbx ; ret
+            lysis.ffi.Libc.lysis_host_unaligned_reset_stats()
+            let code8: [u8] = [0x48, 0x89, 0x07, 0x48, 0x8B, 0x1F, 0x48, 0xFF, 0xC9, 0x75, 0xF5, 0x48, 0x89, 0xD8, 0xC3]
+            let c8 = fresh()
+            c8.set_gpr(7, d.base + 4093)
+            c8.set_gpr(1, 1000)
+            c8.set_gpr(0, 0x1122334455667788)
+            let r8 = run(code8, mut c8, 100000)
+            assert r8.ok
+            assert c8.gpr(0) == 0x1122334455667788
+            assert lysis.runtime.read_u64(d, 4093) == 0x1122334455667788
+            assert lysis.ffi.Libc.lysis_host_unaligned_faults() == 2
+            assert lysis.ffi.Libc.lysis_host_unaligned_stubs() == 2
+            assert lysis.ffi.Libc.lysis_host_unaligned_direct() == 0
+            // 4-byte: mov [rdi], eax ; mov ebx, [rdi] ; dec rcx ; jnz -9 ; mov eax, ebx ; ret
+            lysis.ffi.Libc.lysis_host_unaligned_reset_stats()
+            let code4: [u8] = [0x89, 0x07, 0x8B, 0x1F, 0x48, 0xFF, 0xC9, 0x75, 0xF7, 0x89, 0xD8, 0xC3]
+            let c4 = fresh()
+            c4.set_gpr(7, d.base + 4093)
+            c4.set_gpr(1, 1000)
+            c4.set_gpr(0, 0xAABBCCDD)
+            let r4 = run(code4, mut c4, 100000)
+            assert r4.ok
+            assert c4.gpr(0) == 0xAABBCCDD
+            assert lysis.runtime.read_mem_u32(d.base + 4093) == 0xAABBCCDD
+            assert lysis.ffi.Libc.lysis_host_unaligned_faults() == 2
+            assert lysis.ffi.Libc.lysis_host_unaligned_stubs() == 2
+            assert lysis.ffi.Libc.lysis_host_unaligned_direct() == 0
+            // 2-byte: mov [rdi], ax ; mov bx, [rdi] ; dec rcx ; jnz -11 ; mov ax, bx ; ret
+            lysis.ffi.Libc.lysis_host_unaligned_reset_stats()
+            let code2: [u8] = [0x66, 0x89, 0x07, 0x66, 0x8B, 0x1F, 0x48, 0xFF, 0xC9, 0x75, 0xF5, 0x66, 0x89, 0xD8, 0xC3]
+            let c2 = fresh()
+            c2.set_gpr(7, d.base + 4095)
+            c2.set_gpr(1, 1000)
+            c2.set_gpr(0, 0x1234)
+            let r2 = run(code2, mut c2, 100000)
+            assert r2.ok
+            assert c2.gpr(0) == 0x1234
+            assert lysis.runtime.read_mem_u16(d.base + 4095) == 0x1234
+            assert lysis.ffi.Libc.lysis_host_unaligned_faults() == 2
+            assert lysis.ffi.Libc.lysis_host_unaligned_stubs() == 2
+            assert lysis.ffi.Libc.lysis_host_unaligned_direct() == 0
+            // 1-byte: mov [rdi], al ; mov bl, [rdi] ; dec rcx ; jnz -9 ; mov al, bl ; ret
+            lysis.ffi.Libc.lysis_host_unaligned_reset_stats()
+            let code1: [u8] = [0x88, 0x07, 0x8A, 0x1F, 0x48, 0xFF, 0xC9, 0x75, 0xF7, 0x88, 0xD8, 0xC3]
+            let c1 = fresh()
+            c1.set_gpr(7, d.base + 4095)
+            c1.set_gpr(1, 1000)
+            c1.set_gpr(0, 0xAB)
+            let r1 = run(code1, mut c1, 100000)
+            assert r1.ok
+            assert c1.gpr(0) == 0xAB
+            assert lysis.runtime.read_mem_u8(d.base + 4095) == 0xAB
+            assert lysis.ffi.Libc.lysis_host_unaligned_faults() == 0
+            assert lysis.ffi.Libc.lysis_host_unaligned_stubs() == 0
+            assert lysis.ffi.Libc.lysis_host_unaligned_direct() == 0
+        }
+    }
+}
+
 test "mem: mov high-byte registers AH/CH/DH/BH to and from memory" {
     provide { std.Unsafe } {
         provide { lysis.ffi.Libc, lysis.ffi.Jit } {

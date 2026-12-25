@@ -23,6 +23,10 @@ pub shareable extern service Libc {
     fn lysis_host_has_aes() -> i32 = "lysis_host_has_aes"
     fn lysis_host_has_sha2() -> i32 = "lysis_host_has_sha2"
     fn lysis_host_install_crash_handler() -> i32 = "lysis_host_install_crash_handler"
+    fn lysis_host_unaligned_faults() -> u64 = "lysis_host_unaligned_faults"
+    fn lysis_host_unaligned_stubs() -> u64 = "lysis_host_unaligned_stubs"
+    fn lysis_host_unaligned_direct() -> u64 = "lysis_host_unaligned_direct"
+    fn lysis_host_unaligned_reset_stats() = "lysis_host_unaligned_reset_stats"
 }
 
 /// Raw native call: the first parameter is the target address, which is not passed to the
