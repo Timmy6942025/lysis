@@ -3316,7 +3316,7 @@ priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
     if w == 1 || w == 2 {
         let m = lysis.isa.arm64.r(20)
         let n2 = lysis.isa.arm64.r(21)
-        let rr = lysis.isa.arm64.r(22)
+        let rr = u
         read_reg(mut b, m, d, w)
         if has_reg {
             read_reg(mut b, n2, rhsr, w)

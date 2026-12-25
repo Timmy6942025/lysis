@@ -355,6 +355,9 @@ pub struct DllEntry {
 /// sentinel at RIP 0), `max_steps` is reached, or a block fails to translate.
 pub const THREAD_EXIT_RIP: u64 = 1
 
+/// Blocks a chained PE exit may run before returning to this loop.
+priv const CHAIN_BUDGET: u64 = 64
+
 
 /// Synthetic return address for a guest call issued by an API implementation (DispatchMessageA
 /// calling the window procedure): when the callee returns here the runner restores the caller's
@@ -378,6 +381,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
     let buf = lysis.emit.CodeBuf.new()
     let ids = special_api_ids()
     let steps: u64 = 0
+    let hot_blocks: u64 = 0
     let blocks: u64 = 0
     let api_calls: u64 = 0
     let unimplemented_calls: u64 = 0
@@ -596,9 +600,22 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                     let tb = std.bytes.of_str("PE block rip=$rip\n")
                     let _ = lysis.ffi.Libc.write(2, tb.view_of())
                 }
-                cpu.words[lysis.runtime.W_CHAIN_BUDGET] = 64
+                cpu.words[lysis.runtime.W_CHAIN_BUDGET] = CHAIN_BUDGET
                 let next = lysis.runtime.call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 steps += 1
+                let rem = cpu.words[lysis.runtime.W_CHAIN_BUDGET]
+                let elapsed = if rem < CHAIN_BUDGET { CHAIN_BUDGET - rem } else { 1 }
+                match rt.meta.find_slot(rip) {
+                    .Some(s) => {
+                        let h_old = rt.meta.hotness(s)
+                        let h_new = rt.meta.bump_hotness_n(s, elapsed)
+                        if h_old <= lysis.runtime.HOT_THRESHOLD && h_new > lysis.runtime.HOT_THRESHOLD {
+                            let t2len = lysis.runtime.promote_hot_block(mut rt, s, rip, mut buf)
+                            if t2len != 0 { hot_blocks += 1 }
+                        }
+                    }
+                    .None => {}
+                }
                 cpu.set_rip(next)
             }
         }

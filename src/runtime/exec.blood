@@ -504,6 +504,12 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
     pending_flush(mut rt, blk.guest_rip)
 }
 
+/// W3-2: Tier-2 promotion entry point for the PE runner, which owns its own dispatch loop.
+pub fn promote_hot_block(mut rt: Runtime, slot: u64, rip: u64, mut buf: lysis.emit.CodeBuf) -> u64
+    needs { lysis.ffi.Libc, std.Unsafe } {
+    maybe_tier2(mut rt, slot, rip, code_empty(), 0, false, mut buf, false)
+}
+
 /// W2-9: arm chain edges and loop/fn candidates for a block a loader installed itself
 /// (the PE runner owns its own translation loop).
 pub fn arm_installed_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis.ffi.Libc, std.Unsafe } {
