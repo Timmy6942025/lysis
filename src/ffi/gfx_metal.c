@@ -44,6 +44,7 @@ typedef id (*msg2ccadd)(id, SEL, unsigned long, void *, void *, long);
 typedef id (*msgInitRect)(id, SEL, NSRect, unsigned long, unsigned long, long);
 typedef void (*msgRect)(id, SEL, NSRect);
 typedef void (*msgSize)(id, SEL, CGSize);
+typedef CGPoint (*msg1pt)(id, SEL, CGPoint);
 
 static id send0(id o, const char *s) { return ((msg0r)p_objc_msgSend)(o, p_sel_registerName(s)); }
 static void send0v(id o, const char *s) { ((msg0)p_objc_msgSend)(o, p_sel_registerName(s)); }
@@ -62,6 +63,9 @@ static id g_layer;
 static id g_app;
 static int32_t g_w;
 static int32_t g_h;
+static bool (*p_cg_key_state)(int32_t, uint16_t);
+static bool (*p_cg_button_state)(int32_t, uint32_t);
+static double (*p_cg_seconds_since)(int32_t, uint32_t);
 
 static id class_named(const char *name) {
     return p_objc_getClass(name);
@@ -81,6 +85,9 @@ static void gfx_load(void) {
     dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW | RTLD_GLOBAL);
     dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW | RTLD_GLOBAL);
     dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW | RTLD_GLOBAL);
+    p_cg_key_state = (bool (*)(int32_t, uint16_t))dlsym(RTLD_DEFAULT, "CGEventSourceKeyState");
+    p_cg_button_state = (bool (*)(int32_t, uint32_t))dlsym(RTLD_DEFAULT, "CGEventSourceButtonState");
+    p_cg_seconds_since = (double (*)(int32_t, uint32_t))dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
     g_loaded = 1;
 }
 
@@ -135,10 +142,10 @@ uint64_t lysis_gfx_metal_layer_create(int32_t w, int32_t h) {
     return (uint64_t)(uintptr_t)layer;
 }
 
-static void wm_pump_events(void);
+static void wm_pump(void);
 
 void lysis_gfx_metal_pump(void) {
-    wm_pump_events();
+    wm_pump();
 }
 
 void lysis_gfx_metal_destroy(void) {
@@ -450,6 +457,8 @@ static void wm_mouse(uint32_t msg, int32_t x, int32_t y, uint32_t buttons) {
     if (msg == 0x0202) g_wm_key_down[0x01] = 0;
     if (msg == 0x0204) { g_wm_key_down[0x02] = 1; g_wm_key_pressed[0x02] = 1; }
     if (msg == 0x0205) g_wm_key_down[0x02] = 0;
+    if (msg == 0x0207) { g_wm_key_down[0x04] = 1; g_wm_key_pressed[0x04] = 1; }
+    if (msg == 0x0208) g_wm_key_down[0x04] = 0;
 }
 
 static void wm_script_load(void) {
@@ -607,10 +616,166 @@ static void wm_pump_events(void) {
     if (pool && p_objc_autoreleasePoolPop) p_objc_autoreleasePoolPop(pool);
 }
 
+// ---- polling input path -----------------------------------------------------
+// -[NSApplication nextEventMatchingMask:...] while a CAMetalLayer drawable is pending
+// makes the window server composite the layer on the display refresh, capping vsync-off
+// Vulkan/D3D11 games at the panel rate (120 Hz). When the Vulkan layer exists, sample the
+// HID state directly instead; the AppKit event queue is only used for GDI apps (no layer)
+// and for the scripted test hook.
+
+typedef struct { uint16_t kc, vk; } WmKeyMap;
+static const WmKeyMap g_wm_keys[] = {
+    {0x00, 0x41}, {0x01, 0x53}, {0x02, 0x44}, {0x03, 0x46}, {0x04, 0x48}, {0x05, 0x47}, {0x06, 0x5A}, {0x07, 0x58},
+    {0x08, 0x43}, {0x09, 0x56}, {0x0B, 0x42}, {0x0C, 0x51}, {0x0D, 0x57}, {0x0E, 0x45}, {0x0F, 0x52}, {0x10, 0x59},
+    {0x11, 0x54}, {0x12, 0x31}, {0x13, 0x32}, {0x14, 0x33}, {0x15, 0x34}, {0x16, 0x36}, {0x17, 0x35}, {0x18, 0xBB},
+    {0x19, 0x39}, {0x1A, 0x37}, {0x1B, 0xBD}, {0x1C, 0x38}, {0x1D, 0x30}, {0x1E, 0xDD}, {0x1F, 0x4F}, {0x20, 0x55},
+    {0x21, 0xDB}, {0x22, 0x49}, {0x23, 0x50}, {0x24, 0x0D}, {0x25, 0x4C}, {0x26, 0x4A}, {0x27, 0xDE}, {0x28, 0x4B},
+    {0x29, 0xBA}, {0x2A, 0xDC}, {0x2B, 0xBC}, {0x2C, 0xBF}, {0x2D, 0x4E}, {0x2E, 0x4D}, {0x2F, 0xBE}, {0x30, 0x09},
+    {0x31, 0x20}, {0x32, 0xC0}, {0x33, 0x08}, {0x35, 0x1B}, {0x37, 0x5B}, {0x40, 0x80}, {0x41, 0x6E}, {0x43, 0x6A},
+    {0x45, 0x6B}, {0x47, 0x0C}, {0x4B, 0x6F}, {0x4C, 0x0D}, {0x4E, 0x6D}, {0x4F, 0x81}, {0x50, 0x82}, {0x51, 0xBB},
+    {0x52, 0x60}, {0x53, 0x61}, {0x54, 0x62}, {0x55, 0x63}, {0x56, 0x64}, {0x57, 0x65}, {0x58, 0x66}, {0x59, 0x67},
+    {0x5B, 0x68}, {0x5C, 0x69}, {0x60, 0x74}, {0x61, 0x75}, {0x62, 0x76}, {0x63, 0x72}, {0x64, 0x77}, {0x65, 0x78},
+    {0x67, 0x7A}, {0x69, 0x7C}, {0x6A, 0x7F}, {0x6B, 0x7D}, {0x6D, 0x79}, {0x6F, 0x7B}, {0x71, 0x7E}, {0x72, 0x2F},
+    {0x73, 0x24}, {0x74, 0x21}, {0x75, 0x2E}, {0x76, 0x73}, {0x77, 0x23}, {0x78, 0x71}, {0x79, 0x22}, {0x7A, 0x70},
+    {0x7B, 0x25}, {0x7C, 0x27}, {0x7D, 0x28}, {0x7E, 0x26},
+};
+
+static uint32_t mac_to_char(uint32_t kc, int shift, int caps) {
+    int up = shift ^ caps;
+    switch (kc) {
+    case 0x00: return up ? 'A' : 'a'; case 0x01: return up ? 'S' : 's';
+    case 0x02: return up ? 'D' : 'd'; case 0x03: return up ? 'F' : 'f';
+    case 0x04: return up ? 'H' : 'h'; case 0x05: return up ? 'G' : 'g';
+    case 0x06: return up ? 'Z' : 'z'; case 0x07: return up ? 'X' : 'x';
+    case 0x08: return up ? 'C' : 'c'; case 0x09: return up ? 'V' : 'v';
+    case 0x0B: return up ? 'B' : 'b'; case 0x0C: return up ? 'Q' : 'q';
+    case 0x0D: return up ? 'W' : 'w'; case 0x0E: return up ? 'E' : 'e';
+    case 0x0F: return up ? 'R' : 'r'; case 0x10: return up ? 'Y' : 'y';
+    case 0x11: return up ? 'T' : 't'; case 0x12: return shift ? '!' : '1';
+    case 0x13: return shift ? '@' : '2'; case 0x14: return shift ? '#' : '3';
+    case 0x15: return shift ? '$' : '4'; case 0x16: return shift ? '^' : '6';
+    case 0x17: return shift ? '%' : '5'; case 0x18: return shift ? '+' : '=';
+    case 0x19: return shift ? '(' : '9'; case 0x1A: return shift ? '&' : '7';
+    case 0x1B: return shift ? '_' : '-'; case 0x1C: return shift ? '*' : '8';
+    case 0x1D: return shift ? ')' : '0'; case 0x1E: return shift ? '}' : ']';
+    case 0x1F: return up ? 'O' : 'o'; case 0x20: return up ? 'U' : 'u';
+    case 0x21: return shift ? '{' : '['; case 0x22: return up ? 'I' : 'i';
+    case 0x23: return up ? 'P' : 'p'; case 0x24: return '\r';
+    case 0x25: return up ? 'L' : 'l'; case 0x26: return up ? 'J' : 'j';
+    case 0x27: return shift ? '"' : '\''; case 0x28: return up ? 'K' : 'k';
+    case 0x29: return shift ? ':' : ';'; case 0x2A: return shift ? '|' : '\\';
+    case 0x2B: return shift ? '<' : ','; case 0x2C: return shift ? '?' : '/';
+    case 0x2D: return up ? 'N' : 'n'; case 0x2E: return up ? 'M' : 'm';
+    case 0x2F: return shift ? '>' : '.'; case 0x30: return '\t';
+    case 0x31: return ' '; case 0x32: return shift ? '~' : '`';
+    case 0x33: return '\b'; case 0x35: return 0x1B;
+    case 0x41: return '.'; case 0x43: return '*'; case 0x45: return '+';
+    case 0x4B: return '/'; case 0x4C: return '\r'; case 0x4E: return '-';
+    case 0x51: return '=';
+    case 0x52: return '0'; case 0x53: return '1'; case 0x54: return '2'; case 0x55: return '3';
+    case 0x56: return '4'; case 0x57: return '5'; case 0x58: return '6'; case 0x59: return '7';
+    default: return 0;
+    }
+}
+
+static uint32_t g_wm_key_t0[256];
+static uint32_t g_wm_key_rep[256];
+static uint32_t g_wm_key_scan_ms;
+static double g_wm_key_stamp = -1.0;
+static int g_wm_mouse_l, g_wm_mouse_r, g_wm_mouse_m;
+
+static void wm_poll_events(void) {
+    if (!g_loaded) gfx_load();
+    if (!g_loaded) return;
+    if (!g_app) {
+        g_app = send0(class_named("NSApplication"), "sharedApplication");
+        if (!g_app) return;
+        send1l(g_app, "setActivationPolicy:", 0);
+        send0v(g_app, "finishLaunching");
+    }
+    g_wm_pump_count++;
+    uint32_t now = wm_now_ms();
+    int scan = 0;
+    if (p_cg_seconds_since) {
+        double s = p_cg_seconds_since(0, 10) + p_cg_seconds_since(0, 11) + p_cg_seconds_since(0, 12);
+        if (g_wm_key_stamp >= 0.0 && s < g_wm_key_stamp - 0.0002) scan = 1;
+        g_wm_key_stamp = s;
+    }
+    if (now - g_wm_key_scan_ms >= 8) scan = 1;
+    if (scan) {
+        g_wm_key_scan_ms = now;
+        int shift = 0, ctrl = 0, alt = 0, caps = 0;
+        if (p_cg_key_state) {
+            shift = p_cg_key_state(0, 0x38) || p_cg_key_state(0, 0x3C);
+            ctrl = p_cg_key_state(0, 0x3B) || p_cg_key_state(0, 0x3E);
+            alt = p_cg_key_state(0, 0x3A) || p_cg_key_state(0, 0x3D);
+            caps = p_cg_key_state(0, 0x39);
+        }
+        uint64_t flags = (caps ? (1ull << 16) : 0) | (shift ? (1ull << 17) : 0) |
+                         (ctrl ? (1ull << 18) : 0) | (alt ? (1ull << 19) : 0);
+        wm_flags_changed(flags);
+        for (unsigned i = 0; i < sizeof(g_wm_keys) / sizeof(g_wm_keys[0]); i++) {
+            uint32_t kc = g_wm_keys[i].kc, vk = g_wm_keys[i].vk;
+            int down = p_cg_key_state ? (p_cg_key_state(0, (uint16_t)kc) ? 1 : 0) : 0;
+            int was = g_wm_key_down[vk] != 0;
+            if (down && !was) {
+                wm_key(vk, 1, mac_to_char(kc, shift, caps), vk_to_scan(vk), 0);
+                g_wm_key_t0[vk] = now;
+                g_wm_key_rep[vk] = now;
+            } else if (down && was) {
+                if (now - g_wm_key_t0[vk] >= 500 && now - g_wm_key_rep[vk] >= 33) {
+                    wm_key(vk, 1, mac_to_char(kc, shift, caps), vk_to_scan(vk), 1);
+                    g_wm_key_rep[vk] = now;
+                }
+            } else if (!down && was) {
+                wm_key(vk, 0, 0, vk_to_scan(vk), 0);
+            }
+        }
+    }
+    if (g_window) {
+        CGPoint ml = send0pt(class_named("NSEvent"), "mouseLocation");
+        CGPoint wp = ((msg1pt)p_objc_msgSend)(g_window, p_sel_registerName("convertPointFromScreen:"), ml);
+        int32_t x = (int32_t)wp.x;
+        int32_t y = (int32_t)((double)g_h - wp.y);
+        int l = p_cg_button_state ? (p_cg_button_state(0, 0) ? 1 : 0) : 0;
+        int r = p_cg_button_state ? (p_cg_button_state(0, 1) ? 1 : 0) : 0;
+        int m = p_cg_button_state ? (p_cg_button_state(0, 2) ? 1 : 0) : 0;
+        uint32_t b = (l ? 1u : 0u) | (r ? 2u : 0u) | (m ? 0x10u : 0u);
+        int inside = x >= 0 && y >= 0 && x < g_w && y < g_h;
+        if ((x != g_wm_cursor_x || y != g_wm_cursor_y) && (inside || l || r || m || g_wm_capture)) {
+            wm_mouse(0x0200, x, y, b);
+        }
+        if (l != g_wm_mouse_l) { wm_mouse(l ? 0x0201 : 0x0202, x, y, b); g_wm_mouse_l = l; }
+        if (r != g_wm_mouse_r) { wm_mouse(r ? 0x0204 : 0x0205, x, y, b); g_wm_mouse_r = r; }
+        if (m != g_wm_mouse_m) { wm_mouse(m ? 0x0207 : 0x0208, x, y, b); g_wm_mouse_m = m; }
+    }
+    if (g_window) {
+        int vis = (int)(send1lr(g_window, "isVisible") & 0xff);
+        if (vis && !g_wm_was_visible) g_wm_was_visible = 1;
+        if (!vis && g_wm_was_visible) {
+            g_wm_was_visible = 0;
+            wm_push(0x0012, 0, 0, 0, 0, 0, 0, 0); // WM_QUIT
+        }
+    }
+}
+
+static int wm_script_pending(void) {
+    wm_script_load();
+    for (int i = 0; i < g_wm_script_n; i++) {
+        if (g_wm_script[i].pump == g_wm_pump_count + 1) return 1;
+    }
+    return 0;
+}
+
+static void wm_pump(void) {
+    if (g_layer && !wm_script_pending()) wm_poll_events();
+    else wm_pump_events();
+}
+
 // ---- WinMem service entry points (lysis_wm_*) ----
 
 uint32_t lysis_wm_pump(void) {
-    wm_pump_events();
+    wm_pump();
     return g_wm_count;
 }
 
