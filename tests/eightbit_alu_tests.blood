@@ -201,3 +201,32 @@ test "8-bit cmp r15b, [r11+rax] (sqlite3 opcode)" {
         }
     }
 }
+
+priv fn word_writes_x22(w: u32) -> bool {
+    if (w & 31) != 22 {
+        return false
+    }
+    let op = w & 0x7F800000
+    if op == 0x0A000000 || op == 0x0B000000 || op == 0x4B000000 || op == 0x53000000 {
+        return true
+    }
+    (w & 0xFFC00000) == 0xF9000000
+}
+
+test "narrow lazy-flag record does not clobber x22" {
+    let buf = lysis.emit.CodeBuf.new()
+    // add al, cl ; ret
+    let code: [u8] = [0x00, 0xC8, 0xC3]
+    match provide { lysis.ffi.Libc } { lysis.translate.translate_block(code, 0x1000, mut buf) } {
+        .Ok(blk) => {
+            let n = blk.code_len.to_u64() / 4
+            let i: u64 = 0
+            while i < n {
+                let w = lysis.emit.CodeBuf.word(buf, i * 4)
+                assert !word_writes_x22(w)
+                i += 1
+            }
+        }
+        .Err(e) => assert false
+    }
+}
