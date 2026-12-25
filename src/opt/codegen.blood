@@ -5364,6 +5364,7 @@ let cpool = build_pool(cfg, 6)
         bi += 1
     }
     flush_const_lits(mut buf)
+    let gmask = cfg_g_write_mask(cfg)
     // Syscall exits return to the runtime directly (not through the IBTC chain stub) so
     // the runtime dispatches the pending syscall before the next guest block runs.
     let sepi = buf.len()
@@ -5376,7 +5377,9 @@ let cpool = build_pool(cfg, 6)
             lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
         }
         for i in 0..16 {
-            lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+            if ((gmask >> i) & 1) != 0 {
+                lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+            }
         }
         lysis.emit.arm64.mrs_nzcv(mut buf, x17)
         lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
@@ -5412,7 +5415,9 @@ let cpool = build_pool(cfg, 6)
         lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
     }
     for i in 0..16 {
-        lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+        if ((gmask >> i) & 1) != 0 {
+            lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
+        }
     }
     lysis.emit.arm64.mrs_nzcv(mut buf, x17)
     lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
@@ -5713,6 +5718,41 @@ pub fn rotate_loop_headers(mut cfg: lysis.opt.ir.Cfg, mut ord: [u64; 96], on: u6
         }
         hb += 1
     }
+}
+
+/// Bitmask of guest GPRs the region writes (explicit destination or implicit). The
+/// entry prologue loads every GPR from the Cpu word array, so a register the region
+/// never writes still holds its memory value and needs no store on exit.
+priv fn cfg_g_write_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
+    let mask: u64 = 0
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let i: u64 = 0
+        while i < cnt {
+            let n = cfg.blocks[b].insns[i].insn
+            mask |= lysis.opt.pass.implicit_writes(n)
+            match n.op {
+                // String ops write rcx/rsi/rdi; cmpxchg8b/16b compare-and-swaps rax:rdx.
+                .Movs | .Stos | .Scas | .Cmps => { mask |= (1u64 << 1) | (1u64 << 6) | (1u64 << 7) }
+                .Cmpxchg8b | .Cmpxchg16b => { mask |= (1u64 << 0) | (1u64 << 1) | (1u64 << 2) | (1u64 << 3) }
+                _ => {}
+            }
+            let k: u64 = 0
+            while k < n.nops.to_u64() {
+                match lysis.opt.ir.op_reg(n.ops[k]) {
+                    .Some(r) => {
+                        if r < 16 { mask |= 1u64 << r }
+                    }
+                    .None => {}
+                }
+                k += 1
+            }
+            i += 1
+        }
+        b += 1
+    }
+    mask
 }
 
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
