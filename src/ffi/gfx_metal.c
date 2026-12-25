@@ -66,6 +66,14 @@ static int32_t g_h;
 static bool (*p_cg_key_state)(int32_t, uint16_t);
 static bool (*p_cg_button_state)(int32_t, uint32_t);
 static double (*p_cg_seconds_since)(int32_t, uint32_t);
+static void *(*p_objc_allocateClassPair)(Class, const char *, size_t);
+static void (*p_objc_registerClassPair)(Class);
+static bool (*p_class_addMethod)(Class, SEL, void *, const char *);
+static void *(*p_iosurface_create)(void *);
+static void (*p_cf_release)(void *);
+static void *(*p_block_copy)(const void *);
+static void (*p_block_release)(const void *);
+static double (*p_ca_current_media_time)(void);
 
 static id class_named(const char *name) {
     return p_objc_getClass(name);
@@ -88,7 +96,196 @@ static void gfx_load(void) {
     p_cg_key_state = (bool (*)(int32_t, uint16_t))dlsym(RTLD_DEFAULT, "CGEventSourceKeyState");
     p_cg_button_state = (bool (*)(int32_t, uint32_t))dlsym(RTLD_DEFAULT, "CGEventSourceButtonState");
     p_cg_seconds_since = (double (*)(int32_t, uint32_t))dlsym(RTLD_DEFAULT, "CGEventSourceSecondsSinceLastEventType");
+    p_objc_allocateClassPair = (void *(*)(Class, const char *, size_t))dlsym(g_objc, "objc_allocateClassPair");
+    p_objc_registerClassPair = (void (*)(Class))dlsym(g_objc, "objc_registerClassPair");
+    p_class_addMethod = (bool (*)(Class, SEL, void *, const char *))dlsym(g_objc, "class_addMethod");
+    dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_NOW | RTLD_GLOBAL);
+    p_iosurface_create = (void *(*)(void *))dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
+    p_cf_release = (void (*)(void *))dlsym(RTLD_DEFAULT, "CFRelease");
+    p_block_copy = (void *(*)(const void *))dlsym(RTLD_DEFAULT, "_Block_copy");
+    p_block_release = (void (*)(const void *))dlsym(RTLD_DEFAULT, "_Block_release");
+    p_ca_current_media_time = (double (*)(void))dlsym(RTLD_DEFAULT, "CACurrentMediaTime");
     g_loaded = 1;
+}
+
+// ---- IOSurface-backed CAMetalLayer drawables ---------------------------------
+// macOS 27 paces CAMetalLayer's nextDrawable to the display refresh for visible
+// windows after ~5 s (the first ~5 s are unthrottled). A CAMetalLayer subclass whose
+// drawables are IOSurface-backed textures and whose present updates layer.contents is
+// not paced: the app renders at its own ceiling while the window server composites the
+// latest surface at the display refresh.
+
+typedef struct {
+    id obj;
+    id texture;
+    void *surface;
+    id layer;
+    uint64_t did;
+    double presented;
+    void *handler;
+} WmDrawable;
+
+#define WM_DRAWABLE_POOL 6
+static WmDrawable g_wm_drawables[WM_DRAWABLE_POOL];
+static int g_wm_drawable_n;
+static int g_wm_drawable_next;
+static int g_wm_drawable_w, g_wm_drawable_h;
+static id g_wm_drawable_layer;
+static id g_wm_layer_class;
+static id g_wm_drawable_class;
+
+static WmDrawable *wm_drawable_for(id self) {
+    for (int i = 0; i < g_wm_drawable_n; i++) if (g_wm_drawables[i].obj == self) return &g_wm_drawables[i];
+    return 0;
+}
+
+static void wm_block_call1(void *block, id arg) {
+    if (!block) return;
+    void (*invoke)(void *, id) = *(void (**)(void *, id))((char *)block + 16);
+    if (invoke) invoke(block, arg);
+}
+
+static id wm_drawable_texture(id self, SEL _cmd) { (void)_cmd; WmDrawable *d = wm_drawable_for(self); return d ? d->texture : 0; }
+static id wm_drawable_layer(id self, SEL _cmd) { (void)_cmd; WmDrawable *d = wm_drawable_for(self); return d ? d->layer : 0; }
+static unsigned long wm_drawable_id(id self, SEL _cmd) { (void)_cmd; WmDrawable *d = wm_drawable_for(self); return d ? (unsigned long)d->did : 0; }
+static double wm_drawable_presented(id self, SEL _cmd) { (void)_cmd; WmDrawable *d = wm_drawable_for(self); return d ? d->presented : 0.0; }
+
+static void wm_drawable_add_handler(id self, SEL _cmd, void *block) {
+    (void)_cmd;
+    WmDrawable *d = wm_drawable_for(self);
+    if (!d || !block) return;
+    if (d->handler) { if (p_block_release) p_block_release(d->handler); d->handler = 0; }
+    if (p_block_copy) d->handler = p_block_copy(block);
+    else { d->presented = p_ca_current_media_time ? p_ca_current_media_time() : 0.0; wm_block_call1(block, self); }
+}
+
+static void wm_drawable_present(id self, SEL _cmd) {
+    (void)_cmd;
+    WmDrawable *d = wm_drawable_for(self);
+    if (!d) return;
+    if (d->layer && d->surface) {
+        send1p(d->layer, "setContents:", d->surface);
+        send0v(class_named("CATransaction"), "flush");
+    }
+    d->presented = p_ca_current_media_time ? p_ca_current_media_time() : 0.0;
+    if (d->handler) {
+        void *h = d->handler;
+        d->handler = 0;
+        wm_block_call1(h, self);
+        if (p_block_release) p_block_release(h);
+    }
+}
+static void wm_drawable_present_at(id self, SEL _cmd, double t) { (void)t; wm_drawable_present(self, _cmd); }
+static void wm_drawable_present_after(id self, SEL _cmd, double t) { (void)t; wm_drawable_present(self, _cmd); }
+
+static void wm_drawables_clear(void) {
+    for (int i = 0; i < g_wm_drawable_n; i++) {
+        WmDrawable *d = &g_wm_drawables[i];
+        if (d->handler && p_block_release) p_block_release(d->handler);
+        d->layer = 0;
+        if (d->texture) send0v(d->texture, "release");
+        if (d->obj) send0v(d->obj, "release");
+        if (d->surface && p_cf_release) p_cf_release(d->surface);
+        memset(d, 0, sizeof(*d));
+    }
+    g_wm_drawable_n = 0;
+    g_wm_drawable_next = 0;
+    g_wm_drawable_layer = 0;
+    g_wm_drawable_w = 0;
+    g_wm_drawable_h = 0;
+}
+
+static void *wm_make_surface(int w, int h) {
+    if (!p_iosurface_create) return 0;
+    id dict = send0(class_named("NSMutableDictionary"), "dictionary");
+    if (!dict) return 0;
+    id cls_num = class_named("NSNumber");
+    id cls_str = class_named("NSString");
+    id k, v;
+    k = send1sr(cls_str, "stringWithUTF8String:", "IOSurfaceWidth");
+    v = ((id (*)(id, SEL, long))p_objc_msgSend)(cls_num, p_sel_registerName("numberWithInt:"), (long)w);
+    send2rr(dict, "setObject:forKey:", v, k);
+    k = send1sr(cls_str, "stringWithUTF8String:", "IOSurfaceHeight");
+    v = ((id (*)(id, SEL, long))p_objc_msgSend)(cls_num, p_sel_registerName("numberWithInt:"), (long)h);
+    send2rr(dict, "setObject:forKey:", v, k);
+    k = send1sr(cls_str, "stringWithUTF8String:", "IOSurfacePixelFormat");
+    v = ((id (*)(id, SEL, long))p_objc_msgSend)(cls_num, p_sel_registerName("numberWithInt:"), 0x42475241L);
+    send2rr(dict, "setObject:forKey:", v, k);
+    k = send1sr(cls_str, "stringWithUTF8String:", "IOSurfaceBytesPerRow");
+    v = ((id (*)(id, SEL, long))p_objc_msgSend)(cls_num, p_sel_registerName("numberWithInt:"), (long)w * 4);
+    send2rr(dict, "setObject:forKey:", v, k);
+    k = send1sr(cls_str, "stringWithUTF8String:", "IOSurfaceBytesPerElement");
+    v = ((id (*)(id, SEL, long))p_objc_msgSend)(cls_num, p_sel_registerName("numberWithInt:"), 4);
+    send2rr(dict, "setObject:forKey:", v, k);
+    return p_iosurface_create((void *)dict);
+}
+
+static void wm_drawables_reset(id layer, id dev, unsigned long pf, int w, int h) {
+    wm_drawables_clear();
+    if (!layer || !dev || w <= 0 || h <= 0 || !g_wm_drawable_class) return;
+    id cls_td = class_named("MTLTextureDescriptor");
+    for (int i = 0; i < WM_DRAWABLE_POOL; i++) {
+        void *surf = wm_make_surface(w, h);
+        if (!surf) break;
+        id td = ((id (*)(id, SEL, unsigned long, unsigned long, unsigned long, bool))p_objc_msgSend)(cls_td, p_sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), pf, (unsigned long)w, (unsigned long)h, false);
+        if (!td) { if (p_cf_release) p_cf_release(surf); break; }
+        ((void (*)(id, SEL, unsigned long))p_objc_msgSend)(td, p_sel_registerName("setUsage:"), 5);
+        id tex = ((id (*)(id, SEL, id, void *, unsigned long))p_objc_msgSend)(dev, p_sel_registerName("newTextureWithDescriptor:iosurface:plane:"), td, surf, 0);
+        if (!tex) { if (p_cf_release) p_cf_release(surf); break; }
+        id obj = send0(g_wm_drawable_class, "new");
+        if (!obj) { send0v(tex, "release"); if (p_cf_release) p_cf_release(surf); break; }
+        WmDrawable *d = &g_wm_drawables[g_wm_drawable_n++];
+        d->obj = obj;
+        d->texture = tex;
+        d->surface = surf;
+        d->layer = layer;
+        d->did = (uint64_t)(i + 1);
+    }
+    g_wm_drawable_layer = layer;
+    g_wm_drawable_w = w;
+    g_wm_drawable_h = h;
+    g_wm_drawable_next = 0;
+}
+
+static id wm_layer_next_drawable(id self, SEL _cmd) {
+    (void)_cmd;
+    id dev = send0(self, "device");
+    unsigned long pf = (unsigned long)send1lr(self, "pixelFormat");
+    CGSize ds = ((CGSize (*)(id, SEL))p_objc_msgSend)(self, p_sel_registerName("drawableSize"));
+    int w = (int)ds.w, h = (int)ds.h;
+    if (!dev || w <= 0 || h <= 0) return 0;
+    if (g_wm_drawable_layer != self || g_wm_drawable_w != w || g_wm_drawable_h != h || g_wm_drawable_n == 0)
+        wm_drawables_reset(self, dev, pf, w, h);
+    if (g_wm_drawable_n == 0) return 0;
+    WmDrawable *d = &g_wm_drawables[g_wm_drawable_next % g_wm_drawable_n];
+    g_wm_drawable_next++;
+    return d->obj;
+}
+
+static void wm_layer_class_init(void) {
+    if (g_wm_layer_class) return;
+    if (!p_objc_allocateClassPair || !p_objc_registerClassPair || !p_class_addMethod) return;
+    Class base = class_named("CAMetalLayer");
+    if (!base) return;
+    Class sub = p_objc_allocateClassPair(base, "LysisMetalLayer", 0);
+    if (!sub) return;
+    p_class_addMethod(sub, p_sel_registerName("nextDrawable"), (void *)wm_layer_next_drawable, "@@:");
+    p_objc_registerClassPair(sub);
+    g_wm_layer_class = sub;
+    Class dbase = class_named("NSObject");
+    if (!dbase) return;
+    Class dsub = p_objc_allocateClassPair(dbase, "LysisMetalDrawable", 0);
+    if (!dsub) return;
+    p_class_addMethod(dsub, p_sel_registerName("texture"), (void *)wm_drawable_texture, "@@:");
+    p_class_addMethod(dsub, p_sel_registerName("layer"), (void *)wm_drawable_layer, "@@:");
+    p_class_addMethod(dsub, p_sel_registerName("drawableID"), (void *)wm_drawable_id, "Q@:");
+    p_class_addMethod(dsub, p_sel_registerName("presentedTime"), (void *)wm_drawable_presented, "d@:");
+    p_class_addMethod(dsub, p_sel_registerName("addPresentedHandler:"), (void *)wm_drawable_add_handler, "v@:@?");
+    p_class_addMethod(dsub, p_sel_registerName("present"), (void *)wm_drawable_present, "v@:");
+    p_class_addMethod(dsub, p_sel_registerName("presentAtTime:"), (void *)wm_drawable_present_at, "v@:d");
+    p_class_addMethod(dsub, p_sel_registerName("presentAfterMinimumDuration:"), (void *)wm_drawable_present_after, "v@:d");
+    p_objc_registerClassPair(dsub);
+    g_wm_drawable_class = dsub;
 }
 
 static NSRect make_rect(double x, double y, double w, double h) {
@@ -122,7 +319,8 @@ uint64_t lysis_gfx_metal_layer_create(int32_t w, int32_t h) {
     id view = ((msg0r)p_objc_msgSend)(class_named("NSView"), p_sel_registerName("alloc"));
     view = ((msgInitRect)p_objc_msgSend)(view, p_sel_registerName("initWithFrame:"), vf, 0, 0, 0);
     send1l(view, "setWantsLayer:", 1);
-    id layer = send0(class_named("CAMetalLayer"), "layer");
+    wm_layer_class_init();
+    id layer = g_wm_layer_class ? send0(g_wm_layer_class, "layer") : send0(class_named("CAMetalLayer"), "layer");
     send1d(layer, "setContentsScale:", 1.0);
     CGSize z = { (double)w, (double)h };
     sendSize(layer, "setDrawableSize:", z);
@@ -151,6 +349,7 @@ void lysis_gfx_metal_pump(void) {
 void lysis_gfx_metal_destroy(void) {
     if (!g_loaded) return;
     void *pool = p_objc_autoreleasePoolPush ? p_objc_autoreleasePoolPush() : 0;
+    wm_drawables_clear();
     if (g_window) {
         send1p(g_window, "orderOut:", 0);
         send0v(g_window, "close");
