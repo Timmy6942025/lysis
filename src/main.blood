@@ -57,7 +57,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             prog_args.push(argv[i].clone())
             i += 1
         }
-        let is_pe = cmd == "run-pe" || lysis.win32.is_pe_file(path)
+        let file_bytes: Vec<u8> = if cmd == "run-pe" { Vec.new<u8>() } else {
+            try { std.sys.Fs.read(path)? } catch {
+                std.sys.IoError { .. } => { say("lysis: cannot load ELF: $path\n"); return 1 }
+            }
+        }
+        let is_pe = cmd == "run-pe" || lysis.win32.is_pe_bytes(file_bytes.view_of())
         if is_pe {
             let pe_loaded = false
             let pe_exit: i32 = 1
@@ -108,7 +113,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         let ran_ok = false
         provide { std.Unsafe } {
             provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.syscall.Host } {
-                let img = try { lysis.loader.elf.load_elf(path, prog_args)? } catch {
+                let img = try { lysis.loader.elf.load_elf_bytes(file_bytes.view_of(), path, prog_args)? } catch {
                     _ => { say("lysis: cannot load ELF: $path\n"); return 1 }
                 }
                 let cpu = lysis.loader.elf.init_cpu(img)
@@ -118,7 +123,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
                 }
                 let rt = rt0
                 rt.dyn = img.has_interp
-                defer lysis.runtime.Runtime.close(rt)
                 let st = lysis.syscall.SyscallState.new()
                 let res = if trace { lysis.runtime.run_elf_trace(mut rt, mut cpu, mut st, cap, true) } else { lysis.runtime.run_elf(mut rt, mut cpu, mut st, cap) }
                 exit_code = st.exit_code

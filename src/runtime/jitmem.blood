@@ -55,9 +55,18 @@ pub fn free_region(regv: Region) needs { lysis.ffi.Libc } {
 pub fn write_code_buf(regv: Region, off: u64, b: lysis.emit.CodeBuf) needs { lysis.ffi.Libc, std.Unsafe } {
     let n = lysis.emit.CodeBuf.len(b)
     lysis.ffi.Libc.lysis_host_jit_writable(regv.base, regv.len)
-    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(regv.base)
-    for i in 0..n {
-        p.byte_add(off + i).write(lysis.emit.CodeBuf.byte_at(b, i))
+    let words = n / 4
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(regv.base + off)
+    let wi: u64 = 0
+    while wi < words {
+        p.write_at(wi, lysis.emit.CodeBuf.word(b, wi * 4))
+        wi += 1
+    }
+    let pb: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(regv.base)
+    let bi = words * 4
+    while bi < n {
+        pb.byte_add(off + bi).write(lysis.emit.CodeBuf.byte_at(b, bi))
+        bi += 1
     }
     lysis.ffi.Libc.lysis_host_jit_executable(regv.base, regv.len)
     lysis.ffi.Libc.lysis_host_icache_flush(regv.base + off, n)

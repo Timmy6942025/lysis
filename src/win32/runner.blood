@@ -850,6 +850,11 @@ pub fn run_pe_file(path: str, max_steps: u64, trace: bool) -> PeRunOutcome
 /// True when `path` begins with the DOS/PE signatures (`MZ` and the `PE\0\0` header).
 pub fn is_pe_file(path: str) -> bool needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read(path)? } catch { _ => return false }
+    is_pe_bytes(bytes.view_of())
+}
+
+/// True when an in-memory image carries the DOS/PE signatures.
+pub fn is_pe_bytes(bytes: [u8]) -> bool {
     if bytes.len() < 0x40 || bytes[0] != 'M' || bytes[1] != 'Z' { return false }
     let pe = bytes[0x3C].to_u64() | (bytes[0x3D].to_u64() << 8) | (bytes[0x3E].to_u64() << 16) | (bytes[0x3F].to_u64() << 24)
     if pe + 4 > bytes.len() { return false }
