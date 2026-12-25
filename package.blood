@@ -17,6 +17,7 @@ Package {
             "openat",
             "read",
             "write",
+            "fflush",
             "pread",
             "pwrite",
             "readv",

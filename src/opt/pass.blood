@@ -810,6 +810,24 @@ priv fn live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 96], b: u64, idx: u64,
 }
 
 pub fn coalesce(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
+    let any = false
+    let pb: u64 = 0
+    while pb < cfg.nblocks && !any {
+        let pc = cfg.blocks[pb].count
+        let pi: u64 = 0
+        while pi < pc {
+            if !cfg.blocks[pb].insns[pi].removed && !cfg.blocks[pb].insns[pi].hoisted && lysis.opt.ir.is_mov64_reg(cfg.blocks[pb].insns[pi].insn) {
+                any = true
+                pi = pc
+            } else {
+                pi += 1
+            }
+        }
+        pb += 1
+    }
+    if !any {
+        return stats
+    }
     let live_out = compute_live_out(cfg)
     let b: u64 = 0
     while b < cfg.nblocks {
@@ -1228,6 +1246,35 @@ pub fn fuse_mov_shift(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
 /// Fuse `mov d, s` into a following in-place ALU/CMP on `d` by storing the source in ops[2].
 pub fn fuse_mov_alu(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
+    let any = false
+    let pb: u64 = 0
+    while pb < cfg.nblocks && !any {
+        let pc = cfg.blocks[pb].count
+        let pi: u64 = 1
+        while pi < pc {
+            let ins = cfg.blocks[pb].insns[pi].insn
+            if !cfg.blocks[pb].insns[pi].removed
+                && (ins.op is .Add || ins.op is .Sub || ins.op is .And || ins.op is .Or || ins.op is .Xor || ins.op is .Cmp || ins.op is .Test)
+                && ins.prefix.op_size >= 4 && ins.ops[0] is .Reg(rd) {
+                let prev = cfg.blocks[pb].insns[pi - 1]
+                if !prev.removed && prev.insn.op is .Mov && prev.insn.prefix.op_size == ins.prefix.op_size {
+                    match prev.insn.ops[0] {
+                        .Reg(md) => {
+                            if lysis.isa.x86.XReg.code(md) == lysis.isa.x86.XReg.code(rd) {
+                                any = true
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            pi += 1
+        }
+        pb += 1
+    }
+    if !any {
+        return stats
+    }
     let live_out = compute_live_out(cfg)
     let b: u64 = 0
     while b < cfg.nblocks {
@@ -1624,6 +1671,20 @@ pub fn xmm_live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 96], b: u64, idx: u
 
 priv fn fuse_mulld(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
+    let has_mul = false
+    let sb: u64 = 0
+    while sb < cfg.nblocks && !has_mul {
+        let sc = cfg.blocks[sb].count
+        let si: u64 = 0
+        while si < sc && !has_mul {
+            if cfg.blocks[sb].insns[si].insn.op is .Pmuludq { has_mul = true }
+            si += 1
+        }
+        sb += 1
+    }
+    if !has_mul {
+        return stats
+    }
     let live_out = compute_xmm_live_out(cfg)
     let b: u64 = 0
     while b < cfg.nblocks {

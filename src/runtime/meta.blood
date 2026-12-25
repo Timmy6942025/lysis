@@ -37,6 +37,8 @@ pub const HOT_THRESHOLD: u32 = 8000
 pub const FLAG_HOT: u32 = 1
 /// W2-9: block body already redirected to a Tier-2 compiled region.
 pub const FLAG_T2: u32 = 2
+/// Block terminator branches back to its own guest RIP (a tight self-loop).
+pub const FLAG_SELF_LOOP: u32 = 4
 /// Groups of 8 slots probed per SIMD window step (32 slots).
 pub const PROBE_WINDOW_GROUPS: u64 = 4
 
@@ -83,7 +85,13 @@ pub fn Meta.close(m: Meta) needs { lysis.ffi.Libc } {
 }
 
 priv fn col_off(m: Meta, col: u64, idx: u64) -> u64 {
-    (col * m.cap + idx) * 4
+    // RIP_LO/RIP_HI stay column-major for the 8-wide SIMD probe; the remaining columns
+    // are interleaved per slot so one block's metadata lands on one or two pages.
+    if col < 2 {
+        (col * m.cap + idx) * 4
+    } else {
+        (2 * m.cap + idx * (META_COLUMNS - 2) + (col - 2)) * 4
+    }
 }
 
 priv fn get_cell(m: Meta, col: u64, idx: u64) -> u32 needs { std.Unsafe } {
@@ -131,6 +139,13 @@ pub fn Meta.flags_of(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
 
 pub fn Meta.generation_of(m: Meta, slot: u64) -> u32 needs { std.Unsafe } {
     if slot >= m.cap { 0 } else { get_cell(m, COL_GEN, slot) }
+}
+
+pub fn Meta.mark_self_loop(mut m: Meta, slot: u64) needs { std.Unsafe } {
+    if slot < m.cap {
+        let f = get_cell(m, COL_FLAGS, slot) | FLAG_SELF_LOOP
+        set_cell(m, COL_FLAGS, slot, f)
+    }
 }
 
 pub fn Meta.is_hot(m: Meta, slot: u64) -> bool needs { std.Unsafe } {
@@ -250,27 +265,13 @@ pub fn Meta.reserve(mut m: Meta, rip: u64, code_len: u32) -> Option<u64> needs {
             if empties != 0 {
                 let lane = std.u64.trailing_zeros(empties.to_u64())
                 let slot = group + lane
+                // An empty slot is all-zero: either fresh from the zero-filled mapping or
+                // cleared across every column by clear_generation. Only the four live
+                // columns need writing, which keeps the first inserts to four pages.
                 set_cell(m, COL_RIP_LO, slot, lo)
                 set_cell(m, COL_RIP_HI, slot, hi)
-                set_cell(m, COL_HOST_LO, slot, 0)
-                set_cell(m, COL_HOST_HI, slot, 0)
                 set_cell(m, COL_CODE_LEN, slot, code_len)
-                set_cell(m, COL_HOTNESS, slot, 0)
                 set_cell(m, COL_GEN, slot, m.generation)
-                set_cell(m, COL_FLAGS, slot, 0)
-                set_cell(m, COL_SUCC_RIP_LO, slot, 0)
-                set_cell(m, COL_SUCC_RIP_HI, slot, 0)
-                set_cell(m, COL_SUCC_HOST_LO, slot, 0)
-                set_cell(m, COL_SUCC_HOST_HI, slot, 0)
-                set_cell(m, COL_SUCC_SLOT, slot, 0)
-                set_cell(m, COL_BODY_OFF, slot, 0)
-                set_cell(m, COL_EXIT_OFF, slot, 0)
-                set_cell(m, COL_TAKEN_OFF, slot, 0)
-                set_cell(m, COL_END_KIND, slot, 0)
-                set_cell(m, COL_TGT_LO, slot, 0)
-                set_cell(m, COL_TGT_HI, slot, 0)
-                set_cell(m, COL_FALL_LO, slot, 0)
-                set_cell(m, COL_FALL_HI, slot, 0)
                 m.count += 1
                 return .Some(slot)
             }

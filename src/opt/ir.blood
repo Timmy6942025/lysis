@@ -2,7 +2,7 @@
 /// optimizer and Tier-2 codegen never allocate on the heap.
 namespace lysis.opt.ir
 
-pub const MAX_BLOCK_INSNS: u64 = 128
+pub const MAX_BLOCK_INSNS: u64 = 56
 pub const MAX_CFG_BLOCKS: u64 = 48
 pub const MAX_PREHOIST: u64 = 16
 pub const NO_BLOCK: u64 = 999
@@ -79,7 +79,7 @@ pub fn IrInsn.blank() -> IrInsn {
 pub struct BlockIr {
     pub guest_rip: u64
     pub count: u64
-    pub insns: [IrInsn; 128]
+    pub insns: [IrInsn; 56]
     pub succ: [u64; 2]
     pub nsucc: u8
     pub end: lysis.ir.EndKind
@@ -93,7 +93,7 @@ pub fn BlockIr.blank() -> BlockIr {
     BlockIr {
         guest_rip: 0
         count: 0
-        insns: [IrInsn.blank(); 128]
+        insns: [IrInsn.blank(); 56]
         succ: [NO_BLOCK, NO_BLOCK]
         nsucc: 0
         end: .Fallthrough

@@ -283,7 +283,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut
                 let gen = lysis.runtime.Cache.wrap(mut rt.cache)
                 let _ = rt.meta.clear_generation(gen.to_u32())
                 lysis.runtime.Ibtc.clear(mut rt.ibtc)
-                lysis.runtime.clear_pending_edges(rt)
+                lysis.runtime.clear_pending_edges(mut rt)
             }
             match rt.meta.reserve(rip, clen.to_u32()) {
                 .None => .None,
