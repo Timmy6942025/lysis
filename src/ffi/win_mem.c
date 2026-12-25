@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include "arm64_baseline.h"
 
 uint8_t lysis_wm_load8(uint64_t a) { uint8_t v; memcpy(&v, (const void *)a, 1); return v; }
 uint16_t lysis_wm_load16(uint64_t a) { uint16_t v; memcpy(&v, (const void *)a, 2); return v; }
@@ -28,17 +29,17 @@ void lysis_wm_fill(uint64_t d, uint8_t v, uint64_t n) { memset((void *)d, v, (si
 int32_t lysis_wm_compare(uint64_t a, uint64_t b, uint64_t n) { return (int32_t)memcmp((const void *)a, (const void *)b, (size_t)n); }
 
 // Atomics on guest addresses (strongly ordered: seq_cst).
-uint32_t lysis_wm_ld32(uint64_t a) { return __atomic_load_n((const uint32_t *)a, __ATOMIC_SEQ_CST); }
-void lysis_wm_st32(uint64_t a, uint32_t v) { __atomic_store_n((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
-uint32_t lysis_wm_cas32(uint64_t a, uint32_t e, uint32_t d) { __atomic_compare_exchange_n((uint32_t *)a, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }
-uint32_t lysis_wm_xchg32(uint64_t a, uint32_t v) { return __atomic_exchange_n((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
-uint32_t lysis_wm_fadd32(uint64_t a, uint32_t v) { return __atomic_fetch_add((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
-uint64_t lysis_wm_ld64(uint64_t a) { return __atomic_load_n((const uint64_t *)a, __ATOMIC_SEQ_CST); }
-void lysis_wm_st64(uint64_t a, uint64_t v) { __atomic_store_n((uint64_t *)a, v, __ATOMIC_SEQ_CST); }
-uint64_t lysis_wm_cas64(uint64_t a, uint64_t e, uint64_t d) { __atomic_compare_exchange_n((uint64_t *)a, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }
-uint64_t lysis_wm_xchg64(uint64_t a, uint64_t v) { return __atomic_exchange_n((uint64_t *)a, v, __ATOMIC_SEQ_CST); }
-uint64_t lysis_wm_fadd64(uint64_t a, uint64_t v) { return __atomic_fetch_add((uint64_t *)a, v, __ATOMIC_SEQ_CST); }
-void lysis_wm_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE uint32_t lysis_wm_ld32(uint64_t a) { return __atomic_load_n((const uint32_t *)a, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE void lysis_wm_st32(uint64_t a, uint32_t v) { __atomic_store_n((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE uint32_t lysis_wm_cas32(uint64_t a, uint32_t e, uint32_t d) { __atomic_compare_exchange_n((uint32_t *)a, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }
+LYSIS_ARM64_BASELINE uint32_t lysis_wm_xchg32(uint64_t a, uint32_t v) { return __atomic_exchange_n((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE uint32_t lysis_wm_fadd32(uint64_t a, uint32_t v) { return __atomic_fetch_add((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE uint64_t lysis_wm_ld64(uint64_t a) { return __atomic_load_n((const uint64_t *)a, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE void lysis_wm_st64(uint64_t a, uint64_t v) { __atomic_store_n((uint64_t *)a, v, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE uint64_t lysis_wm_cas64(uint64_t a, uint64_t e, uint64_t d) { __atomic_compare_exchange_n((uint64_t *)a, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }
+LYSIS_ARM64_BASELINE uint64_t lysis_wm_xchg64(uint64_t a, uint64_t v) { return __atomic_exchange_n((uint64_t *)a, v, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE uint64_t lysis_wm_fadd64(uint64_t a, uint64_t v) { return __atomic_fetch_add((uint64_t *)a, v, __ATOMIC_SEQ_CST); }
+LYSIS_ARM64_BASELINE void lysis_wm_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
 uint64_t lysis_wm_now_ns(void) {
     struct timespec ts;

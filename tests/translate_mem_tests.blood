@@ -1027,3 +1027,78 @@ test "mem: mov high-byte registers AH/CH/DH/BH to and from memory" {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// ARMv8.0-A baseline: JIT atomics must use LSE only when the host reports it
+// and fall back to LL/SC (LDAXR/STLXR) otherwise.
+// ---------------------------------------------------------------------------
+
+priv fn is_lse_atomic(w: u32) -> bool {
+    (w & 0x3FE0_0000) == 0x38E0_0000
+        || (w & 0x3FE0_7C00) == 0x08E0_7C00
+        || (w & 0xFFBF_FC00) == 0xB8BF_C000
+}
+
+priv fn is_llsc_atomic(w: u32) -> bool {
+    (w & 0x3FFF_FC00) == 0x085F_FC00 || (w & 0x3FFF_FC00) == 0x0800_FC00
+}
+
+@derive(Copy)
+priv struct AtomicScan {
+    handled: bool
+    lse: u64
+    llsc: u64
+}
+
+priv fn scan_atomic(insn: lysis.ir.Insn) -> AtomicScan needs { lysis.ffi.Libc } {
+    let buf = lysis.emit.CodeBuf.new()
+    let handled = lysis.translate.mem.translate_mem(insn, mut buf)
+    let lse: u64 = 0
+    let llsc: u64 = 0
+    let at: u64 = 0
+    let n = buf.len()
+    while at + 4 <= n {
+        let w = buf.word(at)
+        if is_lse_atomic(w) { lse += 1 }
+        if is_llsc_atomic(w) { llsc += 1 }
+        at += 4
+    }
+    AtomicScan { handled: handled, lse: lse, llsc: llsc }
+}
+
+test "mem: atomic RMW uses LSE only when the host has it, else LL/SC" {
+    provide { lysis.ffi.Libc } {
+        let has = lysis.ffi.Libc.lysis_host_has_lse() != 0
+        let rax: lysis.isa.x86.Operand = .Reg(lysis.isa.x86.XReg.Rax)
+        let none: lysis.isa.x86.Operand = .None
+        let m8 = mk_mem_rdi(0, 8)
+        let m4 = mk_mem_rdi(0, 4)
+        let ops8: [lysis.isa.x86.Operand; 4] = [.Mem(m8), rax, none, none]
+        let ops4: [lysis.isa.x86.Operand; 4] = [.Mem(m4), rax, none, none]
+        let cases: [lysis.ir.Insn; 12] = [
+            mk_insn(.Xchg, ops8, 8, 0, false, 0x1000),
+            mk_insn(.Cmpxchg, ops8, 8, 0, false, 0x1000),
+            mk_insn(.Xadd, ops8, 8, 0, false, 0x1000),
+            mk_insn(.Add, ops8, 8, 0, true, 0x1000),
+            mk_insn(.Sub, ops8, 8, 0, true, 0x1000),
+            mk_insn(.And, ops8, 8, 0, true, 0x1000),
+            mk_insn(.Or, ops8, 8, 0, true, 0x1000),
+            mk_insn(.Xor, ops8, 8, 0, true, 0x1000),
+            mk_insn(.Xchg, ops4, 4, 0, false, 0x1000),
+            mk_insn(.Cmpxchg, ops4, 4, 0, false, 0x1000),
+            mk_insn(.Xadd, ops4, 4, 0, false, 0x1000),
+            mk_insn(.Add, ops4, 4, 0, true, 0x1000),
+        ]
+        for i in 0..12 {
+            let s = scan_atomic(cases[i])
+            assert s.handled
+            if has {
+                assert s.lse > 0
+                assert s.llsc == 0
+            } else {
+                assert s.lse == 0
+                assert s.llsc > 0
+            }
+        }
+    }
+}
