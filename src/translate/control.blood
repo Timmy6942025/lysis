@@ -194,6 +194,7 @@ priv fn emit_loop(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, us
         lysis.emit.arm64.sub_imm_w(mut b, rcx, rcx, 1)
         lysis.emit.arm64.cmp_imm_w(mut b, rcx, 0)
     }
+    lysis.emit.arm64.str_x(mut b, rcx, rx(28), lysis.runtime.W_RCX * 8)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
@@ -237,6 +238,7 @@ priv fn emit_loop_cc(
         lysis.emit.arm64.sub_imm_w(mut b, rcx, rcx, 1)
         lysis.emit.arm64.cmp_imm_w(mut b, rcx, 0)
     }
+    lysis.emit.arm64.str_x(mut b, rcx, rx(28), lysis.runtime.W_RCX * 8)
     lysis.emit.arm64.csel_w(mut b, x16, zr, x16, lysis.isa.arm64.Cond.Eq)
     lysis.emit.arm64.cmp_imm_w(mut b, x16, 0)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
@@ -361,6 +363,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                     let target = (fall.to_i64() + rel).to_u64()
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+                    lysis.emit.arm64.str_x(mut b, x4, rx(28), lysis.runtime.W_RSP * 8)
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
                     emit_chain_exit(mut b, mut st, lysis.ir.EndKind.Call(target, fall))
                     true
@@ -368,6 +371,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                 .Reg(rs) => {
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+                    lysis.emit.arm64.str_x(mut b, x4, rx(28), lysis.runtime.W_RSP * 8)
                     lysis.emit.arm64.mov_reg_x(mut b, x16, greg(rs))
                     emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
                     true
@@ -375,6 +379,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                 .Mem(m) => {
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
+                    lysis.emit.arm64.str_x(mut b, x4, rx(28), lysis.runtime.W_RSP * 8)
                     lysis.translate.mem.emit_load(mut b, m, insn.rip, insn.len, x16, 8, false)
                     emit_chain_exit(mut b, mut st, lysis.ir.EndKind.IndirectCall)
                     true
@@ -393,6 +398,7 @@ pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
                     lysis.emit.arm64.add_reg_x(mut b, x4, x4, x17)
                 }
             }
+            lysis.emit.arm64.str_x(mut b, x4, rx(28), lysis.runtime.W_RSP * 8)
             emit_chain_exit(mut b, mut st, lysis.ir.EndKind.Ret)
             true
         }

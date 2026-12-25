@@ -56,6 +56,7 @@ pub struct TrState {
     // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
     pub win_abi: bool = false
     pub vec_touched: bool = false
+    pub gpr_dirty: u64 = 0
     pub has_lit: bool = false
     pub lit_site: u64 = 0
     pub lit_val: u64 = 0
@@ -74,6 +75,78 @@ priv fn insn_uses_vec(n: lysis.ir.Insn) -> bool {
         k += 1
     }
     false
+}
+
+priv fn track_gpr_writes(mut st: TrState, n: lysis.ir.Insn) {
+    match n.op {
+        .Cmp | .Test | .Jcc | .Jmp | .Jrcxz | .Jecxz | .Nop | .Endbr64 | .Pause => {}
+        .Mov | .Movabs | .Movzx | .Movsx | .Movsxd | .Lea | .Add | .Adc | .Sub | .Sbb
+        | .And | .Or | .Xor | .Inc | .Dec | .Neg | .Not | .Shl | .Sal | .Shr | .Sar
+        | .Shld | .Shrd | .Ror | .Rol | .Rcl | .Rcr | .Cmov | .Setcc | .Bswap => {
+            match n.ops[0] {
+                .Reg(r) => { st.gpr_dirty |= (1u64 << r.code()) }
+                .Mem(_) | .Xmm(_) | .Ymm(_) | .Zmm(_) | .K(_) | .Mm(_) | .X87(_) => {}
+                _ => { st.gpr_dirty = 0xFFFF }
+            }
+        }
+        .Push | .Pop | .Pushf | .Popf => {
+            st.gpr_dirty |= (1u64 << 4)
+            match n.ops[0] {
+                .Reg(r) => { st.gpr_dirty |= (1u64 << r.code()) }
+                _ => {}
+            }
+        }
+        .Leave => { st.gpr_dirty |= (1u64 << 4) | (1u64 << 5) }
+        .Call | .Ret | .Loop | .Loope | .Loopne | .Syscall => {
+            st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 4)
+        }
+        .Hlt => {}
+        .Movs | .Stos | .Lods | .Scas | .Cmps => {
+            st.gpr_dirty |= (1u64 << 1) | (1u64 << 6) | (1u64 << 7)
+        }
+        .Cpuid | .Rdtsc | .Rdtscp => {
+            st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 2) | (1u64 << 3)
+        }
+        _ => {
+            if insn_uses_vec(n) {
+                match n.ops[0] {
+                    .Reg(r) => { st.gpr_dirty |= (1u64 << r.code()) }
+                    _ => {}
+                }
+            } else {
+                st.gpr_dirty = 0xFFFF
+            }
+        }
+    }
+}
+
+priv fn flush_gpr_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
+    let m = st.gpr_dirty
+    if m == 0 {
+        return
+    }
+    st.gpr_dirty = 0
+    if m == 0xFFFF {
+        let gi: u64 = 0
+        while gi < 16 {
+            lysis.emit.arm64.stp_x(mut b, rx(gi), rx(gi + 1), rx(28), (gi * 8).to_i64())
+            gi += 2
+        }
+        return
+    }
+    let i: u64 = 0
+    while i < 16 {
+        if ((m >> i) & 1) != 0 {
+            lysis.emit.arm64.str_x(mut b, rx(i), rx(28), (i * 8))
+        }
+        i += 1
+    }
+}
+
+priv fn is_gpr_term(op: lysis.ir.OpKind) -> bool {
+    op == .Jmp || op == .Jcc || op == .Call || op == .Ret || op == .Jrcxz
+    || op == .Jecxz || op == .Loop || op == .Loope || op == .Loopne
+    || op == .Hlt || op == .Syscall
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -121,15 +194,21 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
             if count == 0 {
                 return BlockResult.Err(.NoTerminator)
             }
+            flush_gpr_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else if off > 0 && buf.remaining() < 2048 {
+            flush_gpr_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else {
         let sub = code[off..code.len()]
         match lysis.decode.decode_one(sub, rip + off) {
             .Ok(insn) => {
+                track_gpr_writes(mut st, insn)
+                if is_gpr_term(insn.op) {
+                    flush_gpr_dirty(mut buf, mut st)
+                }
                 let kill = match insn.op {
                     .Add | .Sub | .And | .Or | .Xor | .Cmp | .Test => !insn.prefix.lock
                     .Inc | .Dec => st.nzcv_valid && !insn.prefix.lock
@@ -237,6 +316,9 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     }
                     if !reads_only { st.rax_known = false }
                 }
+                if (insn.op == .Syscall || insn.op == .Call) && !st.terminated {
+                    st.gpr_dirty = 0xFFFF
+                }
                 if !st.fl_pending {
                     let preserves = match insn.op {
                         .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Jmp | .Jcc
@@ -258,6 +340,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                         if count == 0 {
                             return BlockResult.Err(.Decode(e))
                         }
+                        flush_gpr_dirty(mut buf, mut st)
                         emit_fallthrough(mut buf, mut st, rip + off)
                     }
                     _ => { return BlockResult.Err(.Decode(e)) }
@@ -288,11 +371,6 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     let vimm = ((vdelta >> 2) & 0x7FFFF).to_u32()
     let vw = buf.word(vskip)
     buf.set_word(vskip, (vw & 0xFF00_001F) | (vimm << 5))
-    let gi: u64 = 0
-    while gi < 16 {
-        lysis.emit.arm64.stp_x(mut buf, rx(gi), rx(gi + 1), rx(28), (gi * 8).to_i64())
-        gi += 2
-    }
     if !st.win_abi { lysis.emit.arm64.str_x(mut buf, rx(23), rx(28), lysis.runtime.OFF_CHAIN_BUDGET) }
     lysis.emit.arm64.mrs_nzcv(mut buf, rx(17))
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
