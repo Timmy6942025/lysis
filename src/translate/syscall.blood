@@ -56,12 +56,16 @@ priv fn emit_dyn_inline(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: 
     }
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     lysis.emit.arm64.mov_reg_x(mut b, armr(20), armr(30))
-    lysis.translate.sse.emit_v_epilogue(mut b)
+    if st.vec_touched {
+        lysis.translate.sse.emit_v_epilogue(mut b)
+    }
     lysis.emit.arm64.mov_reg_x(mut b, armr(0), x28)
     lysis.emit.arm64.mov_imm_x(mut b, armr(16), arm)
     lysis.emit.arm64.blr(mut b, armr(16))
     lysis.emit.arm64.mov_reg_x(mut b, armr(30), armr(20))
-    lysis.translate.sse.emit_v_prologue(mut b)
+    if st.vec_needed {
+        lysis.translate.sse.emit_v_prologue(mut b)
+    }
     let i: u64 = 0
     while i < 16 {
         lysis.emit.arm64.ldp_x(mut b, armr(i), armr(i + 1), x28, (i * 8).to_i64())
