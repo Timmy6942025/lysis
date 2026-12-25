@@ -40,6 +40,10 @@ def ret_conv(ty, expr):
         return f"{expr}.to_i64().to_u64()"
     if ty == "i64":
         return f"{expr}.to_u64()"
+    if ty == "f32":
+        return f"{expr}.to_bits().to_u64()"
+    if ty == "f64":
+        return f"{expr}.to_bits()"
     raise SystemExit(f"unsupported return type {ty}")
 
 
@@ -178,19 +182,28 @@ def main():
     lines.append("}")
     lines.append("")
     lines.append("/// Dispatch API `id` with MS x64 integer arguments `a[0..16]` (already marshalled from")
-    lines.append("/// guest RCX/RDX/R8/R9 + stack by the runner). Returns the value for guest RAX.")
-    lines.append("pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {")
+    lines.append("/// guest RCX/RDX/R8/R9 + stack by the runner) and float arguments `xmm[0..4]`")
+    lines.append("/// (XMM0..XMM3 low lanes). Returns the value for guest RAX; float returns are also")
+    lines.append("/// written to XMM0 by the runner.")
+    lines.append("pub fn api_call(id: u64, mut st: WinState, a: [u64; 16], xmm: [u64; 4]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {")
     lines.append(f"    if id >= API_REAL_COUNT {{ return stub_call(id - API_REAL_COUNT, mut st, a) }}")
     lines.append("    match id {")
     for idx, (name, fn, params, ret) in enumerate(entries):
         call_args = []
-        ai = 0
+        pos = 0
         for mode, pname, ty in params:
             if ty == "WinState":
                 call_args.append("mut st" if mode == "mut" else "st")
+                continue
+            # MS x64 ABI: argument position i goes in XMMi for floats and GPR[i]
+            # (RCX/RDX/R8/R9) for integers, independently of the other kind.
+            if ty == "f32":
+                call_args.append(f"std.f32.from_bits(xmm[{pos}].to_u32())")
+            elif ty == "f64":
+                call_args.append(f"std.f64.from_bits(xmm[{pos}])")
             else:
-                call_args.append(scalar_conv(ty, f"a[{ai}]"))
-                ai += 1
+                call_args.append(scalar_conv(ty, f"a[{pos}]"))
+            pos += 1
         plain = "api_" + fn[4:] if fn.startswith("exp_") else fn
         call = f"{plain}({', '.join(call_args)})"
         out = ret_conv(ret, call)

@@ -2,11 +2,11 @@
 /// `tools/win/gen_registry.py`; do not edit by hand.
 namespace lysis.win32
 
-pub const API_COUNT: u64 = 710
-pub const API_REAL_COUNT: u64 = 615
+pub const API_COUNT: u64 = 757
+pub const API_REAL_COUNT: u64 = 662
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 710] = [
+const IMPORT_NAMES: [str; 757] = [
     "init"
     "set_main"
     "set_args"
@@ -622,6 +622,53 @@ const IMPORT_NAMES: [str; 710] = [
     "SendInput"
     "keybd_event"
     "mouse_event"
+    "timeGetTime"
+    "joyGetDevCapsA"
+    "joyGetPosEx"
+    "waveOutOpen"
+    "waveOutClose"
+    "waveOutPrepareHeader"
+    "waveOutWrite"
+    "waveOutReset"
+    "waveOutUnprepareHeader"
+    "CreateDirectoryA"
+    "GetThreadId"
+    "GetUserDefaultUILanguage"
+    "InitOnceExecuteOnce"
+    "IsDBCSLeadByte"
+    "RtlRestoreContext"
+    "TryAcquireSRWLockExclusive"
+    "GetMonitorInfoA"
+    "MessageBoxA"
+    "GetSystemMetrics"
+    "__p__acmdln"
+    "_assert"
+    "fgetc"
+    "strcat"
+    "strnlen"
+    "wcsnlen"
+    "rand"
+    "srand"
+    "sinf"
+    "cosf"
+    "tanf"
+    "asinf"
+    "acosf"
+    "atan2f"
+    "sqrtf"
+    "sin"
+    "cos"
+    "tan"
+    "asin"
+    "acos"
+    "atan2"
+    "exp"
+    "exp2"
+    "log"
+    "pow"
+    "floor"
+    "sqrt"
+    "frexp"
     "GetEnvironmentVariableA"
     "SetCurrentDirectoryW"
     "FindClose"
@@ -719,7 +766,7 @@ const IMPORT_NAMES: [str; 710] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 710] = [
+const EXPORT_SYMBOLS: [str; 757] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"
@@ -1335,6 +1382,53 @@ const EXPORT_SYMBOLS: [str; 710] = [
     "lysis_win_SendInput"
     "lysis_win_keybd_event"
     "lysis_win_mouse_event"
+    "lysis_win_timeGetTime"
+    "lysis_win_joyGetDevCapsA"
+    "lysis_win_joyGetPosEx"
+    "lysis_win_waveOutOpen"
+    "lysis_win_waveOutClose"
+    "lysis_win_waveOutPrepareHeader"
+    "lysis_win_waveOutWrite"
+    "lysis_win_waveOutReset"
+    "lysis_win_waveOutUnprepareHeader"
+    "CreateDirectoryA"
+    "GetThreadId"
+    "GetUserDefaultUILanguage"
+    "lysis_win_InitOnceExecuteOnce"
+    "IsDBCSLeadByte"
+    "RtlRestoreContext"
+    "TryAcquireSRWLockExclusive"
+    "GetMonitorInfoA"
+    "lysis_win_MessageBoxA"
+    "GetSystemMetrics"
+    "__p__acmdln"
+    "_assert"
+    "lysis_win_fgetc"
+    "lysis_win_strcat"
+    "lysis_win_strnlen"
+    "lysis_win_wcsnlen"
+    "lysis_win_rand"
+    "lysis_win_srand"
+    "lysis_win_sinf"
+    "lysis_win_cosf"
+    "lysis_win_tanf"
+    "lysis_win_asinf"
+    "lysis_win_acosf"
+    "lysis_win_atan2f"
+    "lysis_win_sqrtf"
+    "lysis_win_sin"
+    "lysis_win_cos"
+    "lysis_win_tan"
+    "lysis_win_asin"
+    "lysis_win_acos"
+    "lysis_win_atan2"
+    "lysis_win_exp"
+    "lysis_win_exp2"
+    "lysis_win_log"
+    "lysis_win_pow"
+    "lysis_win_floor"
+    "lysis_win_sqrt"
+    "lysis_win_frexp"
     "stub_GetEnvironmentVariableA"
     "stub_SetCurrentDirectoryW"
     "stub_FindClose"
@@ -1603,8 +1697,10 @@ pub fn resolve_api_trampoline(tramp_base: u64, name: str) -> Option<u64> {
 }
 
 /// Dispatch API `id` with MS x64 integer arguments `a[0..16]` (already marshalled from
-/// guest RCX/RDX/R8/R9 + stack by the runner). Returns the value for guest RAX.
-pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+/// guest RCX/RDX/R8/R9 + stack by the runner) and float arguments `xmm[0..4]`
+/// (XMM0..XMM3 low lanes). Returns the value for guest RAX; float returns are also
+/// written to XMM0 by the runner.
+pub fn api_call(id: u64, mut st: WinState, a: [u64; 16], xmm: [u64; 4]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
     if id >= API_REAL_COUNT { return stub_call(id - API_REAL_COUNT, mut st, a) }
     match id {
         0 => api_init(mut st).to_u64()
@@ -1922,7 +2018,7 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ff
         312 => api_dx_64(a[0].to_u32())
         313 => api_dx_65(st)
         314 => api_dx_66(st)
-        315 => api_dx_67(a[0])
+        315 => api_dx_67(st, a[0])
         316 => api_dx_68(a[0].to_u32(), a[1])
         317 => api_dx_69(a[0].to_u32()).to_u64()
         318 => api_dx_70(a[0].to_u32()).to_u64()
@@ -1939,9 +2035,9 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ff
         329 => api_dx_81(a[0], a[1], a[2], a[3])
         330 => api_dx_82(mut st, a[0], a[1])
         331 => { api_dx_83(mut st, a[0]); 0 }
-        332 => api_dx_84(a[0], a[1])
-        333 => api_dx_85(a[0], a[1])
-        334 => api_dx_86(a[0], a[1])
+        332 => api_dx_84(std.f32.from_bits(xmm[0].to_u32()), std.f32.from_bits(xmm[1].to_u32())).to_bits().to_u64()
+        333 => api_dx_85(std.f32.from_bits(xmm[0].to_u32()), std.f32.from_bits(xmm[1].to_u32())).to_bits().to_u64()
+        334 => api_dx_86(std.f32.from_bits(xmm[0].to_u32()), std.f32.from_bits(xmm[1].to_u32())).to_bits().to_u64()
         335 => api_dx_87(a[0], a[1])
         336 => api_dx_88(a[0], a[1].to_u32())
         337 => api_dx_89(a[0], a[1], a[2], a[3])
@@ -2222,6 +2318,53 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ff
         612 => api_send_input(st, a[0].to_u32(), a[1], a[2].to_i32()).to_u64()
         613 => api_keybd_event(st, a[0].to_u8(), a[1].to_u8(), a[2].to_u32(), a[3]).to_u64()
         614 => api_mouse_event(st, a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3].to_u32(), a[4]).to_u64()
+        615 => api_time_get_time(st).to_u64()
+        616 => api_joy_get_dev_caps_a(st, a[0].to_u32(), a[1], a[2].to_u32()).to_u64()
+        617 => api_joy_get_pos_ex(st, a[0].to_u32(), a[1]).to_u64()
+        618 => api_wave_out_open(st, a[0], a[1].to_u32(), a[2], a[3], a[4], a[5].to_u32()).to_u64()
+        619 => api_wave_out_close(st, a[0]).to_u64()
+        620 => api_wave_out_prepare_header(st, a[0], a[1], a[2].to_u32()).to_u64()
+        621 => api_wave_out_write(st, a[0], a[1], a[2].to_u32()).to_u64()
+        622 => api_wave_out_reset(st, a[0]).to_u64()
+        623 => api_wave_out_unprepare_header(st, a[0], a[1], a[2].to_u32()).to_u64()
+        624 => api_create_directory_a(st, a[0], a[1]).to_u64()
+        625 => api_get_thread_id(st, a[0]).to_u64()
+        626 => api_get_user_default_ui_language(st).to_u64()
+        627 => api_init_once_execute_once(mut st, a[0], a[1], a[2], a[3]).to_u64()
+        628 => api_is_dbcs_lead_byte(st, a[0].to_u32()).to_i64().to_u64()
+        629 => api_rtl_restore_context(st, a[0], a[1]).to_u64()
+        630 => api_try_acquire_srw_lock_exclusive_api(st, a[0]).to_u64()
+        631 => api_get_monitor_info_a(mut st, a[0], a[1]).to_u64()
+        632 => api_message_box_a(st, a[0], a[1], a[2], a[3].to_u32()).to_i64().to_u64()
+        633 => api_get_system_metrics(st, a[0].to_i32()).to_i64().to_u64()
+        634 => api_crt_p_acmdln(mut st)
+        635 => { api_crt_assert(mut st, a[0], a[1], a[2].to_u32()); 0 }
+        636 => api_crt_fgetc(a[0]).to_i64().to_u64()
+        637 => api_crt_strcat(a[0], a[1])
+        638 => api_crt_strnlen(a[0], a[1])
+        639 => api_crt_wcsnlen(a[0], a[1])
+        640 => api_crt_rand(st).to_i64().to_u64()
+        641 => { api_crt_srand(st, a[0].to_u32()); 0 }
+        642 => api_crt_sinf(std.f32.from_bits(xmm[0].to_u32())).to_bits().to_u64()
+        643 => api_crt_cosf(std.f32.from_bits(xmm[0].to_u32())).to_bits().to_u64()
+        644 => api_crt_tanf(std.f32.from_bits(xmm[0].to_u32())).to_bits().to_u64()
+        645 => api_crt_asinf(std.f32.from_bits(xmm[0].to_u32())).to_bits().to_u64()
+        646 => api_crt_acosf(std.f32.from_bits(xmm[0].to_u32())).to_bits().to_u64()
+        647 => api_crt_atan2f(std.f32.from_bits(xmm[0].to_u32()), std.f32.from_bits(xmm[1].to_u32())).to_bits().to_u64()
+        648 => api_crt_sqrtf(std.f32.from_bits(xmm[0].to_u32())).to_bits().to_u64()
+        649 => api_crt_sin(std.f64.from_bits(xmm[0])).to_bits()
+        650 => api_crt_cos(std.f64.from_bits(xmm[0])).to_bits()
+        651 => api_crt_tan(std.f64.from_bits(xmm[0])).to_bits()
+        652 => api_crt_asin(std.f64.from_bits(xmm[0])).to_bits()
+        653 => api_crt_acos(std.f64.from_bits(xmm[0])).to_bits()
+        654 => api_crt_atan2(std.f64.from_bits(xmm[0]), std.f64.from_bits(xmm[1])).to_bits()
+        655 => api_crt_exp(std.f64.from_bits(xmm[0])).to_bits()
+        656 => api_crt_exp2(std.f64.from_bits(xmm[0])).to_bits()
+        657 => api_crt_log(std.f64.from_bits(xmm[0])).to_bits()
+        658 => api_crt_pow(std.f64.from_bits(xmm[0]), std.f64.from_bits(xmm[1])).to_bits()
+        659 => api_crt_floor(std.f64.from_bits(xmm[0])).to_bits()
+        660 => api_crt_sqrt(std.f64.from_bits(xmm[0])).to_bits()
+        661 => api_crt_frexp(std.f64.from_bits(xmm[0]), a[1]).to_bits()
         _ => 0
     }
 }

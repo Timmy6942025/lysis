@@ -13,7 +13,7 @@ pub const MAX_VEH: u64 = 8
 pub const MAX_ONEXIT: u64 = 32
 pub const MAX_THREADS: u64 = 64
 
-pub const HEAP_ARENA_BYTES: u64 = 16 * 1024 * 1024
+pub const HEAP_ARENA_BYTES: u64 = 256 * 1024 * 1024
 pub const SCRATCH_BYTES: u64 = 2 * 1024 * 1024
 
 pub const HEAP_MAGIC: u64 = 0x4C59_5349_5348_5031
@@ -148,6 +148,7 @@ pub struct WinState {
     heap_next: u64
     heap_end: u64
     heap_wa: u64
+    heap_free: u64
     last_error: u32
     next_handle: u32
     next_tid: u32
@@ -222,6 +223,7 @@ pub struct WinState {
     nt_handle: u64
     cur_slot: u64
     guest_call: u32
+    trace: u32
     call_target: u64
     call_ret: u64
     call_rsp: u64
@@ -239,6 +241,7 @@ pub fn empty_state() -> WinState {
         heap_next: 0,
         heap_end: 0,
         heap_wa: 0,
+        heap_free: 0,
         last_error: 0,
         next_handle: 4,
         next_tid: 1001,
@@ -313,6 +316,7 @@ pub fn empty_state() -> WinState {
         nt_handle: 0,
         cur_slot: 0,
         guest_call: 0,
+        trace: 0,
         call_target: 0,
         call_ret: 0,
         call_rsp: 0,
@@ -336,6 +340,7 @@ pub fn init_state(st: WinState) -> WinState needs { lysis.ffi.HostMem } {
     s.heap_next = base + 16
     s.heap_end = end
     s.heap_wa = base + 16
+    s.heap_free = 0
     s.scratch = scratch
     s.scratch_len = SCRATCH_BYTES
     s.scratch_used = 0

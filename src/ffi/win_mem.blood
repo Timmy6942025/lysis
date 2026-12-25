@@ -36,6 +36,8 @@ extern service WinMem {
     fn close(fd: i32) -> i32 = "lysis_wm_close"
     fn lseek(fd: i32, off: i64, whence: i32) -> i64 = "lysis_wm_lseek"
     fn file_size(fd: i32) -> i64 = "lysis_wm_file_size"
+    fn mkdir(path: u64) -> i32 = "lysis_wm_mkdir"
+    fn getenv(name: u64) -> u64 = "lysis_wm_getenv"
     // Win32 input / message queue (host side in src/ffi/gfx_metal.c).
     fn pump() -> u32 = "lysis_wm_pump"
     fn event_count() -> u32 = "lysis_wm_event_count"

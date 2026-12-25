@@ -11,6 +11,9 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <sys/stat.h>
 
 uint8_t lysis_wm_load8(uint64_t a) { uint8_t v; memcpy(&v, (const void *)a, 1); return v; }
 uint16_t lysis_wm_load16(uint64_t a) { uint16_t v; memcpy(&v, (const void *)a, 2); return v; }
@@ -57,7 +60,14 @@ uint64_t lysis_wm_thread_id(void) {
 }
 
 // Host file I/O. `flags` uses our own translation: bit0 read, bit1 write, bit2 create,
-// bit3 truncate, bit4 append.
+// bit3 truncate, bit4 append. Windows-style backslash separators are accepted.
+static const char *wm_path(uint64_t path, char *buf, size_t cap) {
+    const char *in = (const char *)path;
+    size_t i = 0;
+    while (in[i] && i + 1 < cap) { buf[i] = in[i] == '\\' ? '/' : in[i]; i++; }
+    buf[i] = 0;
+    return buf;
+}
 int32_t lysis_wm_open(uint64_t path, int32_t flags) {
     int f = 0;
     if (flags & 1) f |= O_RDONLY;
@@ -65,16 +75,45 @@ int32_t lysis_wm_open(uint64_t path, int32_t flags) {
     if (flags & 4) f |= O_CREAT;
     if (flags & 8) f |= O_TRUNC;
     if (flags & 16) f |= O_APPEND;
-    return (int32_t)open((const char *)path, f, 0644);
+    char buf[1024];
+    return (int32_t)open(wm_path(path, buf, sizeof(buf)), f, 0644);
 }
 int64_t lysis_wm_read(int32_t fd, uint64_t buf, uint64_t n) { return (int64_t)read(fd, (void *)buf, (size_t)n); }
 int64_t lysis_wm_write(int32_t fd, uint64_t buf, uint64_t n) { return (int64_t)write(fd, (const void *)buf, (size_t)n); }
 int32_t lysis_wm_close(int32_t fd) { return (int32_t)close(fd); }
 int64_t lysis_wm_lseek(int32_t fd, int64_t off, int32_t whence) { return (int64_t)lseek(fd, (off_t)off, whence); }
-int32_t lysis_wm_open_raw(uint64_t path) { return (int32_t)open((const char *)path, O_RDONLY, 0); }
+int32_t lysis_wm_open_raw(uint64_t path) { char buf[1024]; return (int32_t)open(wm_path(path, buf, sizeof(buf)), O_RDONLY, 0); }
 int64_t lysis_wm_file_size(int32_t fd) {
     off_t cur = lseek(fd, 0, SEEK_CUR);
     off_t end = lseek(fd, 0, SEEK_END);
     lseek(fd, cur, SEEK_SET);
     return (int64_t)end;
+}
+
+int32_t lysis_wm_mkdir(uint64_t path) {
+    if (!path) return 0;
+    char buf[1024];
+    wm_path(path, buf, sizeof(buf));
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        mkdir(buf, 0755);
+        *p = '/';
+    }
+    if (mkdir(buf, 0755) == 0) return 1;
+    return errno == EEXIST ? 1 : 0;
+}
+
+uint64_t lysis_wm_getenv(uint64_t name) {
+    if (!name) return 0;
+    const char *v = getenv((const char *)name);
+    if (v) return (uint64_t)(uintptr_t)v;
+    if (strcmp((const char *)name, "APPDATA") == 0) {
+        static char buf[512];
+        const char *home = getenv("HOME");
+        if (!home) home = "/tmp";
+        snprintf(buf, sizeof(buf), "%s/.lysis-appdata", home);
+        return (uint64_t)(uintptr_t)buf;
+    }
+    return 0;
 }
