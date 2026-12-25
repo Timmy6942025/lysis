@@ -914,6 +914,44 @@ test "tier-2 match3 idiom matches tier-1 on bound exit" {
     }
 }
 
+// entry jmp body; header: cmp ecx,0; je done; body: add eax,ecx; sub ecx,1; jne header; done: ret
+priv const ROT_LOOP: [u8; 22] = [0x31, 0xC0, 0xB9, 0x0A, 0x00, 0x00, 0x00, 0xEB, 0x05, 0x83, 0xF9, 0x00, 0x74, 0x07, 0x01, 0xC8, 0x83, 0xE9, 0x01, 0x75, 0xF4, 0xC3]
+
+test "loop header rotation places the header ahead of its fallthrough body" {
+    let c = lysis.opt.ir.Cfg.new()
+    let ok = lysis.opt.cfg.build_fn(ROT_LOOP, 0x1000, mut c)
+    assert ok
+    assert c.has_loop
+    let entry: u64 = 0
+    let body: u64 = 0
+    let header: u64 = 0
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < c.nblocks {
+        if c.blocks[i].guest_rip == 0x1000 { entry = i }
+        if c.blocks[i].guest_rip == 0x100E { body = i }
+        if c.blocks[i].guest_rip == 0x1009 { header = i }
+        if c.blocks[i].guest_rip == 0x1015 { done = i }
+        i += 1
+    }
+    assert c.blocks[header].is_header
+    assert c.blocks[header].nsucc == 2
+    assert c.blocks[header].succ[1] == body
+    assert c.blocks[body].in_loop
+    // DFS order from compile_fn: the entry jumps into the body, so the body and exit
+    // are visited before the header is popped from the stack.
+    let ord: [u64; 96] = [0; 96]
+    ord[0] = entry
+    ord[1] = body
+    ord[2] = done
+    ord[3] = header
+    lysis.opt.codegen.rotate_loop_headers(mut c, mut ord, 4)
+    assert ord[0] == entry
+    assert ord[1] == header
+    assert ord[2] == body
+    assert ord[3] == done
+}
+
 test "function-level match3 hoists the bound and folds the bases" {
     let code: [u8] = [76,141,107,2,76,141,122,2,77,49,210,77,49,246,77,49,228,75,141,60,34,72,129,255,255,255,7,0,119,102,67,15,182,124,37,254,67,58,124,39,254,117,89,77,141,116,36,1,75,141,60,20,72,255,199,72,129,255,255,255,7,0,119,71,67,15,182,124,37,255,67,58,124,39,255,117,58,77,141,116,36,2,75,141,60,20,72,131,199,2,72,129,255,255,255,7,0,119,36,67,15,182,124,37,0,67,58,60,39,117,24,73,131,196,3,73,129,252,255,0,0,0,117,149,65,190,255,0,0,0,235,3,77,137,230,76,137,240,195]
     let buf = lysis.emit.CodeBuf.new()
