@@ -1421,7 +1421,7 @@ priv fn xmm_defs(n: lysis.ir.Insn, r: u64) -> bool {
     n.nops >= 1 && xmm_of(n.ops[0]) == r
 }
 
-priv fn compute_xmm_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
+pub fn compute_xmm_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
     let live_in: [u64; 96] = [0; 96]
     let live_out: [u64; 96] = [0; 96]
     let use: [u64; 96] = [0; 96]
@@ -1468,7 +1468,7 @@ priv fn compute_xmm_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
     live_out
 }
 
-priv fn xmm_live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 96], b: u64, idx: u64, r: u64) -> bool {
+pub fn xmm_live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 96], b: u64, idx: u64, r: u64) -> bool {
     let live = ((live_out[b] >> r) & 1) != 0
     let cnt = cfg.blocks[b].count
     let k = cnt
@@ -1550,15 +1550,17 @@ priv fn fuse_mulld(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                         let nn = i1.insn
                         nn.op = .Pmulld
                         cfg.blocks[b].insns[i].insn = nn
-                        cfg.blocks[b].insns[i + 1].removed = true
+                        let addn = i7
+                        if b_r <= 15 {
+                            addn.insn.ops[1] = .Xmm(lysis.isa.x86.Xmm(b_r))
+                        }
+                        cfg.blocks[b].insns[i + 1] = addn
                         cfg.blocks[b].insns[i + 2].removed = true
                         cfg.blocks[b].insns[i + 3].removed = true
                         cfg.blocks[b].insns[i + 4].removed = true
                         cfg.blocks[b].insns[i + 5].removed = true
                         cfg.blocks[b].insns[i + 6].removed = true
-                        if b_r <= 15 {
-                            cfg.blocks[b].insns[i + 7].insn.ops[1] = .Xmm(lysis.isa.x86.Xmm(b_r))
-                        }
+                        cfg.blocks[b].insns[i + 7].removed = true
                         stats.fused += 1
                         i += 8
                         continue
