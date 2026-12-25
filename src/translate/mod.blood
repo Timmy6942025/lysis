@@ -53,6 +53,7 @@ pub struct TrState {
     // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
     pub win_abi: bool = false
     pub vec_touched: bool = false
+    pub vec_needed: bool = false
     pub gpr_dirty: u64 = 0
     pub has_lit: bool = false
     pub lit_site: u64 = 0
@@ -167,7 +168,7 @@ priv fn rx(i: u64) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.r(i)
 }
 
-priv fn block_needs_vec(code: [u8], rip: u64) -> bool {
+priv fn block_needs_vec(code: [u8], rip: u64) -> bool needs { lysis.ffi.Libc } {
     let off: u64 = 0
     while off < code.len() {
         let sub = code[off..code.len()]
@@ -177,13 +178,20 @@ priv fn block_needs_vec(code: [u8], rip: u64) -> bool {
                     return true
                 }
                 let op = insn.op
-                if op == .Call || op == .Syscall || op == .Ret {
-                    return true
+                let cont = op == .Syscall
+                if op == .Call {
+                    match insn.ops[0] {
+                        .Rel(rel) => {
+                            let fall = insn.rip + insn.len.to_u64()
+                            let target = (fall.to_i64() + rel).to_u64()
+                            if lysis.ffi.Libc.lysis_dyn_thunk_for_guest(target) != 0 {
+                                cont = true
+                            }
+                        }
+                        _ => {}
+                    }
                 }
-                if op == .Jmp {
-                    return true
-                }
-                if is_gpr_term(op) {
+                if !cont && is_gpr_term(op) {
                     return false
                 }
                 off += insn.len.to_u64()
@@ -223,9 +231,11 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     emit_prologue(mut buf, win_abi)
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
-    if block_needs_vec(code, rip) {
+    let needs_vec = block_needs_vec(code, rip)
+    if needs_vec {
         lysis.translate.sse.emit_v_prologue(mut buf)
     }
+    st.vec_needed = needs_vec
     let off: u64 = 0
     let count: u64 = 0
     while !st.terminated {
