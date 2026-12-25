@@ -620,14 +620,18 @@ test "control: direct chaining patches the exit B to the next block host PC" {
             tc_epilogue(mut b1)
             lysis.emit.arm64.b_patch(mut b1, st.exit_at, epi1)
             let off2 = b1.len()
-            // Patch the exit slot to branch straight into block 2 (no epilogue/run loop).
-            lysis.emit.arm64.b_patch(mut b1, st.exit_at, off2 + 76)
             let code2: [u8] = [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]
             let b2 = lysis.emit.CodeBuf.new()
+            let body2: u64 = 0
             match lysis.translate.translate_block(code2, 0x1004, mut b2) {
-                .Ok(blk) => assert blk.end is .Ret
+                .Ok(blk) => {
+                    assert blk.end is .Ret
+                    body2 = blk.body_at.to_u64()
+                }
                 .Err(e) => assert false
             }
+            // Patch the exit slot to branch straight into block 2 (no epilogue/run loop).
+            lysis.emit.arm64.b_patch(mut b1, st.exit_at, off2 + body2)
             lysis.runtime.write_code_buf(regv, 0, b1)
             lysis.runtime.write_code_buf(regv, off2, b2)
             let cpu = lysis.runtime.Cpu.new()
