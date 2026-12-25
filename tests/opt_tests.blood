@@ -832,3 +832,76 @@ test "function CFG over the block cap keeps the lowest blocks and closes the loo
     }
     assert back
 }
+
+// 3x-unrolled byte-compare loop with per-byte bound checks: the Tier-2 matcher
+// rewrites it with a hoisted limit and folded base displacements. The mismatch
+// and small-bound cases exercise the two exit styles.
+test "tier-2 match3 idiom matches tier-1 on mismatch exit" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [76,141,107,2,76,141,122,2,77,49,210,77,49,246,77,49,228,75,141,60,34,72,129,255,255,255,7,0,119,102,67,15,182,124,37,254,67,58,124,39,254,117,89,77,141,116,36,1,75,141,60,20,72,255,199,72,129,255,255,255,7,0,119,71,67,15,182,124,37,255,67,58,124,39,255,117,58,77,141,116,36,2,75,141,60,20,72,131,199,2,72,129,255,255,255,7,0,119,36,67,15,182,124,37,0,67,58,60,39,117,24,73,131,196,3,73,129,252,255,0,0,0,117,149,65,190,255,0,0,0,235,3,77,137,230,76,137,240,195]
+            let .Some(buf) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(buf)
+            lysis.runtime.write_u64(buf, 0, 0x0706050403020100)
+            lysis.runtime.write_u64(buf, 8, 0x0f0e0d0c0b0a0908)
+            lysis.runtime.write_u64(buf, 16, 0x0706050403020100)
+            lysis.runtime.write_u64(buf, 24, 0x6362616063626160)
+            let c1 = lysis.runtime.Cpu.new()
+            c1.set_gpr(3, buf.base)
+            c1.set_gpr(2, buf.base + 16)
+            let r1 = lysis.runtime.run_snippet(code, 0x1000, mut c1, 100000)
+            assert r1.ok
+            assert c1.gpr(0) == 8
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(3, buf.base)
+            cpu.set_gpr(2, buf.base + 16)
+            let r = lysis.opt.run.run_tier2(code, 0x1000, mut cpu, 100000)
+            assert r.ok
+            assert cpu.gpr(0) == 8
+        }
+    }
+}
+
+test "tier-2 match3 idiom matches tier-1 on bound exit" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let code: [u8] = [76,141,107,2,76,141,122,2,77,49,210,77,49,246,77,49,228,75,141,60,34,72,131,255,3,119,96,67,15,182,124,37,254,67,58,124,39,254,117,83,77,141,116,36,1,75,141,60,20,72,255,199,72,131,255,3,119,68,67,15,182,124,37,255,67,58,124,39,255,117,55,77,141,116,36,2,75,141,60,20,72,131,199,2,72,131,255,3,119,36,67,15,182,124,37,0,67,58,60,39,117,24,73,131,196,3,73,129,252,255,0,0,0,117,158,65,190,255,0,0,0,235,3,77,137,230,76,137,240,195]
+            let .Some(buf) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(buf)
+            lysis.runtime.write_u64(buf, 0, 0x0706050403020100)
+            lysis.runtime.write_u64(buf, 8, 0x0f0e0d0c0b0a0908)
+            lysis.runtime.write_u64(buf, 16, 0x0706050403020100)
+            lysis.runtime.write_u64(buf, 24, 0x0f0e0d0c0b0a0908)
+            let c1 = lysis.runtime.Cpu.new()
+            c1.set_gpr(3, buf.base)
+            c1.set_gpr(2, buf.base + 16)
+            let r1 = lysis.runtime.run_snippet(code, 0x1000, mut c1, 100000)
+            assert r1.ok
+            assert c1.gpr(0) == 4
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(3, buf.base)
+            cpu.set_gpr(2, buf.base + 16)
+            let r = lysis.opt.run.run_tier2(code, 0x1000, mut cpu, 100000)
+            assert r.ok
+            assert cpu.gpr(0) == 4
+        }
+    }
+}
+
+test "function-level match3 hoists the bound and folds the bases" {
+    let code: [u8] = [76,141,107,2,76,141,122,2,77,49,210,77,49,246,77,49,228,75,141,60,34,72,129,255,255,255,7,0,119,102,67,15,182,124,37,254,67,58,124,39,254,117,89,77,141,116,36,1,75,141,60,20,72,255,199,72,129,255,255,255,7,0,119,71,67,15,182,124,37,255,67,58,124,39,255,117,58,77,141,116,36,2,75,141,60,20,72,131,199,2,72,129,255,255,255,7,0,119,36,67,15,182,124,37,0,67,58,60,39,117,24,73,131,196,3,73,129,252,255,0,0,0,117,149,65,190,255,0,0,0,235,3,77,137,230,76,137,240,195]
+    let buf = lysis.emit.CodeBuf.new()
+    let info = lysis.opt.codegen.compile_fn(code, 0x1000, 0, 0, mut buf)
+    assert info.ok
+    let want = lysis.emit.CodeBuf.new()
+    lysis.emit.arm64.sub_imm_x(mut want, lysis.isa.arm64.r(13), lysis.isa.arm64.r(13), 2)
+    let w = lysis.emit.CodeBuf.word(want, 0)
+    let n = lysis.emit.CodeBuf.len(buf) / 4
+    let found = false
+    let i: u64 = 0
+    while i < n && !found {
+        if lysis.emit.CodeBuf.word(buf, i * 4) == w { found = true }
+        i += 1
+    }
+    assert found
+}
