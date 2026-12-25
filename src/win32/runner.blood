@@ -246,8 +246,8 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 16], tramp_base: u64) 
 }
 
 /// Translate `rip` (direct fetch, guest VA = host VA) and install the block in the code
-/// cache; returns its host entry address. Edges are left unpatched so every block returns
-/// to the loop (the runtime's chaining patch table is not used here).
+/// cache; returns its host entry address. Chain edges are armed the same way the kernel
+/// runner arms them, so hot blocks jump to each other without returning to this loop.
 priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut buf: lysis.emit.CodeBuf) -> Option<u64>
     needs { lysis.ffi.Libc, std.Unsafe } {
     if rip >= code_hi { return .None }
@@ -268,6 +268,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut
                 let gen = lysis.runtime.Cache.wrap(mut rt.cache)
                 let _ = rt.meta.clear_generation(gen.to_u32())
                 lysis.runtime.Ibtc.clear(mut rt.ibtc)
+                lysis.runtime.clear_pending_edges(rt)
             }
             match rt.meta.reserve(rip, clen.to_u32()) {
                 .None => .None,
@@ -278,6 +279,7 @@ priv fn install_block(mut rt: lysis.runtime.Runtime, rip: u64, code_hi: u64, mut
                             lysis.runtime.Cache.write_block(rt.cache, al.code_off, buf)
                             rt.meta.set_host(slot, al.host_pc)
                             rt.ibtc.put(rip, al.host_pc + blk.body_at.to_u64())
+                            lysis.runtime.arm_installed_block(mut rt, slot, blk)
                             .Some(al.host_pc)
                         }
                     }
@@ -549,7 +551,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                     let tb = std.bytes.of_str("PE block rip=$rip\n")
                     let _ = lysis.ffi.Libc.write(2, tb.view_of())
                 }
-                cpu.words[lysis.runtime.W_CHAIN_BUDGET] = 1
+                cpu.words[lysis.runtime.W_CHAIN_BUDGET] = 64
                 let next = lysis.runtime.call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
                 steps += 1
                 cpu.set_rip(next)
