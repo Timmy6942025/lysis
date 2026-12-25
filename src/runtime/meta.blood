@@ -29,8 +29,10 @@ pub const META_COLUMNS: u64 = 21
 
 /// Default block metadata capacity (must be a power of two, multiple of 8).
 pub const META_DEFAULT_SLOTS: u64 = 65536
-/// Execution count at which a block is marked hot for Tier 2.
-pub const HOT_THRESHOLD: u32 = 1000
+/// Execution count at which a block is marked hot for Tier 2. Promotion compiles
+/// synchronously inside the run loop, so a low threshold spends more time compiling
+/// moderately hot blocks than their Tier-2 regions save: QS timedemo peaks near 8k.
+pub const HOT_THRESHOLD: u32 = 8000
 /// Flag bit: block exceeded `HOT_THRESHOLD` executions.
 pub const FLAG_HOT: u32 = 1
 /// W2-9: block body already redirected to a Tier-2 compiled region.
