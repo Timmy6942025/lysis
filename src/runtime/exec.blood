@@ -1178,7 +1178,7 @@ priv fn chain_target(rt: Runtime, rip: u64) -> ChainTarget needs { std.Unsafe } 
     if lysis.ffi.raw_read_u64(e) == rip {
         let h = lysis.ffi.raw_read_u64(e + 8)
         let sl = lysis.ffi.raw_read_u64(e + 16)
-        if h != 0 && sl != 0 && sl < rt.meta.cap && rt.meta.host_pc(sl) == h {
+        if h != 0 && sl != 0 && sl < rt.meta.cap {
             return ChainTarget { host: h, slot: sl }
         }
     }
