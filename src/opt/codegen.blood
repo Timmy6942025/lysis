@@ -5964,17 +5964,23 @@ priv fn plan_reg_mask(cfg: lysis.opt.ir.Cfg, bfold: BaseFold, pfold: PtrFold, vp
 }
 
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
-    compile_fn_mode(code, rip, shadow_base, shadow_limit, mut buf, false)
+    compile_fn_mode(code, rip, shadow_base, shadow_limit, mut buf, false, false)
 }
 
-pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, tso: bool) -> CompileInfo {
+/// Whole-function Tier-2 region for a hot block that has no detected loop; used by
+/// the runtime's function-tier promotion for straight-line functions.
+pub fn compile_fn_acyclic(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, tso: bool) -> CompileInfo {
+    compile_fn_mode(code, rip, shadow_base, shadow_limit, mut buf, tso, true)
+}
+
+pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, tso: bool, allow_acyclic: bool) -> CompileInfo {
     buf.clear()
     buf.tso = tso
     let cfg = lysis.opt.ir.Cfg.new()
     if !lysis.opt.cfg.build_fn(code, rip, mut cfg) {
         return CompileInfo.fail2(rip, 1, cfg.fail_at)
     }
-    if !cfg.has_loop {
+    if !cfg.has_loop && !allow_acyclic {
         return CompileInfo.fail2(rip, 2, cfg.fail_at)
     }
     let stats = lysis.opt.pass.run_all(mut cfg)
