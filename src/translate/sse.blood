@@ -1568,9 +1568,10 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
                         e_vmovi_zero(mut b, d)
                         if dbl { e_umov(mut b, 64, 0, 16, s); e_ins_gen(mut b, 64, 0, d, 16) }
                         else { e_umov(mut b, 32, 0, 16, s); e_ins_gen(mut b, 32, 0, d, 16) }
+                    } else if dbl {
+                        lysis.emit.arm64.fmov_d(mut b, lysis.emit.arm64.vreg(d), lysis.emit.arm64.vreg(s))
                     } else {
-                        if dbl { e_umov(mut b, 64, 0, 16, s); e_ins_gen(mut b, 64, 0, d, 16) }
-                        else { e_umov(mut b, 32, 0, 16, s); e_ins_gen(mut b, 32, 0, d, 16) }
+                        lysis.emit.arm64.fmov_s(mut b, lysis.emit.arm64.vreg(d), lysis.emit.arm64.vreg(s))
                     }
                     vex_zero_upper(mut b, d, is_vex, false)
                     true
