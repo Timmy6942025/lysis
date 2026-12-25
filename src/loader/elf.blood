@@ -271,9 +271,8 @@ priv fn map_segments(bytes: [u8], phdrs: [Phdr], bias: u64) -> Result<(), LoadEr
             if p.p_filesz > 0 {
                 lysis.ffi.raw_write_from_slice(dst, bytes, p.p_offset, p.p_filesz)
             }
-            if p.p_memsz > p.p_filesz {
-                lysis.ffi.raw_zero(dst + p.p_filesz, p.p_memsz - p.p_filesz)
-            }
+            // The span came from an anonymous mmap, so any `.bss` tail beyond `p_filesz`
+            // is already zero; zeroing it again only dirties pages and costs a byte loop.
         }
     }
     .Ok(())
