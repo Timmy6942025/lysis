@@ -48,7 +48,7 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 | TSO litmus pass | all pass | 4/4 (100%) | 2026-12-24 | `tools/litmus/run.sh --iters 100000` |
 | AVX2 NEON speed | > 90% | min 95.24% (4/4 kernels >=90%) | 2026-12-24 | `tools/bench/avx2/run.sh --reps 5` |
 | Linux ELF (SDL2/GL/Vulkan) | near native | SDL2 renderer 99%, Vulkan 99%, OpenGL 89–111% (samples; QuakeSpasm third-party blocked by translate bug) | 2026-12-24 | `tools/gfx/linux/run.sh --reps 3 --frames 600` |
-| Windows PE (DXVK/VKD3D) | near native | — | — | — |
+| Windows PE (DXVK/VKD3D) | near native | OpenLara ~1000 fps vs native ~978 fps; d3d11_scene 1399–1505 fps, d3d11_tri 1459 fps, d3d11_clear 703 fps, vk_clear 4287 fps, d3d11_bench 658 fps; doomgeneric D3D11 69–71 fps with #119 (38–41 fps on main) vs native SDL2 69–71 fps | 2026-12-25 | `tools/gfx/build_samples.sh` + `./lysis run tools/gfx/out/<sample>.exe`; OpenLara/doomgeneric commands in Gate-3.2 section |
 | RSS during games | < 16 MiB | translator delta 7.3–8.2 MiB (entry RSS 12.8–14.3 MiB) | 2026-12-24 | `tools/gfx/linux/run.sh` |
 
 ## Benchmark harness (Gate 1)
@@ -172,3 +172,72 @@ Remaining gap (blur 95.6%): the horizontal pass still costs one X17 add/sub per 
 32-byte displacement (NEON LDP immediates are 16-byte scaled) and the per-row outer loop is
 translated generic scalar code; both are small and would need a vector load with register
 offset (`LDR Q [Xn, Xm]`) or scalar strength-reduction pass to recover the last ~4%.
+
+## Gate-3.2 Windows PE graphics (D3D11 → DXVK → MoltenVK) (2026-12-25)
+
+Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. Main `b8bd8b8` (includes #128,
+#130, #131–#134). Build the samples with `bash tools/gfx/build_samples.sh`; run them from the
+repo root as `./lysis run tools/gfx/out/<sample>.exe`.
+
+### OpenLara (D3D11 → DXVK → MoltenVK, vsync off, scale=3)
+
+```text
+$ cd ~/.capy/work/lysis-gfx/openlara/run && ./lysis run OpenLara.exe
+FPS: 952, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 999   (~1000 fps)
+$ cd ~/.capy/work/lysis-gfx/openlara/run && script -q /dev/null ../native/OpenLara
+FPS: 920–992 across 12 samples (avg ~978 fps; arm64 SDL2/OpenGL baseline)
+```
+
+OpenLara matches native: the remaining gap was presentation pacing, not DXVK/MoltenVK/JIT.
+Two presentation fixes in `src/ffi/gfx_metal.c` got there:
+
+- **AppKit pump poll (#128)**: `-[NSApplication nextEventMatchingMask:...]` while a
+  `CAMetalLayer` drawable is pending made the window server composite the layer on the display
+  refresh, capping vsync-off D3D11/Vulkan apps at 120 fps. The pump now polls HID state
+  (`CGEventSourceKeyState`/`CGEventSourceButtonState`, `[NSEvent mouseLocation]`) while a Metal
+  layer is live instead of pumping AppKit events; GDI apps and the `LYSIS_WM_SCRIPT` test hook
+  keep the NSEvent path.
+- **IOSurface-backed Metal drawables (#130)**: macOS 27.2.1 paces `CAMetalLayer.nextDrawable`
+  to the display refresh for visible windows after ~5 s (the 3-drawable pool × 120 Hz ≈ 360 fps
+  ceiling, then 1 drawable × 120 Hz = 120 fps). `src/ffi/gfx_metal.c` subclasses `CAMetalLayer`
+  (`LysisMetalLayer`) and returns drawables from a 6-surface IOSurface pool; `present` sets
+  `layer.contents` to the rendered IOSurface and flushes the CA transaction. No layer/window
+  configuration or separate render thread avoids the pacing; an IOSurface-backed `CALayer` is
+  never paced.
+
+### D3D11/Vulkan samples
+
+| Sample | Command | Result | Pixels |
+|---|---|---|---|
+| `d3d11_scene` | `./lysis run tools/gfx/out/d3d11_scene.exe` | 1399–1505 fps | ff4040ff / 1a2633ff |
+| `d3d11_tri` | `./lysis run tools/gfx/out/d3d11_tri.exe` | 1459 fps | ff0000ff / 4080bfff |
+| `d3d11_clear` | `./lysis run tools/gfx/out/d3d11_clear.exe` | 703 fps | 4080bfff |
+| `vk_clear` | `./lysis run tools/gfx/out/vk_clear.exe` | 4287 fps (mode=2) | ff26408c |
+| `d3d11_bench` | `./lysis run tools/gfx/out/d3d11_bench.exe` | 658 fps | cc3a40ff / 080b0fff |
+
+`d3d11_bench` (#132) is the heavier sample: 512 instanced textured lambert-lit cubes in one
+`DrawIndexedInstanced` call, 64 textured quads with per-draw dynamic constant buffers, an
+offscreen 960×540 RGBA8 target with D32_FLOAT depth, and a fullscreen vignette post pass.
+CPU record times observed in re-runs: `d3d11_scene` DRAW_US 817–1008, RECORD_US 19–40;
+`d3d11_bench` DRAW_US 1769–2103, RECORD_US 154–211.
+
+### doomgeneric (D3D11 → DXVK → MoltenVK vs native SDL2)
+
+```text
+$ cd ~/.capy/work/lysis-gfx/doomgeneric-w61/run && ./lysis run doomgeneric_d3d11.exe
+$ cd ~/.capy/work/lysis-gfx/doomgeneric-w61/nrun && ./doomgeneric_native
+```
+
+| Build | fps (fps_x100) |
+|---|---|
+| main `b8bd8b8` (no PE T2 promotion) | 38–41 fps (3676–3891) |
+| `feat/t2-promotion-2` (#119, pending) | 69–71 fps (6834–7156) |
+| native SDL2 | 69–71 fps (6799–7212) |
+
+With PE Tier-2 promotion (#119) doomgeneric D3D11 matches native SDL2; `DOOMREADBACK px==game`
+on every frame.
+
+Re-runs on the same build while other threads were compiling (host load avg 25–96) gave
+variable numbers: `d3d11_tri` 1058–1437, `d3d11_clear` 1016–1196, `d3d11_scene` 967–1208,
+`d3d11_bench` 465–561, `vk_clear` 3371–4528 fps, OpenLara 727–1000 fps (dips under load
+spikes); pixels identical.
