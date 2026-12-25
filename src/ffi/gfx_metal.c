@@ -63,6 +63,74 @@ static id g_layer;
 static id g_app;
 static int32_t g_w;
 static int32_t g_h;
+static int g_headless = -1;
+
+// LYSIS_GFX_HEADLESS=1: render offscreen without showing a window or Dock icon.
+static int gfx_headless(void) {
+    if (g_headless < 0) {
+        const char *v = getenv("LYSIS_GFX_HEADLESS");
+        g_headless = (v && v[0] && !(v[0] == '0' && v[1] == 0)) ? 1 : 0;
+    }
+    return g_headless;
+}
+
+// SDL2 apps (QuakeSpasm) create their own NSWindow and call AppKit directly. In headless
+// mode override those entry points process-wide before any window exists: keep windows
+// ordered out, never activate the app, and force the accessory activation policy.
+static void wm_headless_order(id self, SEL _cmd, id sender) {
+    (void)_cmd;
+    (void)sender;
+    send1p(self, "orderOut:", 0);
+}
+
+static void wm_headless_activate(id self, SEL _cmd, long flag) {
+    (void)self;
+    (void)_cmd;
+    (void)flag;
+}
+
+static void (*p_orig_set_policy)(id, SEL, long);
+
+static void wm_headless_set_policy(id self, SEL _cmd, long policy) {
+    (void)policy;
+    if (p_orig_set_policy) p_orig_set_policy(self, _cmd, 1);
+}
+
+static void gfx_headless_swizzle(void) {
+    void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW | RTLD_GLOBAL);
+    if (!objc) return;
+    id (*get_class)(const char *) = (id (*)(const char *))dlsym(objc, "objc_getClass");
+    SEL (*reg_sel)(const char *) = (SEL (*)(const char *))dlsym(objc, "sel_registerName");
+    void *(*get_method)(Class, SEL) = (void *(*)(Class, SEL))dlsym(objc, "class_getInstanceMethod");
+    void *(*set_impl)(void *, void *) = (void *(*)(void *, void *))dlsym(objc, "method_setImplementation");
+    if (!get_class || !reg_sel || !get_method || !set_impl) return;
+    if (!p_objc_getClass) p_objc_getClass = get_class;
+    if (!p_sel_registerName) p_sel_registerName = reg_sel;
+    if (!p_objc_msgSend) p_objc_msgSend = (void *(*)(void))dlsym(objc, "objc_msgSend");
+    if (!p_objc_msgSend) return;
+    dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW | RTLD_GLOBAL);
+    Class win_cls = get_class("NSWindow");
+    if (win_cls) {
+        void *m = get_method(win_cls, reg_sel("makeKeyAndOrderFront:"));
+        if (m) set_impl(m, (void *)wm_headless_order);
+        m = get_method(win_cls, reg_sel("orderFront:"));
+        if (m) set_impl(m, (void *)wm_headless_order);
+    }
+    Class app_cls = get_class("NSApplication");
+    if (app_cls) {
+        void *m = get_method(app_cls, reg_sel("activateIgnoringOtherApps:"));
+        if (m) set_impl(m, (void *)wm_headless_activate);
+        m = get_method(app_cls, reg_sel("setActivationPolicy:"));
+        if (m) p_orig_set_policy = (void (*)(id, SEL, long))set_impl(m, (void *)wm_headless_set_policy);
+    }
+}
+
+__attribute__((constructor)) static void gfx_headless_init(void) {
+    if (!gfx_headless()) return;
+    setenv("SDL_MAC_BACKGROUND_APP", "1", 0);
+    gfx_headless_swizzle();
+}
+
 static bool (*p_cg_key_state)(int32_t, uint16_t);
 static bool (*p_cg_button_state)(int32_t, uint32_t);
 static double (*p_cg_seconds_since)(int32_t, uint32_t);
@@ -306,7 +374,7 @@ uint64_t lysis_gfx_metal_layer_create(int32_t w, int32_t h) {
     void *pool = p_objc_autoreleasePoolPush ? p_objc_autoreleasePoolPush() : 0;
     id app = send0(class_named("NSApplication"), "sharedApplication");
     g_app = app;
-    send1l(app, "setActivationPolicy:", 0);
+    send1l(app, "setActivationPolicy:", gfx_headless() ? 1 : 0);
     send0v(app, "finishLaunching");
     NSRect frame = make_rect(80, 80, (double)w, (double)h);
     unsigned long style = 1 | 2 | 4;
@@ -327,8 +395,12 @@ uint64_t lysis_gfx_metal_layer_create(int32_t w, int32_t h) {
     send1l(layer, "setFramebufferOnly:", 0);
     send1p(view, "setLayer:", layer);
     send1p(win, "setContentView:", view);
-    send1p(win, "makeKeyAndOrderFront:", 0);
-    send1l(app, "activateIgnoringOtherApps:", 1);
+    if (gfx_headless()) {
+        send1p(win, "orderOut:", 0);
+    } else {
+        send1p(win, "makeKeyAndOrderFront:", 0);
+        send1l(app, "activateIgnoringOtherApps:", 1);
+    }
     id runloop = send0(class_named("NSRunLoop"), "currentRunLoop");
     id date = ((msg1dr)p_objc_msgSend)(class_named("NSDate"), p_sel_registerName("dateWithTimeIntervalSinceNow:"), 0.05);
     send1p(runloop, "runUntilDate:", date);
@@ -750,7 +822,7 @@ static void wm_pump_events(void) {
     if (!g_app) {
         g_app = send0(class_named("NSApplication"), "sharedApplication");
         if (!g_app) return;
-        send1l(g_app, "setActivationPolicy:", 0);
+        send1l(g_app, "setActivationPolicy:", gfx_headless() ? 1 : 0);
         send0v(g_app, "finishLaunching");
     }
     g_wm_pump_count++;
@@ -889,7 +961,7 @@ static void wm_poll_events(void) {
     if (!g_app) {
         g_app = send0(class_named("NSApplication"), "sharedApplication");
         if (!g_app) return;
-        send1l(g_app, "setActivationPolicy:", 0);
+        send1l(g_app, "setActivationPolicy:", gfx_headless() ? 1 : 0);
         send0v(g_app, "finishLaunching");
     }
     g_wm_pump_count++;
