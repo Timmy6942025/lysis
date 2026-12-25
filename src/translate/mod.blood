@@ -97,12 +97,18 @@ priv fn track_gpr_writes(mut st: TrState, n: lysis.ir.Insn) {
             }
         }
         .Leave => { st.gpr_dirty |= (1u64 << 4) | (1u64 << 5) }
-        .Call | .Ret | .Loop | .Loope | .Loopne | .Syscall => {
+        .Call | .Ret | .Loop | .Loope | .Loopne => {
             st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 4)
         }
+        .Syscall => {
+            st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 4) | (1u64 << 11)
+        }
         .Hlt => {}
-        .Movs | .Stos | .Lods | .Scas | .Cmps => {
+        .Movs | .Stos | .Scas | .Cmps => {
             st.gpr_dirty |= (1u64 << 1) | (1u64 << 6) | (1u64 << 7)
+        }
+        .Lods => {
+            st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 6) | (1u64 << 7)
         }
         .Cpuid | .Rdtsc | .Rdtscp => {
             st.gpr_dirty |= (1u64 << 0) | (1u64 << 1) | (1u64 << 2) | (1u64 << 3)
