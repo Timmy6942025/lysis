@@ -3560,6 +3560,11 @@ priv fn fast_setcc(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: lysis.tr
             write_reg_any(mut b, rd, x16(), 1)
             true
         }
+        .Mem(m) => {
+            lysis.emit.arm64.cset_w(mut b, x16(), cond)
+            store_mem(mut b, m, n.rip, n.len, x16(), 1)
+            true
+        }
         _ => false
     }
 }

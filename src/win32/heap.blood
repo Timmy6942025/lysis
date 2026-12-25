@@ -1,5 +1,7 @@
-/// Guest heap: 16-byte-aligned bump allocator with a 16-byte header before each user pointer
-/// (size at -16, live marker at -8), mirroring the Windows heap header convention.
+/// Guest heap: 16-byte-aligned allocator with a 16-byte header before each user pointer
+/// (size at -16, live marker at -8), mirroring the Windows heap header convention. Freed
+/// blocks are kept on a singly-linked free list (next pointer in the payload) and reused
+/// first-fit before bumping the arena.
 namespace lysis.win32
 
 pub const HDR_MAGIC: u64 = 0x4850_4864_7231_7279
@@ -9,7 +11,33 @@ pub const HDR_FREED: u64 = 0x4652_4545_445F_4850
 /// `flags` bit 3 (HEAP_ZERO_MEMORY) zeroes the payload.
 pub fn heap_alloc(mut st: WinState, flags: u32, size: u64) -> u64 needs { lysis.ffi.WinMem } {
     let want = if size == 0 { 16 } else { size }
+    if want > st.heap_end - st.heap_base {
+        st.last_error = ERROR_NOT_ENOUGH_MEMORY
+        return 0
+    }
     let total = ((want + 15) / 16) * 16 + 16
+    // First-fit over the free list.
+    let prev: u64 = 0
+    let cur = st.heap_free
+    while cur != 0 {
+        if cur < st.heap_base + 16 || cur >= st.heap_next {
+            st.heap_free = 0
+            break
+        }
+        let csize = r64(cur)
+        let ctotal = ((csize + 15) / 16) * 16 + 16
+        if ctotal >= total {
+            let nxt = r64(cur + 16)
+            if prev == 0 { st.heap_free = nxt } else { w64(prev + 16, nxt) }
+            w64(cur, want)
+            w64(cur + 8, HDR_MAGIC)
+            let user = cur + 16
+            if (flags & HEAP_ZERO_MEMORY) != 0 { fill(user, 0, want) }
+            return user
+        }
+        prev = cur
+        cur = r64(cur + 16)
+    }
     let p = ((st.heap_next + 15) / 16) * 16
     if p + total > st.heap_end {
         st.last_error = ERROR_NOT_ENOUGH_MEMORY
@@ -39,6 +67,8 @@ pub fn heap_free(mut st: WinState, ptr: u64) -> u32 needs { lysis.ffi.WinMem } {
         return 0
     }
     w64(p + 8, HDR_FREED)
+    w64(p + 16, st.heap_free)
+    st.heap_free = p
     if p < st.heap_wa { st.heap_wa = p }
     1
 }
@@ -73,6 +103,10 @@ fn w64_marker(a: u64) -> u64 needs { lysis.ffi.WinMem } { r64(a) }
 
 /// Allocate zeroed bytes directly (CRT calloc path).
 pub fn heap_calloc(mut st: WinState, n: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if n != 0 && size > 0xFFFF_FFFF_FFFF_FFFF / n {
+        st.last_error = ERROR_NOT_ENOUGH_MEMORY
+        return 0
+    }
     let total = n * size
     heap_alloc(mut st, HEAP_ZERO_MEMORY, total)
 }

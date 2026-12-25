@@ -164,7 +164,7 @@ priv fn api_id_or(name: str) -> u64 {
     }
 }
 
-priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 16], tramp_base: u64, ids: [u64; 12]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc, std.Unsafe } {
+priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 16], xmm: [u64; 4], tramp_base: u64, ids: [u64; 12]) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc, std.Unsafe } {
     if idx == ids[0] {
         if a[1] >= 0x10000 {
             let name = lysis.ffi.raw_read_cstr(a[1], 256)
@@ -255,9 +255,9 @@ priv fn dispatch_api(idx: u64, mut st: WinState, a: [u64; 16], tramp_base: u64, 
             k += 1
         }
         let b: [u64; 16] = [a[0], vbase, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        return api_call(idx, mut st, b)
+        return api_call(idx, mut st, b, xmm)
     }
-    api_call(idx, mut st, a)
+    api_call(idx, mut st, a, xmm)
 }
 
 /// Translate `rip` (direct fetch, guest VA = host VA) and install the block in the code
@@ -379,6 +379,7 @@ priv fn pick_ready(th_state: [u32; 8], from: u64) -> u64 {
 pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_base: u64, map: CodeMap, mut st: WinState, vk: VkRoute, max_steps: u64, trace: bool) -> PeRunResult
     needs { lysis.ffi.Libc, lysis.ffi.Jit, std.Unsafe, lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.gfx.metal.MetalGfx } {
     let buf = lysis.emit.CodeBuf.new()
+    st.trace = if trace { 1 } else { 0 }
     let ids = special_api_ids()
     let steps: u64 = 0
     let hot_blocks: u64 = 0
@@ -522,7 +523,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             let args = read_ms_args16(cpu)
             let ret = dispatch_vulkan(vk, id, args, vk_base)
             api_calls += 1
-            if trace {
+            if st.trace != 0 {
                 let tb = std.bytes.of_str("PE vk ${lysis.gfx.vulkan.name_of(id.to_u16())} -> ${ret}\n")
                 let _ = lysis.ffi.Libc.write(2, tb.view_of())
             }
@@ -534,9 +535,10 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
         } else if rip >= tramp_base && rip < vk_base {
             let idx = (rip - tramp_base) / API_STRIDE
             let args = read_ms_args16(cpu)
-            let ret = if idx >= API_COUNT { unimplemented_calls += 1; 0 } else { dispatch_api(idx, mut st, args, tramp_base, ids) }
+            let xmm: [u64; 4] = [cpu.xmm_lo(0), cpu.xmm_lo(1), cpu.xmm_lo(2), cpu.xmm_lo(3)]
+            let ret = if idx >= API_COUNT { unimplemented_calls += 1; 0 } else { dispatch_api(idx, mut st, args, xmm, tramp_base, ids) }
             api_calls += 1
-            if trace {
+            if st.trace != 0 {
                 let tb = std.bytes.of_str("PE api ${if idx >= API_COUNT { "unimplemented" } else { api_import_name(idx) }} -> ${ret}\n")
                 let _ = lysis.ffi.Libc.write(2, tb.view_of())
             }
@@ -562,6 +564,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 cpu.set_rip(st.call_target)
             } else if st.yield_req == 0 {
                 cpu.set_gpr(0, ret)
+                cpu.set_xmm_lo(0, ret)
                 let rsp = cpu.gpr(4)
                 let retaddr = lysis.runtime.read_mem_u64(rsp)
                 cpu.set_gpr(4, rsp + 8)
@@ -596,7 +599,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
                 }
             }
             if running && host != 0 {
-                if trace {
+                if st.trace != 0 {
                     let tb = std.bytes.of_str("PE block rip=$rip\n")
                     let _ = lysis.ffi.Libc.write(2, tb.view_of())
                 }

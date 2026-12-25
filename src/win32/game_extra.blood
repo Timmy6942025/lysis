@@ -1,0 +1,257 @@
+/// WinMM, extra kernel32/user32 and ucrt exports a real D3D11 game (OpenLara) imports:
+/// millisecond clock, no-op audio/joystick, directory creation, host environment, float
+/// math (via std.f32/std.f64), string helpers, rand/srand, fgetc, _assert and the CRT
+/// command-line pointer.
+namespace lysis.win32
+
+pub const CRT_ACMDLN: u64 = 120
+pub const CRT_RAND: u64 = 136
+pub const CRT_CMDLINE_BUF: u64 = 16384
+
+// ---- winmm ----
+
+/// timeGetTime: milliseconds since boot (monotonic host clock).
+pub fn time_get_time(st: WinState) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    (lysis.ffi.WinMem.now_ns() / 1_000_000).to_u32()
+}
+
+/// joyGetDevCapsA: no joystick attached (JOYERR_UNPLUGGED).
+pub fn joy_get_dev_caps_a(st: WinState, id: u32, caps: u64, size: u32) -> u32 {
+    let _ = st; let _ = id; let _ = caps; let _ = size
+    162
+}
+
+/// joyGetPosEx: no joystick attached (JOYERR_UNPLUGGED).
+pub fn joy_get_pos_ex(st: WinState, id: u32, info: u64) -> u32 {
+    let _ = st; let _ = id; let _ = info
+    162
+}
+
+/// waveOutOpen: no audio device (MMSYSERR_NODRIVER) so the game disables sound cleanly.
+pub fn wave_out_open(st: WinState, phwo: u64, dev: u32, fmt: u64, cb: u64, inst: u64, flags: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = dev; let _ = fmt; let _ = cb; let _ = inst; let _ = flags
+    if phwo != 0 { w64(phwo, 0) }
+    6
+}
+
+pub fn wave_out_close(st: WinState, h: u64) -> u32 { let _ = st; let _ = h; 0 }
+pub fn wave_out_prepare_header(st: WinState, h: u64, hdr: u64, size: u32) -> u32 { let _ = st; let _ = h; let _ = hdr; let _ = size; 0 }
+pub fn wave_out_write(st: WinState, h: u64, hdr: u64, size: u32) -> u32 { let _ = st; let _ = h; let _ = hdr; let _ = size; 0 }
+pub fn wave_out_reset(st: WinState, h: u64) -> u32 { let _ = st; let _ = h; 0 }
+pub fn wave_out_unprepare_header(st: WinState, h: u64, hdr: u64, size: u32) -> u32 { let _ = st; let _ = h; let _ = hdr; let _ = size; 0 }
+
+// ---- kernel32 extras ----
+
+pub fn create_directory_a(st: WinState, path: u64, sa: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st; let _ = sa
+    if path == 0 { return 0 }
+    lysis.ffi.WinMem.mkdir(path).to_u32()
+}
+
+pub fn get_thread_id(st: WinState, h: u64) -> u32 {
+    let _ = h
+    current_tid(st).to_u32()
+}
+
+pub fn get_user_default_ui_language(st: WinState) -> u16 { let _ = st; 0x0409 }
+
+pub fn is_dbcs_lead_byte(st: WinState, ch: u32) -> i32 { let _ = st; let _ = ch; 0 }
+
+pub fn rtl_restore_context(st: WinState, ctx: u64, exrec: u64) -> u32 { let _ = st; let _ = ctx; let _ = exrec; 0 }
+
+pub fn try_acquire_srw_lock_exclusive_api(st: WinState, lock: u64) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    srw_try_acquire_exclusive(lock)
+}
+
+/// InitOnceExecuteOnce: run the guest callback once through the runner's guest-call path.
+pub fn init_once_execute_once(mut st: WinState, init_once: u64, fn_ptr: u64, param: u64, context: u64) -> u32 needs { lysis.ffi.WinMem } {
+    if init_once == 0 { return 0 }
+    if r32(init_once) != 0 { return 1 }
+    w32(init_once, 1)
+    if fn_ptr == 0 { return 1 }
+    st.guest_call = 1
+    st.call_target = fn_ptr
+    st.call_a0 = init_once
+    st.call_a1 = param
+    st.call_a2 = context
+    st.call_a3 = 0
+    0
+}
+
+// ---- user32 extras ----
+
+pub fn get_monitor_info_a(mut st: WinState, mon: u64, info: u64) -> u32 needs { lysis.ffi.WinMem } {
+    get_monitor_info_w(mut st, mon, info)
+}
+
+// ---- ucrt: environment / command line ----
+
+pub fn crt_getenv(st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let _ = st
+    lysis.ffi.WinMem.getenv(name)
+}
+
+fn put_cstr(dst: u64, at_in: u64, cap: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let at = at_in
+    if src == 0 { return at }
+    let i: u64 = 0
+    while at < cap {
+        let b = r8(src + i)
+        if b == 0 { break }
+        w8(dst + at, b)
+        at += 1
+        i += 1
+    }
+    at
+}
+
+fn put_lit(dst: u64, at_in: u64, cap: u64, s: str) -> u64 needs { lysis.ffi.WinMem } {
+    let at = at_in
+    let i: u64 = 0
+    while i < s.len() && at < cap {
+        w8(dst + at, s.byte(i))
+        at += 1
+        i += 1
+    }
+    at
+}
+
+/// __p__acmdln: pointer to a `char*` cell holding the space-joined command line.
+pub fn crt_p_acmdln(mut st: WinState) -> u64 needs { lysis.ffi.WinMem } {
+    let buf = st.scratch + CRT_CMDLINE_BUF
+    let cap: u64 = 4096
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < st.argc && at + 2 < cap {
+        if i > 0 { w8(buf + at, 32); at += 1 }
+        let s = r64(st.argv + i * 8)
+        at = put_cstr(buf, at, cap, s)
+        i += 1
+    }
+    w8(buf + at, 0)
+    w64(st.scratch + CRT_ACMDLN, buf)
+    st.scratch + CRT_ACMDLN
+}
+
+// ---- ucrt: string ----
+
+pub fn crt_strcat(dst: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let n = cstr_len(dst)
+    let m = cstr_len(src)
+    let _ = cstr_copy(dst + n, src, m + 1)
+    dst
+}
+
+pub fn crt_strnlen(s: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while i < n {
+        if r8(s + i) == 0 { break }
+        i += 1
+    }
+    i
+}
+
+pub fn crt_wcsnlen(s: u64, n: u64) -> u64 needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while i < n {
+        if r16(s + i * 2) == 0 { break }
+        i += 1
+    }
+    i
+}
+
+// ---- ucrt: rand / srand (MSVC LCG) ----
+
+@overflow(wrap)
+pub fn crt_srand(st: WinState, seed: u32) needs { lysis.ffi.WinMem } {
+    w32(st.scratch + CRT_RAND, seed)
+}
+
+@overflow(wrap)
+pub fn crt_rand(st: WinState) -> i32 needs { lysis.ffi.WinMem } {
+    let s = r32(st.scratch + CRT_RAND) * 214013 + 2531011
+    w32(st.scratch + CRT_RAND, s)
+    ((s >> 16) & 0x7fff).to_i32()
+}
+
+// ---- ucrt: stdio / assert ----
+
+pub fn crt_fgetc(stream: u64) -> i32 needs { lysis.ffi.WinMem } {
+    dx_getc(stream).to_i32()
+}
+
+pub fn crt_assert(mut st: WinState, expr: u64, file: u64, line: u32) -> () needs { lysis.ffi.WinMem } {
+    let buf = st.scratch + CRT_CMDLINE_BUF
+    let cap: u64 = 1024
+    let at: u64 = 0
+    at = put_lit(buf, at, cap, "assertion failed: ")
+    at = put_cstr(buf, at, cap, expr)
+    at = put_lit(buf, at, cap, " (")
+    at = put_cstr(buf, at, cap, file)
+    at = put_lit(buf, at, cap, ":")
+    let digits: [u8; 16] = [0u8; 16]
+    let n: u64 = 0
+    let v = line
+    if v == 0 { digits[0] = 48; n = 1 } else {
+        while v > 0 { digits[n] = 48 + (v % 10).to_u8(); n += 1; v = v / 10 }
+    }
+    let k: u64 = 0
+    while k < n && at < cap { w8(buf + at, digits[n - 1 - k]); at += 1; k += 1 }
+    at = put_lit(buf, at, cap, ")\n")
+    let _ = lysis.ffi.WinMem.write(2, buf, at)
+    let _ = exit_process(mut st, 3)
+}
+
+// ---- ucrt: float math (std.f32 / std.f64) ----
+
+pub fn crt_sinf(x: f32) -> f32 { std.f32.sin(x) }
+pub fn crt_cosf(x: f32) -> f32 { std.f32.cos(x) }
+pub fn crt_tanf(x: f32) -> f32 { std.f32.sin(x) / std.f32.cos(x) }
+pub fn crt_asinf(x: f32) -> f32 { std.f32.asin(x) }
+pub fn crt_acosf(x: f32) -> f32 { std.f32.acos(x) }
+pub fn crt_atan2f(y: f32, x: f32) -> f32 { std.f32.atan2(y, x) }
+pub fn crt_sqrtf(x: f32) -> f32 { std.f32.sqrt(x) }
+pub fn crt_powf(x: f32, y: f32) -> f32 { std.f32.pow(x, y) }
+pub fn crt_fmaxf(x: f32, y: f32) -> f32 {
+    if std.f32.is_nan(x) { return y }
+    if std.f32.is_nan(y) { return x }
+    if x > y { x } else { y }
+}
+pub fn crt_fminf(x: f32, y: f32) -> f32 {
+    if std.f32.is_nan(x) { return y }
+    if std.f32.is_nan(y) { return x }
+    if x < y { x } else { y }
+}
+pub fn crt_sin(x: f64) -> f64 { std.f64.sin(x) }
+pub fn crt_cos(x: f64) -> f64 { std.f64.cos(x) }
+pub fn crt_tan(x: f64) -> f64 { std.f64.sin(x) / std.f64.cos(x) }
+pub fn crt_asin(x: f64) -> f64 { std.f64.asin(x) }
+pub fn crt_acos(x: f64) -> f64 { std.f64.acos(x) }
+pub fn crt_atan2(y: f64, x: f64) -> f64 { std.f64.atan2(y, x) }
+pub fn crt_exp(x: f64) -> f64 { std.f64.exp(x) }
+pub fn crt_exp2(x: f64) -> f64 { std.f64.exp2(x) }
+pub fn crt_log(x: f64) -> f64 { std.f64.ln(x) }
+pub fn crt_pow(x: f64, y: f64) -> f64 { std.f64.pow(x, y) }
+pub fn crt_floor(x: f64) -> f64 { std.f64.floor(x) }
+pub fn crt_sqrt(x: f64) -> f64 { std.f64.sqrt(x) }
+
+@overflow(wrap)
+pub fn crt_frexp(x: f64, exp_ptr: u64) -> f64 needs { lysis.ffi.WinMem } {
+    if exp_ptr != 0 { w32(exp_ptr, 0) }
+    let bits = x.to_bits()
+    let e = ((bits >> 52) & 0x7ff).to_u32()
+    let m = bits & 0x000f_ffff_ffff_ffff
+    if e == 0x7ff { return x }
+    if e == 0 {
+        if m == 0 { return x }
+        let scaled = x * 18014398509481984.0
+        let r = crt_frexp(scaled, exp_ptr)
+        if exp_ptr != 0 { w32(exp_ptr, (r32(exp_ptr).to_i32() - 54).to_u32()) }
+        return r
+    }
+    if exp_ptr != 0 { w32(exp_ptr, (e.to_i32() - 1022).to_u32()) }
+    let sign = bits & 0x8000_0000_0000_0000
+    std.f64.from_bits(sign | (0x3feu64 << 52) | m)
+}

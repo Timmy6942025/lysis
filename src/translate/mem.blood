@@ -875,6 +875,7 @@ priv fn tr_cmpxchg(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bo
         lysis.emit.arm64.b_cond_here(mut b, .Eq, 4)
         lysis.emit.arm64.mov_reg_x(mut b, x0, x17)
     }
+    lysis.translate.int.clear_kind(mut b)
     true
 }
 
@@ -911,6 +912,7 @@ priv fn tr_xadd(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool 
                         lysis.emit.arm64.lsl_imm_x(mut b, s, s, sh)
                         lysis.emit.arm64.orr_reg_x(mut b, s, s, x17)
                     }
+                    lysis.translate.int.clear_kind(mut b)
                     true
                 }
                 _ => false
