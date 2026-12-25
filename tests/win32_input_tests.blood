@@ -1,0 +1,261 @@
+/// Win32 input, message queue and window-procedure tests (src/win32/input.blood).
+namespace lysis.tests
+
+priv fn input_state() -> lysis.win32.WinState needs { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+    lysis.ffi.WinMem.event_clear()
+    lysis.win32.init_state(lysis.win32.empty_state())
+}
+
+priv fn input_put_cstr(addr: u64, s: str) needs { lysis.ffi.WinMem } {
+    let i: u64 = 0
+    while i < s.len() {
+        lysis.win32.w8(addr + i, s.byte(i))
+        i += 1
+    }
+    lysis.win32.w8(addr + s.len(), 0)
+}
+
+test "win32 input event queue push get remove clear" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let _ = st
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_KEYDOWN, lysis.win32.HWND_MAIN, 0x41, 0x001E0001, 65, 0x41, 0x1E)
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_MOUSEMOVE, lysis.win32.HWND_MAIN, 0, 0x00C80064, 0, 0, 0)
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_QUIT, 0, 7, 0, 0, 0, 0)
+        assert lysis.ffi.WinMem.event_count() == 3
+        assert lysis.ffi.WinMem.event_get(0, 0) == lysis.win32.WM_KEYDOWN.to_u64()
+        assert lysis.ffi.WinMem.event_get(0, 1) == 0x41
+        assert lysis.ffi.WinMem.event_get(0, 2) == 0x001E0001
+        assert lysis.ffi.WinMem.event_get(0, 6) == 65
+        assert lysis.ffi.WinMem.event_get(0, 7) == 0x41
+        assert lysis.ffi.WinMem.event_get(0, 8) == 0x1E
+        assert lysis.ffi.WinMem.event_get(0, 10) == lysis.win32.HWND_MAIN
+        assert lysis.ffi.WinMem.event_get(1, 4) == 100
+        assert lysis.ffi.WinMem.event_get(1, 5) == 200
+        lysis.ffi.WinMem.event_remove(1)
+        assert lysis.ffi.WinMem.event_count() == 2
+        assert lysis.ffi.WinMem.event_get(1, 0) == lysis.win32.WM_QUIT.to_u64()
+        assert lysis.ffi.WinMem.event_get(1, 1) == 7
+        lysis.ffi.WinMem.event_clear()
+        assert lysis.ffi.WinMem.event_count() == 0
+    }
+}
+
+test "win32 input peek message filter and remove" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let msg = st.scratch
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_KEYDOWN, lysis.win32.HWND_MAIN, 0x41, 0x001E0001, 65, 0x41, 0x1E)
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_MOUSEMOVE, lysis.win32.HWND_MAIN, 0, 0x00C80064, 0, 0, 0)
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_QUIT, 0, 9, 0, 0, 0, 0)
+        // remove = 0 leaves the queue intact
+        assert lysis.win32.peek_message_a(st, msg, 0, 0, 0, 0) == 1
+        assert lysis.ffi.WinMem.event_count() == 3
+        assert lysis.win32.r32(msg + lysis.win32.MSG_MESSAGE) == lysis.win32.WM_KEYDOWN
+        assert lysis.win32.r64(msg + lysis.win32.MSG_HWND) == lysis.win32.HWND_MAIN
+        assert lysis.win32.r64(msg + lysis.win32.MSG_WPARAM) == 0x41
+        assert lysis.win32.r64(msg + lysis.win32.MSG_LPARAM) == 0x001E0001
+        // range filter skips the key message and finds WM_MOUSEMOVE
+        assert lysis.win32.peek_message_a(st, msg, 0, lysis.win32.WM_MOUSEMOVE, lysis.win32.WM_MOUSEMOVE, 1) == 1
+        assert lysis.win32.r32(msg + lysis.win32.MSG_MESSAGE) == lysis.win32.WM_MOUSEMOVE
+        assert lysis.win32.r32(msg + lysis.win32.MSG_PTX) == 100
+        assert lysis.win32.r32(msg + lysis.win32.MSG_PTY) == 200
+        assert lysis.ffi.WinMem.event_count() == 2
+        // hwnd filter: WM_QUIT has hwnd 0, so a HWND_MAIN filter skips it
+        assert lysis.win32.peek_message_a(st, msg, lysis.win32.HWND_MAIN, 0, 0, 1) == 1
+        assert lysis.win32.r32(msg + lysis.win32.MSG_MESSAGE) == lysis.win32.WM_KEYDOWN
+        assert lysis.ffi.WinMem.event_count() == 1
+        assert lysis.win32.peek_message_a(st, msg, lysis.win32.HWND_MAIN, 0, 0, 1) == 0
+        assert lysis.win32.peek_message_a(st, msg, 0, 0, 0, 1) == 1
+        assert lysis.win32.r32(msg + lysis.win32.MSG_MESSAGE) == lysis.win32.WM_QUIT
+        assert lysis.win32.r64(msg + lysis.win32.MSG_WPARAM) == 9
+        assert lysis.ffi.WinMem.event_count() == 0
+    }
+}
+
+test "win32 input get message returns zero on quit" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let msg = st.scratch
+        lysis.win32.post_quit_message(st, 7)
+        assert lysis.win32.get_message_a(st, msg, 0, 0, 0) == 0
+        assert lysis.win32.r32(msg + lysis.win32.MSG_MESSAGE) == lysis.win32.WM_QUIT
+        assert lysis.win32.r64(msg + lysis.win32.MSG_WPARAM) == 7
+        lysis.win32.post_message_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_USER + 5, 0x11, 0x22)
+        assert lysis.win32.get_message_a(st, msg, 0, 0, 0) == 1
+        assert lysis.win32.r32(msg + lysis.win32.MSG_MESSAGE) == lysis.win32.WM_USER + 5
+        assert lysis.win32.r64(msg + lysis.win32.MSG_WPARAM) == 0x11
+        assert lysis.win32.r64(msg + lysis.win32.MSG_LPARAM) == 0x22
+    }
+}
+
+test "win32 input translate message produces wm_char" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let msg = st.scratch
+        lysis.ffi.WinMem.set_key_char(0x41, 97)
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_KEYDOWN, lysis.win32.HWND_MAIN, 0x41, 0x001E0001, 0, 0x41, 0x1E)
+        assert lysis.win32.peek_message_a(st, msg, 0, 0, 0, 0) == 1
+        assert lysis.win32.translate_message(st, msg) == 1
+        assert lysis.ffi.WinMem.event_count() == 2
+        assert lysis.ffi.WinMem.event_get(1, 0) == lysis.win32.WM_CHAR.to_u64()
+        assert lysis.ffi.WinMem.event_get(1, 1) == 97
+        assert lysis.ffi.WinMem.event_get(1, 6) == 97
+        assert lysis.ffi.WinMem.event_get(1, 7) == 0x41
+        // a key-up message is not translated
+        lysis.ffi.WinMem.event_clear()
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_KEYUP, lysis.win32.HWND_MAIN, 0x41, 0xC01E0001, 0, 0x41, 0x1E)
+        assert lysis.win32.peek_message_a(st, msg, 0, 0, 0, 0) == 1
+        assert lysis.win32.translate_message(st, msg) == 0
+        assert lysis.ffi.WinMem.event_count() == 1
+        lysis.ffi.WinMem.set_key_char(0x41, 0)
+    }
+}
+
+test "win32 input key state and async state" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        lysis.ffi.WinMem.key_set(0x57, 1)
+        assert lysis.win32.get_key_state(st, 0x57) == 0x8000
+        // GetAsyncKeyState reports the pressed latch once, then only the down bit
+        assert lysis.win32.get_async_key_state(st, 0x57) == 0x8001
+        assert lysis.win32.get_async_key_state(st, 0x57) == 0x8000
+        lysis.ffi.WinMem.key_set(0x57, 0)
+        assert lysis.win32.get_key_state(st, 0x57) == 0
+        assert lysis.win32.get_async_key_state(st, 0x57) == 0
+        assert lysis.win32.get_async_key_state(st, -1) == 0
+        assert lysis.win32.get_async_key_state(st, 300) == 0
+        assert lysis.win32.get_key_state(st, -5) == 0
+    }
+}
+
+test "win32 input keyboard state buffer" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let buf = st.scratch
+        lysis.ffi.WinMem.key_set(0x41, 1)
+        lysis.ffi.WinMem.key_set(0x10, 1)
+        assert lysis.win32.get_keyboard_state(st, buf) == 1
+        assert lysis.ffi.WinMem.load8(buf + 0x41) == 0x80
+        assert lysis.ffi.WinMem.load8(buf + 0x10) == 0x80
+        assert lysis.ffi.WinMem.load8(buf + 0x42) == 0
+        lysis.ffi.WinMem.key_set(0x41, 0)
+        lysis.ffi.WinMem.key_set(0x10, 0)
+        assert lysis.win32.get_keyboard_state(st, buf) == 1
+        assert lysis.ffi.WinMem.load8(buf + 0x41) == 0
+    }
+}
+
+test "win32 input capture and clip cursor" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let rect = st.scratch
+        let out = st.scratch + 32
+        assert lysis.win32.get_capture(st) == 0
+        assert lysis.win32.set_capture(st, lysis.win32.HWND_MAIN) == 0
+        assert lysis.win32.get_capture(st) == lysis.win32.HWND_MAIN
+        assert lysis.win32.set_capture(st, 0x20002) == lysis.win32.HWND_MAIN
+        assert lysis.win32.release_capture(st) == 1
+        assert lysis.win32.get_capture(st) == 0
+        lysis.win32.w32(rect, 10)
+        lysis.win32.w32(rect + 4, 20)
+        lysis.win32.w32(rect + 8, 300)
+        lysis.win32.w32(rect + 12, 400)
+        assert lysis.win32.clip_cursor(st, rect) == 1
+        assert lysis.win32.get_clip_cursor(st, out) == 1
+        assert lysis.win32.r32(out) == 10
+        assert lysis.win32.r32(out + 4) == 20
+        assert lysis.win32.r32(out + 8) == 300
+        assert lysis.win32.r32(out + 12) == 400
+        assert lysis.win32.clip_cursor(st, 0) == 1
+        assert lysis.win32.get_clip_cursor(st, out) == 0
+    }
+}
+
+test "win32 input cursor pos and show cursor" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let pt = st.scratch
+        assert lysis.win32.set_cursor_pos(st, 123, 456) == 1
+        assert lysis.win32.get_cursor_pos(mut st, pt) == 1
+        assert lysis.win32.r32(pt) == 123
+        assert lysis.win32.r32(pt + 4) == 456
+        let before = lysis.ffi.WinMem.show_cursor(0)
+        assert lysis.win32.show_cursor(mut st, 1) == before + 1
+        assert lysis.win32.show_cursor(mut st, -1) == before
+    }
+}
+
+test "win32 input register class create window dispatch" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let cls = st.scratch
+        let name = st.scratch + 256
+        let msg = st.scratch + 512
+        lysis.ffi.WinMem.fill(cls, 0, 128)
+        input_put_cstr(name, "LysisTestCls")
+        lysis.win32.w64(cls + 8, 0x12345678)
+        lysis.win32.w64(cls + 64, name)
+        assert lysis.win32.register_class_ex_a(st, cls) == 1
+        assert lysis.win32.create_window_ex_a(st, 0, name, 0, 0, 0, 0, 640, 400) == lysis.win32.HWND_MAIN
+        assert lysis.ffi.WinMem.window_proc(lysis.win32.HWND_MAIN) == 0x12345678
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_KEYDOWN, lysis.win32.HWND_MAIN, 0x41, 0x001E0001, 65, 0x41, 0x1E)
+        assert lysis.win32.peek_message_a(st, msg, 0, 0, 0, 1) == 1
+        let s2 = st.clone()
+        assert lysis.win32.dispatch_message_a(mut s2, msg) == 0
+        assert s2.guest_call == 1
+        assert s2.call_target == 0x12345678
+        assert s2.call_a0 == lysis.win32.HWND_MAIN
+        assert s2.call_a1 == lysis.win32.WM_KEYDOWN.to_u64()
+        assert s2.call_a2 == 0x41
+        assert s2.call_a3 == 0x001E0001
+        s2.guest_call = 0
+        // a class registered with a null wndProc falls back to DefWindowProcA
+        lysis.win32.w64(cls + 8, 0)
+        assert lysis.win32.register_class_ex_a(st, cls) == 1
+        assert lysis.win32.create_window_ex_a(st, 0, name, 0, 0, 0, 0, 640, 400) == lysis.win32.HWND_MAIN
+        assert lysis.ffi.WinMem.window_proc(lysis.win32.HWND_MAIN) == 0
+        lysis.ffi.WinMem.event_clear()
+        lysis.ffi.WinMem.event_push(lysis.win32.WM_MOUSEMOVE, lysis.win32.HWND_MAIN, 0, 0x00C80064, 0, 0, 0)
+        assert lysis.win32.peek_message_a(st, msg, 0, 0, 0, 1) == 1
+        assert lysis.win32.dispatch_message_a(mut s2, msg) == 0
+        assert s2.guest_call == 0
+        assert lysis.ffi.WinMem.event_count() == 0
+    }
+}
+
+test "win32 input def window proc close posts quit" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        assert lysis.win32.def_window_proc_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_ERASEBKGND, 0, 0) == 1
+        assert lysis.win32.def_window_proc_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_NCCREATE, 0, 0) == 1
+        assert lysis.win32.def_window_proc_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_NCCALCSIZE, 0, 0) == 1
+        assert lysis.ffi.WinMem.event_count() == 0
+        assert lysis.win32.def_window_proc_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_CLOSE, 0, 0) == 0
+        assert lysis.ffi.WinMem.event_count() == 1
+        assert lysis.ffi.WinMem.event_get(0, 0) == lysis.win32.WM_QUIT.to_u64()
+        lysis.ffi.WinMem.event_clear()
+        assert lysis.win32.send_message_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_DESTROY, 0, 0) == 0
+        assert lysis.ffi.WinMem.event_count() == 1
+        assert lysis.ffi.WinMem.event_get(0, 0) == lysis.win32.WM_QUIT.to_u64()
+    }
+}
+
+test "win32 input queue status wait message and window text" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = input_state()
+        let title = st.scratch
+        input_put_cstr(title, "Lysis Window")
+        assert lysis.win32.set_window_text_a(st, lysis.win32.HWND_MAIN, title) == 1
+        assert lysis.win32.get_queue_status(st, 0) == 0
+        lysis.win32.post_message_a(st, lysis.win32.HWND_MAIN, lysis.win32.WM_USER, 1, 2)
+        assert lysis.win32.get_queue_status(st, 0) == 1
+        assert lysis.win32.wait_message(st) == 1
+        lysis.ffi.WinMem.event_clear()
+        assert lysis.win32.get_queue_status(st, 0) == 0
+        assert lysis.win32.get_message_pos(st) == 0
+        assert lysis.win32.get_message_time(st) == 0
+        assert lysis.win32.get_input_state(st) == 0
+        assert lysis.win32.get_double_click_time(st) == 500
+    }
+}

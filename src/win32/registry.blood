@@ -2,11 +2,11 @@
 /// `tools/win/gen_registry.py`; do not edit by hand.
 namespace lysis.win32
 
-pub const API_COUNT: u64 = 466
-pub const API_REAL_COUNT: u64 = 371
+pub const API_COUNT: u64 = 710
+pub const API_REAL_COUNT: u64 = 615
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 466] = [
+const IMPORT_NAMES: [str; 710] = [
     "init"
     "set_main"
     "set_args"
@@ -378,6 +378,250 @@ const IMPORT_NAMES: [str; 466] = [
     "putchar"
     "puts"
     "fseek"
+    "GetMessageA"
+    "PostMessageA"
+    "SendMessageA"
+    "RegisterClassExW"
+    "RegisterClassA"
+    "RegisterClassW"
+    "UnregisterClassA"
+    "UnregisterClassW"
+    "CreateWindowExW"
+    "SetWindowTextW"
+    "GetAsyncKeyState"
+    "GetKeyState"
+    "GetKeyboardState"
+    "SetCapture"
+    "ReleaseCapture"
+    "GetCapture"
+    "ClipCursor"
+    "GetClipCursor"
+    "SetCursorPos"
+    "SetCursor"
+    "LoadCursorA"
+    "LoadCursorW"
+    "LoadIconA"
+    "LoadIconW"
+    "GetFocus"
+    "SetFocus"
+    "SetActiveWindow"
+    "BringWindowToTop"
+    "IsWindowEnabled"
+    "EnableWindow"
+    "IsIconic"
+    "IsZoomed"
+    "IsWindowUnicode"
+    "UpdateWindow"
+    "InvalidateRect"
+    "ValidateRect"
+    "BeginPaint"
+    "EndPaint"
+    "GetWindowDC"
+    "GetDCEx"
+    "RedrawWindow"
+    "LockWindowUpdate"
+    "PrintWindow"
+    "ShowWindowAsync"
+    "GetTopWindow"
+    "GetWindow"
+    "GetParent"
+    "GetAncestor"
+    "GetShellWindow"
+    "FindWindowA"
+    "FindWindowW"
+    "EnumWindows"
+    "GetWindowTextA"
+    "GetWindowTextW"
+    "GetClassNameA"
+    "GetClassNameW"
+    "GetWindowPlacement"
+    "SetWindowPlacement"
+    "GetWindowInfo"
+    "GetClassInfoExA"
+    "GetClassInfoExW"
+    "GetClassInfoA"
+    "GetClassInfoW"
+    "GetClassLongA"
+    "SetClassLongA"
+    "GetClassLongPtrA"
+    "SetClassLongPtrA"
+    "GetWindowLongA"
+    "SetWindowLongA"
+    "GetMessagePos"
+    "GetMessageTime"
+    "GetMessageExtraInfo"
+    "SetMessageExtraInfo"
+    "GetQueueStatus"
+    "GetInputState"
+    "WaitMessage"
+    "MsgWaitForMultipleObjects"
+    "GetLastInputInfo"
+    "SetTimer"
+    "KillTimer"
+    "MapVirtualKeyA"
+    "MapVirtualKeyW"
+    "GetKeyNameTextA"
+    "GetKeyNameTextW"
+    "GetKeyboardLayout"
+    "GetKeyboardType"
+    "GetCursorInfo"
+    "GetCursor"
+    "SetSystemCursor"
+    "SwapMouseButton"
+    "GetDoubleClickTime"
+    "SetDoubleClickTime"
+    "TrackMouseEvent"
+    "GetIconInfo"
+    "CreateCursor"
+    "DestroyCursor"
+    "CopyIcon"
+    "DrawIcon"
+    "DrawIconEx"
+    "GetMenu"
+    "GetSystemMenu"
+    "GetWindowRgn"
+    "SetWindowRgn"
+    "GetUpdateRect"
+    "GetUpdateRgn"
+    "SetLayeredWindowAttributes"
+    "UpdateLayeredWindow"
+    "GetLayeredWindowAttributes"
+    "SetWindowDisplayAffinity"
+    "GetWindowDisplayAffinity"
+    "IsHungAppWindow"
+    "IsGuiThread"
+    "GetGuiResources"
+    "GetProcessWindowStation"
+    "GetThreadDesktop"
+    "SetThreadDesktop"
+    "IsThemeActive"
+    "IsAppThemed"
+    "OpenThemeData"
+    "CloseThemeData"
+    "GetWindowTheme"
+    "SetWindowTheme"
+    "SetProcessDpiAwarenessContext"
+    "GetDpiForMonitor"
+    "GetCaretBlinkTime"
+    "GetCaretPos"
+    "SetCaretPos"
+    "CreateCaret"
+    "DestroyCaret"
+    "ShowCaret"
+    "HideCaret"
+    "GetTitleBarInfo"
+    "GetScrollBarInfo"
+    "GetComboBoxInfo"
+    "GetListBoxInfo"
+    "GetMenuBarInfo"
+    "GetWindowModuleFileNameA"
+    "RealGetWindowClassA"
+    "GetWindowTextLengthA"
+    "GetWindowTextLengthW"
+    "InternalGetWindowText"
+    "AllowSetForegroundWindow"
+    "LockSetForegroundWindow"
+    "FlashWindow"
+    "FlashWindowEx"
+    "AnimateWindow"
+    "IsWindowInDestroy"
+    "GhostWindowFromHungWindow"
+    "HungWindowFromGhostWindow"
+    "GetWindowRgnBox"
+    "ExcludeUpdateRgn"
+    "InvalidateRgn"
+    "ValidateRgn"
+    "ScrollWindow"
+    "ScrollWindowEx"
+    "SetScrollInfo"
+    "GetScrollInfo"
+    "ShowScrollBar"
+    "EnableScrollBar"
+    "SetScrollPos"
+    "GetScrollPos"
+    "SetScrollRange"
+    "GetScrollRange"
+    "BeginDeferWindowPos"
+    "DeferWindowPos"
+    "EndDeferWindowPos"
+    "AdjustWindowRectExForDpi"
+    "MapWindowPoints"
+    "WindowFromPoint"
+    "ChildWindowFromPoint"
+    "ChildWindowFromPointEx"
+    "RealChildWindowFromPoint"
+    "WindowFromDC"
+    "EnumChildWindows"
+    "EnumThreadWindows"
+    "MessageBoxExA"
+    "MessageBeep"
+    "PostThreadMessageA"
+    "PostThreadMessageW"
+    "SendMessageTimeoutA"
+    "SendMessageTimeoutW"
+    "SendNotifyMessageA"
+    "SendNotifyMessageW"
+    "SendMessageCallbackA"
+    "SendMessageCallbackW"
+    "BroadcastSystemMessageA"
+    "BroadcastSystemMessageW"
+    "RegisterWindowMessageA"
+    "RegisterWindowMessageW"
+    "ReplyMessage"
+    "InSendMessage"
+    "InSendMessageEx"
+    "MapVirtualKeyExA"
+    "MapVirtualKeyExW"
+    "VkKeyScanA"
+    "VkKeyScanW"
+    "VkKeyScanExA"
+    "VkKeyScanExW"
+    "ToAscii"
+    "ToAsciiEx"
+    "ToUnicode"
+    "ToUnicodeEx"
+    "OemKeyScan"
+    "GetKeyboardLayoutList"
+    "GetKeyboardLayoutNameA"
+    "GetKeyboardLayoutNameW"
+    "LoadKeyboardLayoutA"
+    "LoadKeyboardLayoutW"
+    "ActivateKeyboardLayout"
+    "UnloadKeyboardLayout"
+    "SetWindowsHookExA"
+    "SetWindowsHookExW"
+    "UnhookWindowsHookEx"
+    "CallNextHookEx"
+    "SetWinEventHook"
+    "UnhookWinEvent"
+    "BlockInput"
+    "LoadCursorFromFileA"
+    "LoadCursorFromFileW"
+    "CopyCursor"
+    "GetIconInfoExA"
+    "GetIconInfoExW"
+    "LoadImageA"
+    "LoadImageW"
+    "DestroyIcon"
+    "CreateIcon"
+    "CreateIconIndirect"
+    "SystemParametersInfoA"
+    "SystemParametersInfoW"
+    "GetThreadDpiAwarenessContext"
+    "GetWindowDpiAwarenessContext"
+    "GetAwarenessFromDpiAwarenessContext"
+    "AreDpiAwarenessContextsEqual"
+    "EnableNonClientDpiScaling"
+    "SetThreadDpiAwarenessContext"
+    "SetProcessDPIAware"
+    "IsProcessDPIAware"
+    "SetProcessDpiAwareness"
+    "GetProcessDpiAwareness"
+    "GetScaleFactorForDevice"
+    "GetScaleFactorForMonitor"
+    "SendInput"
+    "keybd_event"
+    "mouse_event"
     "GetEnvironmentVariableA"
     "SetCurrentDirectoryW"
     "FindClose"
@@ -475,7 +719,7 @@ const IMPORT_NAMES: [str; 466] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 466] = [
+const EXPORT_SYMBOLS: [str; 710] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"
@@ -847,6 +1091,250 @@ const EXPORT_SYMBOLS: [str; 466] = [
     "lysis_win_putchar"
     "lysis_win_puts"
     "lysis_win_fseek"
+    "GetMessageA"
+    "lysis_win_PostMessageA"
+    "lysis_win_SendMessageA"
+    "lysis_win_RegisterClassExW"
+    "lysis_win_RegisterClassA"
+    "lysis_win_RegisterClassW"
+    "lysis_win_UnregisterClassA"
+    "lysis_win_UnregisterClassW"
+    "CreateWindowExW"
+    "SetWindowTextW"
+    "GetAsyncKeyState"
+    "GetKeyState"
+    "GetKeyboardState"
+    "SetCapture"
+    "ReleaseCapture"
+    "GetCapture"
+    "lysis_win_ClipCursor"
+    "GetClipCursor"
+    "SetCursorPos"
+    "SetCursor"
+    "LoadCursorA"
+    "LoadCursorW"
+    "LoadIconA"
+    "LoadIconW"
+    "GetFocus"
+    "SetFocus"
+    "SetActiveWindow"
+    "lysis_win_BringWindowToTop"
+    "IsWindowEnabled"
+    "lysis_win_EnableWindow"
+    "IsIconic"
+    "IsZoomed"
+    "IsWindowUnicode"
+    "lysis_win_UpdateWindow"
+    "lysis_win_InvalidateRect"
+    "lysis_win_ValidateRect"
+    "lysis_win_BeginPaint"
+    "lysis_win_EndPaint"
+    "GetWindowDC"
+    "GetDCEx"
+    "lysis_win_RedrawWindow"
+    "lysis_win_LockWindowUpdate"
+    "lysis_win_PrintWindow"
+    "lysis_win_ShowWindowAsync"
+    "GetTopWindow"
+    "GetWindow"
+    "GetParent"
+    "GetAncestor"
+    "GetShellWindow"
+    "lysis_win_FindWindowA"
+    "lysis_win_FindWindowW"
+    "lysis_win_EnumWindows"
+    "GetWindowTextA"
+    "GetWindowTextW"
+    "GetClassNameA"
+    "GetClassNameW"
+    "GetWindowPlacement"
+    "SetWindowPlacement"
+    "GetWindowInfo"
+    "GetClassInfoExA"
+    "GetClassInfoExW"
+    "GetClassInfoA"
+    "GetClassInfoW"
+    "GetClassLongA"
+    "SetClassLongA"
+    "GetClassLongPtrA"
+    "SetClassLongPtrA"
+    "GetWindowLongA"
+    "SetWindowLongA"
+    "GetMessagePos"
+    "GetMessageTime"
+    "GetMessageExtraInfo"
+    "SetMessageExtraInfo"
+    "GetQueueStatus"
+    "GetInputState"
+    "WaitMessage"
+    "lysis_win_MsgWaitForMultipleObjects"
+    "GetLastInputInfo"
+    "SetTimer"
+    "lysis_win_KillTimer"
+    "MapVirtualKeyA"
+    "MapVirtualKeyW"
+    "GetKeyNameTextA"
+    "GetKeyNameTextW"
+    "GetKeyboardLayout"
+    "GetKeyboardType"
+    "GetCursorInfo"
+    "GetCursor"
+    "SetSystemCursor"
+    "lysis_win_SwapMouseButton"
+    "GetDoubleClickTime"
+    "SetDoubleClickTime"
+    "lysis_win_TrackMouseEvent"
+    "GetIconInfo"
+    "CreateCursor"
+    "lysis_win_DestroyCursor"
+    "CopyIcon"
+    "lysis_win_DrawIcon"
+    "lysis_win_DrawIconEx"
+    "GetMenu"
+    "GetSystemMenu"
+    "GetWindowRgn"
+    "SetWindowRgn"
+    "GetUpdateRect"
+    "GetUpdateRgn"
+    "SetLayeredWindowAttributes"
+    "lysis_win_UpdateLayeredWindow"
+    "GetLayeredWindowAttributes"
+    "SetWindowDisplayAffinity"
+    "GetWindowDisplayAffinity"
+    "IsHungAppWindow"
+    "IsGuiThread"
+    "GetGuiResources"
+    "GetProcessWindowStation"
+    "GetThreadDesktop"
+    "SetThreadDesktop"
+    "IsThemeActive"
+    "IsAppThemed"
+    "OpenThemeData"
+    "CloseThemeData"
+    "GetWindowTheme"
+    "SetWindowTheme"
+    "SetProcessDpiAwarenessContext"
+    "GetDpiForMonitor"
+    "GetCaretBlinkTime"
+    "GetCaretPos"
+    "SetCaretPos"
+    "CreateCaret"
+    "lysis_win_DestroyCaret"
+    "lysis_win_ShowCaret"
+    "lysis_win_HideCaret"
+    "GetTitleBarInfo"
+    "GetScrollBarInfo"
+    "GetComboBoxInfo"
+    "GetListBoxInfo"
+    "GetMenuBarInfo"
+    "GetWindowModuleFileNameA"
+    "lysis_win_RealGetWindowClassA"
+    "GetWindowTextLengthA"
+    "GetWindowTextLengthW"
+    "lysis_win_InternalGetWindowText"
+    "lysis_win_AllowSetForegroundWindow"
+    "lysis_win_LockSetForegroundWindow"
+    "lysis_win_FlashWindow"
+    "lysis_win_FlashWindowEx"
+    "lysis_win_AnimateWindow"
+    "IsWindowInDestroy"
+    "lysis_win_GhostWindowFromHungWindow"
+    "lysis_win_HungWindowFromGhostWindow"
+    "GetWindowRgnBox"
+    "lysis_win_ExcludeUpdateRgn"
+    "lysis_win_InvalidateRgn"
+    "lysis_win_ValidateRgn"
+    "lysis_win_ScrollWindow"
+    "lysis_win_ScrollWindowEx"
+    "SetScrollInfo"
+    "GetScrollInfo"
+    "lysis_win_ShowScrollBar"
+    "lysis_win_EnableScrollBar"
+    "SetScrollPos"
+    "GetScrollPos"
+    "SetScrollRange"
+    "GetScrollRange"
+    "lysis_win_BeginDeferWindowPos"
+    "lysis_win_DeferWindowPos"
+    "lysis_win_EndDeferWindowPos"
+    "lysis_win_AdjustWindowRectExForDpi"
+    "MapWindowPoints"
+    "lysis_win_WindowFromPoint"
+    "lysis_win_ChildWindowFromPoint"
+    "lysis_win_ChildWindowFromPointEx"
+    "lysis_win_RealChildWindowFromPoint"
+    "lysis_win_WindowFromDC"
+    "lysis_win_EnumChildWindows"
+    "lysis_win_EnumThreadWindows"
+    "lysis_win_MessageBoxExA"
+    "lysis_win_MessageBeep"
+    "lysis_win_PostThreadMessageA"
+    "lysis_win_PostThreadMessageW"
+    "lysis_win_SendMessageTimeoutA"
+    "lysis_win_SendMessageTimeoutW"
+    "lysis_win_SendNotifyMessageA"
+    "lysis_win_SendNotifyMessageW"
+    "lysis_win_SendMessageCallbackA"
+    "lysis_win_SendMessageCallbackW"
+    "lysis_win_BroadcastSystemMessageA"
+    "lysis_win_BroadcastSystemMessageW"
+    "lysis_win_RegisterWindowMessageA"
+    "lysis_win_RegisterWindowMessageW"
+    "lysis_win_ReplyMessage"
+    "lysis_win_InSendMessage"
+    "lysis_win_InSendMessageEx"
+    "MapVirtualKeyExA"
+    "MapVirtualKeyExW"
+    "lysis_win_VkKeyScanA"
+    "lysis_win_VkKeyScanW"
+    "lysis_win_VkKeyScanExA"
+    "lysis_win_VkKeyScanExW"
+    "lysis_win_ToAscii"
+    "lysis_win_ToAsciiEx"
+    "lysis_win_ToUnicode"
+    "lysis_win_ToUnicodeEx"
+    "lysis_win_OemKeyScan"
+    "GetKeyboardLayoutList"
+    "GetKeyboardLayoutNameA"
+    "GetKeyboardLayoutNameW"
+    "LoadKeyboardLayoutA"
+    "LoadKeyboardLayoutW"
+    "lysis_win_ActivateKeyboardLayout"
+    "lysis_win_UnloadKeyboardLayout"
+    "SetWindowsHookExA"
+    "SetWindowsHookExW"
+    "lysis_win_UnhookWindowsHookEx"
+    "lysis_win_CallNextHookEx"
+    "SetWinEventHook"
+    "lysis_win_UnhookWinEvent"
+    "lysis_win_BlockInput"
+    "LoadCursorFromFileA"
+    "LoadCursorFromFileW"
+    "CopyCursor"
+    "GetIconInfoExA"
+    "GetIconInfoExW"
+    "LoadImageA"
+    "LoadImageW"
+    "lysis_win_DestroyIcon"
+    "CreateIcon"
+    "CreateIconIndirect"
+    "lysis_win_SystemParametersInfoA"
+    "lysis_win_SystemParametersInfoW"
+    "GetThreadDpiAwarenessContext"
+    "GetWindowDpiAwarenessContext"
+    "GetAwarenessFromDpiAwarenessContext"
+    "lysis_win_AreDpiAwarenessContextsEqual"
+    "lysis_win_EnableNonClientDpiScaling"
+    "SetThreadDpiAwarenessContext"
+    "SetProcessDPIAware"
+    "IsProcessDPIAware"
+    "SetProcessDpiAwareness"
+    "GetProcessDpiAwareness"
+    "GetScaleFactorForDevice"
+    "GetScaleFactorForMonitor"
+    "lysis_win_SendInput"
+    "lysis_win_keybd_event"
+    "lysis_win_mouse_event"
     "stub_GetEnvironmentVariableA"
     "stub_SetCurrentDirectoryW"
     "stub_FindClose"
@@ -1465,13 +1953,13 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ff
         343 => api_dx_95(a[0])
         344 => api_dx_stretchdibits(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5].to_i32(), a[6].to_i32(), a[7].to_i32(), a[8].to_i32(), a[9], a[10], a[11].to_u32(), a[12].to_u32())
         345 => api_dx_swapbuffers(a[0])
-        346 => api_dx_registerclassexa(a[0])
+        346 => api_dx_registerclassexa(st, a[0])
         347 => api_dx_adjustwindowrect(a[0], a[1].to_u32(), a[2].to_u32())
-        348 => api_dx_defwindowproca(a[0], a[1].to_u32(), a[2], a[3])
-        349 => api_dx_translatemessage(a[0])
-        350 => api_dx_dispatchmessagea(a[0])
-        351 => { api_dx_postquitmessage(a[0].to_u32()); 0 }
-        352 => api_dx_setwindowtexta(a[0], a[1])
+        348 => api_dx_defwindowproca(st, a[0], a[1].to_u32(), a[2], a[3])
+        349 => api_dx_translatemessage(st, a[0])
+        350 => api_dx_dispatchmessagea(mut st, a[0])
+        351 => { api_dx_postquitmessage(st, a[0].to_u32()); 0 }
+        352 => api_dx_setwindowtexta(st, a[0], a[1])
         353 => api_dx_messageboxw(a[0], a[1], a[2], a[3].to_u32())
         354 => api_dx_tolower(a[0].to_u32())
         355 => api_dx_toupper(a[0].to_u32())
@@ -1490,6 +1978,250 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 16]) -> u64 needs { lysis.ff
         368 => api_dx_putchar(a[0].to_u32())
         369 => api_dx_puts(a[0])
         370 => api_dx_fseek(a[0], a[1].to_i32(), a[2].to_i32())
+        371 => api_get_message_a(st, a[0], a[1], a[2].to_u32(), a[3].to_u32()).to_i64().to_u64()
+        372 => api_post_message_a(st, a[0], a[1].to_u32(), a[2], a[3]).to_u64()
+        373 => api_send_message_a(st, a[0], a[1].to_u32(), a[2], a[3])
+        374 => api_register_class_ex_w(st, a[0])
+        375 => api_register_class_a(st, a[0])
+        376 => api_register_class_w(st, a[0])
+        377 => api_unregister_class_a(st, a[0], a[1]).to_u64()
+        378 => api_unregister_class_w(st, a[0], a[1]).to_u64()
+        379 => api_create_window_ex_w(st, a[0].to_u32(), a[1], a[2], a[3].to_u32(), a[4].to_i32(), a[5].to_i32(), a[6].to_i32(), a[7].to_i32())
+        380 => api_set_window_text_w(st, a[0], a[1])
+        381 => api_get_async_key_state(st, a[0].to_i32()).to_i64().to_u64()
+        382 => api_get_key_state(st, a[0].to_i32()).to_i64().to_u64()
+        383 => api_get_keyboard_state(st, a[0]).to_u64()
+        384 => api_set_capture(st, a[0])
+        385 => api_release_capture(st).to_u64()
+        386 => api_get_capture(st)
+        387 => api_clip_cursor(st, a[0]).to_u64()
+        388 => api_get_clip_cursor(st, a[0]).to_u64()
+        389 => api_set_cursor_pos(st, a[0].to_i32(), a[1].to_i32()).to_u64()
+        390 => api_set_cursor(st, a[0])
+        391 => api_load_cursor_a(st, a[0], a[1])
+        392 => api_load_cursor_w(st, a[0], a[1])
+        393 => api_load_icon_a(st, a[0], a[1])
+        394 => api_load_icon_w(st, a[0], a[1])
+        395 => api_get_focus(st)
+        396 => api_set_focus(st, a[0])
+        397 => api_set_active_window(st, a[0])
+        398 => api_bring_window_to_top(st, a[0]).to_u64()
+        399 => api_is_window_enabled(st, a[0]).to_u64()
+        400 => api_enable_window(st, a[0], a[1].to_u32()).to_u64()
+        401 => api_is_iconic(st, a[0]).to_u64()
+        402 => api_is_zoomed(st, a[0]).to_u64()
+        403 => api_is_window_unicode(st, a[0]).to_u64()
+        404 => api_update_window(st, a[0]).to_u64()
+        405 => api_invalidate_rect(st, a[0], a[1], a[2].to_u32()).to_u64()
+        406 => api_validate_rect(st, a[0], a[1]).to_u64()
+        407 => api_begin_paint(st, a[0], a[1])
+        408 => api_end_paint(st, a[0], a[1]).to_u64()
+        409 => api_get_window_dc(st, a[0])
+        410 => api_get_dc_ex(st, a[0], a[1], a[2].to_u32())
+        411 => api_redraw_window(st, a[0], a[1], a[2].to_u32()).to_u64()
+        412 => api_lock_window_update(st, a[0]).to_u64()
+        413 => api_print_window(st, a[0], a[1], a[2].to_u32()).to_u64()
+        414 => api_show_window_async(st, a[0], a[1].to_u32()).to_u64()
+        415 => api_get_top_window(st, a[0])
+        416 => api_get_window(st, a[0], a[1].to_u32())
+        417 => api_get_parent(st, a[0])
+        418 => api_get_ancestor(st, a[0], a[1].to_u32())
+        419 => api_get_shell_window(st)
+        420 => api_find_window_a(st, a[0], a[1])
+        421 => api_find_window_w(st, a[0], a[1])
+        422 => api_enum_windows(st, a[0], a[1]).to_u64()
+        423 => api_get_window_text_a(st, a[0], a[1], a[2].to_i32()).to_i64().to_u64()
+        424 => api_get_window_text_w(st, a[0], a[1], a[2].to_i32()).to_i64().to_u64()
+        425 => api_get_class_name_a(st, a[0], a[1], a[2].to_i32()).to_i64().to_u64()
+        426 => api_get_class_name_w(st, a[0], a[1], a[2].to_i32()).to_i64().to_u64()
+        427 => api_get_window_placement(st, a[0], a[1]).to_u64()
+        428 => api_set_window_placement(st, a[0], a[1]).to_u64()
+        429 => api_get_window_info(st, a[0], a[1]).to_u64()
+        430 => api_get_class_info_ex_a(st, a[0], a[1], a[2]).to_u64()
+        431 => api_get_class_info_ex_w(st, a[0], a[1], a[2]).to_u64()
+        432 => api_get_class_info_a(st, a[0], a[1], a[2]).to_u64()
+        433 => api_get_class_info_w(st, a[0], a[1], a[2]).to_u64()
+        434 => api_get_class_long_a(st, a[0], a[1].to_i32())
+        435 => api_set_class_long_a(st, a[0], a[1].to_i32(), a[2])
+        436 => api_get_class_long_ptr_a(st, a[0], a[1].to_i32())
+        437 => api_set_class_long_ptr_a(st, a[0], a[1].to_i32(), a[2])
+        438 => api_get_window_long_a(st, a[0], a[1].to_i32())
+        439 => api_set_window_long_a(st, a[0], a[1].to_i32(), a[2])
+        440 => api_get_message_pos(st).to_u64()
+        441 => api_get_message_time(st).to_u64()
+        442 => api_get_message_extra_info(st)
+        443 => api_set_message_extra_info(st, a[0])
+        444 => api_get_queue_status(st, a[0].to_u32()).to_u64()
+        445 => api_get_input_state(st).to_u64()
+        446 => api_wait_message(st).to_u64()
+        447 => api_msg_wait_for_multiple_objects(st, a[0].to_u32(), a[1], a[2].to_u32(), a[3].to_u32()).to_u64()
+        448 => api_get_last_input_info(st, a[0]).to_u64()
+        449 => api_set_timer(st, a[0], a[1], a[2].to_u32(), a[3])
+        450 => api_kill_timer(st, a[0], a[1]).to_u64()
+        451 => api_map_virtual_key_a(st, a[0].to_u32(), a[1].to_u32()).to_u64()
+        452 => api_map_virtual_key_w(st, a[0].to_u32(), a[1].to_u32()).to_u64()
+        453 => api_get_key_name_text_a(st, a[0].to_i32(), a[1], a[2].to_i32()).to_i64().to_u64()
+        454 => api_get_key_name_text_w(st, a[0].to_i32(), a[1], a[2].to_i32()).to_i64().to_u64()
+        455 => api_get_keyboard_layout(st, a[0])
+        456 => api_get_keyboard_type(st, a[0].to_i32()).to_i64().to_u64()
+        457 => api_get_cursor_info(st, a[0]).to_u64()
+        458 => api_get_cursor(st)
+        459 => api_set_system_cursor(st, a[0].to_u32(), a[1]).to_u64()
+        460 => api_swap_mouse_button(st, a[0].to_u32()).to_u64()
+        461 => api_get_double_click_time(st).to_u64()
+        462 => api_set_double_click_time(st, a[0].to_u32()).to_u64()
+        463 => api_track_mouse_event(st, a[0].to_u32(), a[1], a[2]).to_u64()
+        464 => api_get_icon_info(st, a[0], a[1]).to_u64()
+        465 => api_create_cursor(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5], a[6])
+        466 => api_destroy_cursor(st, a[0]).to_u64()
+        467 => api_copy_icon(st, a[0])
+        468 => api_draw_icon(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3]).to_u64()
+        469 => api_draw_icon_ex(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5], a[6].to_u32(), a[7].to_u32(), a[8]).to_u64()
+        470 => api_get_menu(st, a[0])
+        471 => api_get_system_menu(st, a[0], a[1].to_u32())
+        472 => api_get_window_rgn(st, a[0], a[1]).to_u64()
+        473 => api_set_window_rgn(st, a[0], a[1], a[2].to_u32()).to_u64()
+        474 => api_get_update_rect(st, a[0], a[1]).to_u64()
+        475 => api_get_update_rgn(st, a[0], a[1]).to_u64()
+        476 => api_set_layered_window_attributes(st, a[0], a[1].to_u32(), a[2].to_u8(), a[3].to_u32()).to_u64()
+        477 => api_update_layered_window(st, a[0], a[1], a[2], a[3], a[4], a[5], a[6].to_u32(), a[7].to_u8(), a[8].to_u32()).to_u64()
+        478 => api_get_layered_window_attributes(st, a[0], a[1], a[2], a[3]).to_u64()
+        479 => api_set_window_display_affinity(st, a[0], a[1].to_u32()).to_u64()
+        480 => api_get_window_display_affinity(st, a[0], a[1]).to_u64()
+        481 => api_is_hung_app_window(st, a[0]).to_u64()
+        482 => api_is_gui_thread(st, a[0].to_u32()).to_u64()
+        483 => api_get_gui_resources(st, a[0], a[1].to_u32()).to_u64()
+        484 => api_get_process_window_station(st)
+        485 => api_get_thread_desktop(st, a[0].to_u32())
+        486 => api_set_thread_desktop(st, a[0]).to_u64()
+        487 => api_is_theme_active(st).to_u64()
+        488 => api_is_app_themed(st).to_u64()
+        489 => api_open_theme_data(st, a[0], a[1])
+        490 => api_close_theme_data(st, a[0]).to_u64()
+        491 => api_get_window_theme(st, a[0], a[1])
+        492 => api_set_window_theme(st, a[0], a[1], a[2]).to_u64()
+        493 => api_set_process_dpi_awareness_context(st, a[0]).to_u64()
+        494 => api_get_dpi_for_monitor(st, a[0], a[1].to_u32(), a[2], a[3]).to_i64().to_u64()
+        495 => api_get_caret_blink_time(st).to_u64()
+        496 => api_get_caret_pos(st, a[0]).to_u64()
+        497 => api_set_caret_pos(st, a[0].to_i32(), a[1].to_i32()).to_u64()
+        498 => api_create_caret(st, a[0], a[1].to_i32(), a[2].to_i32()).to_u64()
+        499 => api_destroy_caret(st).to_u64()
+        500 => api_show_caret(st, a[0]).to_u64()
+        501 => api_hide_caret(st, a[0]).to_u64()
+        502 => api_get_title_bar_info(st, a[0], a[1]).to_u64()
+        503 => api_get_scroll_bar_info(st, a[0], a[1].to_i32(), a[2]).to_u64()
+        504 => api_get_combo_box_info(st, a[0], a[1]).to_u64()
+        505 => api_get_list_box_info(st, a[0], a[1]).to_u64()
+        506 => api_get_menu_bar_info(st, a[0], a[1]).to_u64()
+        507 => api_get_window_module_file_name_a(st, a[0], a[1], a[2].to_u32()).to_u64()
+        508 => api_real_get_window_class_a(st, a[0], a[1], a[2].to_u32()).to_u64()
+        509 => api_get_window_text_length_a(st, a[0]).to_i64().to_u64()
+        510 => api_get_window_text_length_w(st, a[0]).to_i64().to_u64()
+        511 => api_internal_get_window_text(st, a[0], a[1], a[2].to_i32()).to_i64().to_u64()
+        512 => api_allow_set_foreground_window(st, a[0].to_u32()).to_u64()
+        513 => api_lock_set_foreground_window(st, a[0].to_u32()).to_u64()
+        514 => api_flash_window(st, a[0], a[1].to_u32()).to_u64()
+        515 => api_flash_window_ex(st, a[0]).to_u64()
+        516 => api_animate_window(st, a[0], a[1].to_u32(), a[2].to_u32()).to_u64()
+        517 => api_is_window_in_destroy(st, a[0]).to_u64()
+        518 => api_ghost_window_from_hung_window(st, a[0])
+        519 => api_hung_window_from_ghost_window(st, a[0])
+        520 => api_get_window_rgn_box(st, a[0], a[1]).to_u64()
+        521 => api_exclude_update_rgn(st, a[0], a[1]).to_u64()
+        522 => api_invalidate_rgn(st, a[0], a[1], a[2].to_u32()).to_u64()
+        523 => api_validate_rgn(st, a[0], a[1]).to_u64()
+        524 => api_scroll_window(st, a[0], a[1].to_i32(), a[2].to_i32()).to_u64()
+        525 => api_scroll_window_ex(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3], a[4], a[5].to_u32()).to_u64()
+        526 => api_set_scroll_info(st, a[0], a[1].to_i32(), a[2], a[3].to_u32()).to_u64()
+        527 => api_get_scroll_info(st, a[0], a[1].to_i32(), a[2]).to_u64()
+        528 => api_show_scroll_bar(st, a[0], a[1].to_i32(), a[2].to_u32()).to_u64()
+        529 => api_enable_scroll_bar(st, a[0], a[1].to_i32(), a[2].to_u32()).to_u64()
+        530 => api_set_scroll_pos(st, a[0], a[1].to_i32(), a[2].to_i32()).to_i64().to_u64()
+        531 => api_get_scroll_pos(st, a[0], a[1].to_i32()).to_i64().to_u64()
+        532 => api_set_scroll_range(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_u32()).to_u64()
+        533 => api_get_scroll_range(st, a[0], a[1].to_i32(), a[2], a[3]).to_u64()
+        534 => api_begin_defer_window_pos(st, a[0].to_i32())
+        535 => api_defer_window_pos(st, a[0], a[1], a[2], a[3].to_i32(), a[4].to_i32(), a[5].to_i32(), a[6].to_i32(), a[7].to_u32())
+        536 => api_end_defer_window_pos(st, a[0]).to_u64()
+        537 => api_adjust_window_rect_ex_for_dpi(st, a[0], a[1].to_u32(), a[2].to_u32(), a[3].to_u32(), a[4].to_u32()).to_u64()
+        538 => api_map_window_points(st, a[0], a[1], a[2], a[3].to_u32()).to_i64().to_u64()
+        539 => api_window_from_point(st, a[0])
+        540 => api_child_window_from_point(st, a[0], a[1])
+        541 => api_child_window_from_point_ex(st, a[0], a[1], a[2].to_u32())
+        542 => api_real_child_window_from_point(st, a[0], a[1])
+        543 => api_window_from_dc(st, a[0])
+        544 => api_enum_child_windows(st, a[0], a[1], a[2]).to_u64()
+        545 => api_enum_thread_windows(st, a[0].to_u32(), a[1], a[2]).to_u64()
+        546 => api_message_box_ex_a(st, a[0], a[1], a[2], a[3].to_u32(), a[4].to_u16()).to_i64().to_u64()
+        547 => api_message_beep(st, a[0].to_u32()).to_u64()
+        548 => api_post_thread_message_a(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3]).to_u64()
+        549 => api_post_thread_message_w(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3]).to_u64()
+        550 => api_send_message_timeout_a(st, a[0], a[1].to_u32(), a[2], a[3], a[4].to_u32(), a[5].to_u32(), a[6])
+        551 => api_send_message_timeout_w(st, a[0], a[1].to_u32(), a[2], a[3], a[4].to_u32(), a[5].to_u32(), a[6])
+        552 => api_send_notify_message_a(st, a[0], a[1].to_u32(), a[2], a[3]).to_u64()
+        553 => api_send_notify_message_w(st, a[0], a[1].to_u32(), a[2], a[3]).to_u64()
+        554 => api_send_message_callback_a(st, a[0], a[1].to_u32(), a[2], a[3], a[4], a[5]).to_u64()
+        555 => api_send_message_callback_w(st, a[0], a[1].to_u32(), a[2], a[3], a[4], a[5]).to_u64()
+        556 => api_broadcast_system_message_a(st, a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3], a[4]).to_i64().to_u64()
+        557 => api_broadcast_system_message_w(st, a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3], a[4]).to_i64().to_u64()
+        558 => api_register_window_message_a(st, a[0]).to_u64()
+        559 => api_register_window_message_w(st, a[0]).to_u64()
+        560 => api_reply_message(st, a[0]).to_u64()
+        561 => api_in_send_message(st).to_u64()
+        562 => api_in_send_message_ex(st, a[0].to_u32()).to_u64()
+        563 => api_map_virtual_key_ex_a(st, a[0].to_u32(), a[1].to_u32(), a[2]).to_u64()
+        564 => api_map_virtual_key_ex_w(st, a[0].to_u32(), a[1].to_u32(), a[2]).to_u64()
+        565 => api_vk_key_scan_a(st, a[0].to_u32()).to_i64().to_u64()
+        566 => api_vk_key_scan_w(st, a[0].to_u32()).to_i64().to_u64()
+        567 => api_vk_key_scan_ex_a(st, a[0].to_u32(), a[1]).to_i64().to_u64()
+        568 => api_vk_key_scan_ex_w(st, a[0].to_u32(), a[1]).to_i64().to_u64()
+        569 => api_to_ascii(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3], a[4].to_u32()).to_i64().to_u64()
+        570 => api_to_ascii_ex(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3], a[4].to_u32(), a[5]).to_i64().to_u64()
+        571 => api_to_unicode(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3], a[4].to_i32(), a[5].to_u32()).to_i64().to_u64()
+        572 => api_to_unicode_ex(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3], a[4].to_i32(), a[5].to_u32(), a[6]).to_i64().to_u64()
+        573 => api_oem_key_scan(st, a[0].to_u32()).to_u64()
+        574 => api_get_keyboard_layout_list(st, a[0].to_i32(), a[1]).to_i64().to_u64()
+        575 => api_get_keyboard_layout_name_a(st, a[0]).to_u64()
+        576 => api_get_keyboard_layout_name_w(st, a[0]).to_u64()
+        577 => api_load_keyboard_layout_a(st, a[0], a[1].to_u32())
+        578 => api_load_keyboard_layout_w(st, a[0], a[1].to_u32())
+        579 => api_activate_keyboard_layout(st, a[0], a[1].to_u32())
+        580 => api_unload_keyboard_layout(st, a[0]).to_u64()
+        581 => api_set_windows_hook_ex_a(st, a[0].to_i32(), a[1], a[2], a[3].to_u32())
+        582 => api_set_windows_hook_ex_w(st, a[0].to_i32(), a[1], a[2], a[3].to_u32())
+        583 => api_unhook_windows_hook_ex(st, a[0]).to_u64()
+        584 => api_call_next_hook_ex(st, a[0], a[1].to_i32(), a[2], a[3])
+        585 => api_set_win_event_hook(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3].to_u32(), a[4].to_u32(), a[5].to_u32())
+        586 => api_unhook_win_event(st, a[0]).to_u64()
+        587 => api_block_input(st, a[0].to_u32()).to_u64()
+        588 => api_load_cursor_from_file_a(st, a[0])
+        589 => api_load_cursor_from_file_w(st, a[0])
+        590 => api_copy_cursor(st, a[0])
+        591 => api_get_icon_info_ex_a(st, a[0], a[1]).to_u64()
+        592 => api_get_icon_info_ex_w(st, a[0], a[1]).to_u64()
+        593 => api_load_image_a(st, a[0], a[1], a[2].to_u32(), a[3].to_i32(), a[4].to_i32(), a[5].to_u32())
+        594 => api_load_image_w(st, a[0], a[1], a[2].to_u32(), a[3].to_i32(), a[4].to_i32(), a[5].to_u32())
+        595 => api_destroy_icon(st, a[0]).to_u64()
+        596 => api_create_icon(st, a[0], a[1].to_i32(), a[2].to_i32(), a[3].to_u8(), a[4].to_u8(), a[5], a[6])
+        597 => api_create_icon_indirect(st, a[0])
+        598 => api_system_parameters_info_a(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3].to_u32()).to_u64()
+        599 => api_system_parameters_info_w(st, a[0].to_u32(), a[1].to_u32(), a[2], a[3].to_u32()).to_u64()
+        600 => api_get_thread_dpi_awareness_context(st)
+        601 => api_get_window_dpi_awareness_context(st, a[0])
+        602 => api_get_awareness_from_dpi_awareness_context(st, a[0]).to_u64()
+        603 => api_are_dpi_awareness_contexts_equal(st, a[0], a[1]).to_u64()
+        604 => api_enable_non_client_dpi_scaling(st, a[0]).to_u64()
+        605 => api_set_thread_dpi_awareness_context(st, a[0])
+        606 => api_set_process_dpiaware(st).to_u64()
+        607 => api_is_process_dpiaware(st).to_u64()
+        608 => api_set_process_dpi_awareness(st, a[0].to_u32()).to_i64().to_u64()
+        609 => api_get_process_dpi_awareness(st, a[0]).to_i64().to_u64()
+        610 => api_get_scale_factor_for_device(st, a[0].to_u32()).to_u64()
+        611 => api_get_scale_factor_for_monitor(st, a[0]).to_u64()
+        612 => api_send_input(st, a[0].to_u32(), a[1], a[2].to_i32()).to_u64()
+        613 => api_keybd_event(st, a[0].to_u8(), a[1].to_u8(), a[2].to_u32(), a[3]).to_u64()
+        614 => api_mouse_event(st, a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3].to_u32(), a[4]).to_u64()
         _ => 0
     }
 }
