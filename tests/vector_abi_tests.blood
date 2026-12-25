@@ -104,3 +104,25 @@ test "T2 cold entry saves and restores host V8-V15" {
         }
     }
 }
+
+test "shared exit stub does not store guest vectors" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(rt0) = lysis.runtime.Runtime.open() else { assert false; return }
+            defer lysis.runtime.Runtime.close(rt0)
+            let rt = rt0
+            let pc = rt.exit_stub_pc
+            let i: u64 = 0
+            let done = false
+            while !done && i < 64 {
+                let w = lysis.ffi.raw_read_u32(pc + i * 4)
+                assert (w & 0xFFC0_0000) != 0xAD00_0000
+                assert (w & 0xFFC0_0000) != 0x3D80_0000
+                assert (w & 0xFFC0_0000) != 0x3C80_0000
+                if w == 0xD65F_03C0 { done = true }
+                i += 1
+            }
+            assert done
+        }
+    }
+}

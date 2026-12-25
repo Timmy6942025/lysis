@@ -223,14 +223,15 @@ priv struct StubAddrs {
     ibtc_pc: u64
 }
 
-/// Shared exit stub: sync guest GPRs/V regs/NZCV/RIP to the Cpu, pop the block frame and
-/// return to the runtime (X0 = next guest RIP).
+/// Shared exit stub: sync guest GPRs/NZCV/RIP to the Cpu, pop the block frame and
+/// return to the runtime (X0 = next guest RIP). Guest vectors are flushed by the block
+/// or Tier-2 region that wrote them, so the stub must not store V0-V15: an integer-only
+/// block or region entered without a vector prologue still holds host V8-V15 there.
 priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
     let x28 = lysis.isa.arm64.r(28)
     for i in 0..16 {
         lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(i), x28, i * 8)
     }
-    lysis.translate.sse.emit_v_epilogue(mut b)
     lysis.emit.arm64.mrs_nzcv(mut b, lysis.isa.arm64.r(17))
     lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(17), x28, OFF_NZCV)
     lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.r(16), x28, OFF_RIP)
