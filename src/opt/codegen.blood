@@ -3538,6 +3538,16 @@ let cpool = build_pool(cfg, 6)
     }
     flush_const_lits(mut buf)
     let epi = buf.len()
+    lysis.emit.arm64.ldr_x(mut buf, rx(17), x28, 184)
+    let vdskip = buf.len()
+    lysis.emit.arm64.cbz_x_here(mut buf, rx(17), 0)
+    lysis.translate.sse.emit_v_epilogue(mut buf)
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.xzr(), x28, 184)
+    let vdafter = buf.len()
+    let vddelta = vdafter.to_i64() - vdskip.to_i64()
+    let vdimm = ((vddelta >> 2) & 0x7FFFF).to_u32()
+    let vdw = buf.word(vdskip)
+    buf.set_word(vdskip, (vdw & 0xFF00_001F) | (vdimm << 5))
     if cfg_has_vec(cfg) {
         let vm = cfg_v_write_mask(cfg)
         lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm & 0xFFFF_FFFF, vm >> 32)
@@ -4374,6 +4384,16 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     }
     flush_const_lits(mut buf)
     let epi = buf.len()
+    lysis.emit.arm64.ldr_x(mut buf, rx(17), x28, 184)
+    let vdskip = buf.len()
+    lysis.emit.arm64.cbz_x_here(mut buf, rx(17), 0)
+    lysis.translate.sse.emit_v_epilogue(mut buf)
+    lysis.emit.arm64.str_x(mut buf, lysis.isa.arm64.xzr(), x28, 184)
+    let vdafter = buf.len()
+    let vddelta = vdafter.to_i64() - vdskip.to_i64()
+    let vdimm = ((vddelta >> 2) & 0x7FFFF).to_u32()
+    let vdw = buf.word(vdskip)
+    buf.set_word(vdskip, (vdw & 0xFF00_001F) | (vdimm << 5))
     if bfold.has_any {
         lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
     }
