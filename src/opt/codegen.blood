@@ -406,6 +406,138 @@ priv fn copy_safe_keep(n: lysis.ir.Insn) -> bool {
     }
 }
 
+@derive(Copy)
+priv struct CopyLoop {
+    ok: bool
+    step: u64
+    is_vec: bool
+    data: u64
+    addr: u64
+    idx: u64
+    off: u64
+    cnt: u64
+    tmp: u64
+    cnt_imm: i64
+}
+
+priv fn copyloop_bad() -> CopyLoop {
+    CopyLoop { ok: false, step: 0, is_vec: false, data: 0, addr: 0, idx: 0, off: 0, cnt: 0, tmp: 0, cnt_imm: 0 }
+}
+
+priv fn mem_zero(m: lysis.isa.x86.MemOperand) -> bool {
+    !m.rip_rel && m.has_base && m.has_index && m.disp == 0 && m.scale == 0 && lysis.isa.x86.Segment.code(m.seg) == 0
+}
+
+/// Match a tight self-loop that copies one element per iteration through a
+/// lea-computed source offset and a shared destination index:
+///   lea tmp, [off + idx]
+///   ld  data, [addr + tmp]
+///   st  [addr + idx], data
+///   add idx, step
+///   add cnt, +/-step
+///   jcc.ne guest_rip
+/// The loop is rewritten to post-indexed loads/stores, removing the address
+/// recomputation and the idx increment from every iteration.
+priv fn match_copy_loop(cfg: lysis.opt.ir.Cfg, bi: u64) -> CopyLoop {
+    let bad = copyloop_bad()
+    let cnt = cfg.blocks[bi].count
+    if cnt != 6 { return bad }
+    let i: u64 = 0
+    while i < 6 {
+        let ir = cfg.blocks[bi].insns[i]
+        if ir.removed || ir.hoisted { return bad }
+        if i < 5 && ir.fusion != lysis.opt.ir.PairKind.None { return bad }
+        i += 1
+    }
+    let n0 = cfg.blocks[bi].insns[0].insn
+    let n1 = cfg.blocks[bi].insns[1].insn
+    let n2 = cfg.blocks[bi].insns[2].insn
+    let n3 = cfg.blocks[bi].insns[3].insn
+    let n4 = cfg.blocks[bi].insns[4].insn
+    let term = cfg.blocks[bi].insns[5].insn
+    if !(n0.op is .Lea) || n0.nops != 2 || n0.prefix.op_size != 8 || n0.prefix.addr_size != 8 { return bad }
+    if !(term.op is .Jcc) || term_target(term) != cfg.blocks[bi].guest_rip { return bad }
+    let condopt = lysis.isa.arm64.of_x86(lysis.isa.x86.CondCode.code(term.cc))
+    let .Some(cond) = condopt else { return bad }
+    if lysis.isa.arm64.Cond.code(cond) != 1 { return bad }
+    let .Reg(tmpreg) = n0.ops[0] else { return bad }
+    let tmp = lysis.isa.x86.XReg.code(tmpreg)
+    let .Mem(ml) = n0.ops[1] else { return bad }
+    if !mem_zero(ml) { return bad }
+    let lb = lysis.isa.x86.XReg.code(ml.base)
+    let li = lysis.isa.x86.XReg.code(ml.index)
+    let is_vec = n1.op is .Movdqu
+    let data: u64 = 0
+    let ld_b: u64 = 0
+    let ld_i: u64 = 0
+    let sb: u64 = 0
+    let si: u64 = 0
+    if is_vec {
+        if n1.nops != 2 || n2.op != .Movdqu || n2.nops != 2 { return bad }
+        let .Xmm(r) = n1.ops[0] else { return bad }
+        let .Mem(m) = n1.ops[1] else { return bad }
+        let .Mem(m2) = n2.ops[0] else { return bad }
+        let .Xmm(r2) = n2.ops[1] else { return bad }
+        if r2 != r || !mem_zero(m) || !mem_zero(m2) { return bad }
+        let dv: u64 = r
+        data = dv
+        ld_b = lysis.isa.x86.XReg.code(m.base)
+        ld_i = lysis.isa.x86.XReg.code(m.index)
+        sb = lysis.isa.x86.XReg.code(m2.base)
+        si = lysis.isa.x86.XReg.code(m2.index)
+    } else {
+        if n1.op != .Mov || n1.prefix.op_size != 4 || n1.nops != 2 { return bad }
+        if n2.op != .Mov || n2.prefix.op_size != 4 || n2.nops != 2 { return bad }
+        let .Reg(r) = n1.ops[0] else { return bad }
+        let .Mem(m) = n1.ops[1] else { return bad }
+        let .Mem(m2) = n2.ops[0] else { return bad }
+        let .Reg(r2) = n2.ops[1] else { return bad }
+        if r2 != r || !mem_zero(m) || !mem_zero(m2) { return bad }
+        if lysis.isa.x86.XReg.code(r) >= 16 { return bad }
+        data = lysis.isa.x86.XReg.code(r)
+        ld_b = lysis.isa.x86.XReg.code(m.base)
+        ld_i = lysis.isa.x86.XReg.code(m.index)
+        sb = lysis.isa.x86.XReg.code(m2.base)
+        si = lysis.isa.x86.XReg.code(m2.index)
+    }
+    if sb == si { return bad }
+    if n3.op != .Add || n3.nops != 2 || n3.prefix.op_size != 8 { return bad }
+    if n4.op != .Add || n4.nops != 2 || n4.prefix.op_size != 8 { return bad }
+    let .Reg(d3) = n3.ops[0] else { return bad }
+    let .Imm(v3) = n3.ops[1] else { return bad }
+    let .Reg(d4) = n4.ops[0] else { return bad }
+    let .Imm(v4) = n4.ops[1] else { return bad }
+    let c3 = lysis.isa.x86.XReg.code(d3)
+    let c4 = lysis.isa.x86.XReg.code(d4)
+    let idx: u64 = 0
+    let step: i64 = 0
+    let cn: u64 = 0
+    let ci: i64 = 0
+    if c3 == sb || c3 == si {
+        idx = c3
+        step = v3
+        cn = c4
+        ci = v4
+    } else if c4 == sb || c4 == si {
+        idx = c4
+        step = v4
+        cn = c3
+        ci = v3
+    } else {
+        return bad
+    }
+    if step <= 0 || (ci != step && ci != 0 - step) { return bad }
+    let want: i64 = if is_vec { 16 } else { 4 }
+    if step != want { return bad }
+    let addr: u64 = if idx == sb { si } else { sb }
+    let off: u64 = if lb == idx { li } else if li == idx { lb } else { return bad }
+    if off == idx || off == addr || off == tmp || idx == tmp || addr == tmp || cn == idx || cn == addr || cn == tmp || cn == off { return bad }
+    if !is_vec && (data == addr || data == idx || data == off || data == tmp || data == cn) { return bad }
+    let src_ok = (ld_b == addr && ld_i == tmp) || (ld_b == tmp && ld_i == addr)
+    if !src_ok { return bad }
+    CopyLoop { ok: true, step: step.to_u64(), is_vec: is_vec, data: data, addr: addr, idx: idx, off: off, cnt: cn, tmp: tmp, cnt_imm: ci }
+}
+
 /// Forward dataflow over internal CFG edges for the two vector copy base
 /// registers X16/X17: the entry state is valid on every incoming path, or 0
 /// for a slot that must be rebuilt.
@@ -3984,6 +4116,58 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         let blast0 = cfg.blocks[bi].insns[bcnt0 - 1].insn
         let is_self_loop = blast0.op is .Jcc && term_target(blast0) == cfg.blocks[bi].guest_rip
         let bfold_loop = bfold.active[bi] && bfold.need_init[bi] && is_self_loop
+        let cl = match_copy_loop(cfg, bi)
+        if cl.ok && !bfold.active[bi] && !bfold_loop && pfold.active != bi + 1 {
+            let base_x = rx(cl.addr)
+            let idx_x = rx(cl.idx)
+            let off_x = rx(cl.off)
+            let cnt_x = rx(cl.cnt)
+            let tmp_x = rx(cl.tmp)
+            lysis.emit.arm64.add_reg_x(mut buf, x17, base_x, idx_x)
+            lysis.emit.arm64.add_reg_x(mut buf, x16, x17, off_x)
+            let loop_at = buf.len()
+            if cl.is_vec {
+                let v = lysis.emit.arm64.vreg(cl.data)
+                lysis.emit.arm64.ldr_q_post16(mut buf, v, x16)
+                lysis.emit.arm64.str_q_post16(mut buf, v, x17)
+            } else {
+                lysis.emit.arm64.ldr_w_post(mut buf, rx(cl.data), x16, cl.step.to_i64())
+                lysis.emit.arm64.str_w_post(mut buf, rx(cl.data), x17, cl.step.to_i64())
+            }
+            if cl.cnt_imm > 0 {
+                lysis.emit.arm64.adds_imm_x(mut buf, cnt_x, cnt_x, cl.cnt_imm.to_u64())
+            } else {
+                lysis.emit.arm64.subs_imm_x(mut buf, cnt_x, cnt_x, (0 - cl.cnt_imm).to_u64())
+            }
+            let br_at = buf.len()
+            lysis.emit.arm64.b_cond_here(mut buf, lysis.isa.arm64.Cond.Ne, 0)
+            lysis.emit.arm64.b_cond_patch(mut buf, br_at, lysis.isa.arm64.Cond.Ne, loop_at)
+            lysis.emit.arm64.sub_reg_x(mut buf, idx_x, x17, base_x)
+            lysis.emit.arm64.sub_reg_x(mut buf, tmp_x, x16, base_x)
+            lysis.emit.arm64.sub_imm_x(mut buf, tmp_x, tmp_x, cl.step)
+            lysis.emit.arm64.sub_imm_x(mut buf, x16, x16, cl.step)
+            lysis.emit.arm64.sub_imm_x(mut buf, x17, x17, cl.step)
+            let fall = blast0.rip + blast0.len.to_u64()
+            match find_block(cfg, fall) {
+                .Some(k) => {
+                    if k != next_ord {
+                        pat_at[pon] = buf.len()
+                        pat_blk[pon] = k
+                        pat_cond[pon] = 255
+                        lysis.emit.arm64.b_here(mut buf, 0)
+                        pon += 1
+                    }
+                }
+                .None => {
+                    lit_n = emit_lit_x(mut buf, x16, fall, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                    epi_patch[epon] = buf.len()
+                    lysis.emit.arm64.b_here(mut buf, 0)
+                    epon += 1
+                }
+            }
+            oi += 1
+            continue
+        }
         if pfold.active == bi + 1 {
             let pk: u64 = 0
             while pk < pfold.nb {

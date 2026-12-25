@@ -2095,9 +2095,21 @@ pub fn ldr_q(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rn: lysis.isa.
     b.emit32(vldr_u_word(0x3DC0_0000, 4, rt, rn, off))
 }
 
+/// LDR Q_t, [X_n], #16 (post-index).
+@overflow(wrap)
+pub fn ldr_q_post16(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.ArmReg) {
+    b.emit32(0x3CC1_0400 | (reg_bits(rn) << 5) | vreg_bits(rt))
+}
+
 @overflow(wrap)
 pub fn str_q(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.ArmReg, off: u64) requires off % 16 == 0 && off <= 65520 {
     b.emit32(vldr_u_word(0x3D80_0000, 4, rt, rn, off))
+}
+
+/// STR Q_t, [X_n], #16 (post-index).
+@overflow(wrap)
+pub fn str_q_post16(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.ArmReg) {
+    b.emit32(0x3C81_0400 | (reg_bits(rn) << 5) | vreg_bits(rt))
 }
 
 @overflow(wrap)
