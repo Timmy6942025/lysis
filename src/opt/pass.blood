@@ -558,6 +558,10 @@ pub fn mem_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                     clear_mem(mut has, mut n)
                 }
             }
+            match dest_reg(cfg.blocks[b].insns[i].insn) {
+                .Some(dr) => drop_reg(mut has, mems, srcs, is_imm, n, dr),
+                .None => {}
+            }
             i += 1
         }
         b += 1
@@ -581,6 +585,26 @@ priv fn flush_others(mut has: [bool; 8], n: u64, keep: u64) {
     while k < n {
         if k != keep {
             has[k] = false
+        }
+        k += 1
+    }
+}
+
+priv fn mem_uses_reg(m: lysis.isa.x86.MemOperand, r: u64) -> bool {
+    if m.has_base && lysis.isa.x86.XReg.code(m.base) == r { return true }
+    if m.has_index && lysis.isa.x86.XReg.code(m.index) == r { return true }
+    false
+}
+
+/// Drop cached stores that a write to register `r` invalidates: the ones addressed
+/// through `r`, and the ones whose stored value still lives in `r`.
+priv fn drop_reg(mut has: [bool; 8], mems: [lysis.isa.x86.MemOperand; 8], srcs: [u64; 8], is_imm: [bool; 8], n: u64, r: u64) {
+    let k: u64 = 0
+    while k < n {
+        if has[k] {
+            if mem_uses_reg(mems[k], r) || (!is_imm[k] && srcs[k] == r) {
+                has[k] = false
+            }
         }
         k += 1
     }

@@ -234,6 +234,38 @@ test "redundant load after store forwards the stored register" {
     assert st.mem_folded == 1
 }
 
+test "a store forwarded through a rewired base is not reused" {
+    let c = one_block()
+    let m = mem_rbp(-4, 4)
+    put(mut c, 0, store_mem(m, 0, 4, 0x1000))
+    put(mut c, 1, mov_rr(5, 0, 8, 0x1003))
+    put(mut c, 2, load_mem(1, m, 4, 0x1006))
+    put(mut c, 3, ret_insn(0x1009))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.mem_fold(mut c, mut stats)
+    match c.blocks[0].insns[2].insn.ops[1] {
+        .Mem(_) => assert true
+        _ => assert false
+    }
+    assert st.mem_folded == 0
+}
+
+test "a store forwarded from a clobbered source register is not reused" {
+    let c = one_block()
+    let m = mem_rbp(-4, 4)
+    put(mut c, 0, store_mem(m, 0, 4, 0x1000))
+    put(mut c, 1, mov_ri(0, 7, 4, 0x1003))
+    put(mut c, 2, load_mem(1, m, 4, 0x1008))
+    put(mut c, 3, ret_insn(0x100b))
+    let stats = lysis.opt.pass.OptStats.zero()
+    let st = lysis.opt.pass.mem_fold(mut c, mut stats)
+    match c.blocks[0].insns[2].insn.ops[1] {
+        .Mem(_) => assert true
+        _ => assert false
+    }
+    assert st.mem_folded == 0
+}
+
 test "store after store to the same address drops the earlier store" {
     let c = one_block()
     let m = mem_rbp(-4, 4)
