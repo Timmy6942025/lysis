@@ -273,6 +273,12 @@ priv fn e_ins_gen(mut b: lysis.emit.CodeBuf, esize: u32, index: u32, rd: u64, rn
     emit_w(mut b, 0x4E00_0000 | (imm5_of(esize, index) << 16) | 0x1C00 | (((rn & 31).to_u32()) << 5) | ((rd & 31).to_u32()))
 }
 
+/// INS Vd.T[0], Vn.T[0] (element to element, low lane).
+priv fn e_ins_elt0(mut b: lysis.emit.CodeBuf, dbl: bool, rd: u64, rn: u64) {
+    let base: u32 = if dbl { 0x6E08_0400 } else { 0x6E04_0400 }
+    emit_w(mut b, base | (((rn & 31).to_u32()) << 5) | ((rd & 31).to_u32()))
+}
+
 /// DUP Vd.<T>, Rn (general register).
 @overflow(wrap)
 priv fn e_dup_gen(mut b: lysis.emit.CodeBuf, q: bool, esize: u32, rd: u64, rn: u64) {
@@ -837,33 +843,24 @@ priv fn fp_minmax_x86(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: b
 /// Scalar FP operation: low lane of dst gets `low(dst) op low(src)`; upper bits preserved
 /// for legacy SSE (or copied from src1 for VEX, where caller pre-copies).
 /// `op`: 0 add, 1 sub, 2 mul, 3 div, 4 sqrt(unary, b ignored), 5 max, 6 min.
-priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bool, op: u32, s0: u64, s1: u64) {
+priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bool, op: u32, s0: u64) {
     if op == 4 {
-        if dbl { e_fmov_d_d(mut b, s0, bb) } else { e_fmov_s_s(mut b, s0, bb) }
-        e_vfsqrt(mut b, false, dbl, s0, s0)
+        e_vfsqrt(mut b, false, dbl, s0, bb)
     } else if op == 5 || op == 6 {
         // x86 max: (a > b) ? a : b ; min: (a < b) ? a : b ; ordered compare selects b on NaN/equal.
         e_fcmp_scalar(mut b, dbl, a, bb)
         let cond: lysis.isa.arm64.Cond = if op == 5 { .Gt } else { .Lt }
         e_fcsel_scalar(mut b, dbl, s0, a, bb, cond)
     } else {
-        if dbl { e_fmov_d_d(mut b, s0, a) } else { e_fmov_s_s(mut b, s0, a) }
-        if dbl { e_fmov_d_d(mut b, s1, bb) } else { e_fmov_s_s(mut b, s1, bb) }
         let armop: u32 = match op {
             0 => 2
             1 => 3
             2 => 0
             _ => 1
         }
-        e_fadd_s(mut b, dbl, s0, s0, s1, armop)
+        e_fadd_s(mut b, dbl, s0, a, bb, armop)
     }
-    if dbl {
-        e_umov(mut b, 64, 0, 16, s0)
-        e_ins_gen(mut b, 64, 0, d, 16)
-    } else {
-        e_umov(mut b, 32, 0, 16, s0)
-        e_ins_gen(mut b, 32, 0, d, 16)
-    }
+    e_ins_elt0(mut b, dbl, d, s0)
 }
 
 // ---------------------------------------------------------------------------
@@ -960,22 +957,22 @@ pub fn translate_sse_h_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint
         .Maxpd => handle_fp_bin(mut b, insn, is256, is_vex, 4, true, false, hint, eaf),
         .Minps => handle_fp_bin(mut b, insn, is256, is_vex, 5, false, false, hint, eaf),
         .Minpd => handle_fp_bin(mut b, insn, is256, is_vex, 5, true, false, hint, eaf),
-        .Addss => handle_fp_scalar(mut b, insn, is_vex, 0, false),
-        .Addsd => handle_fp_scalar(mut b, insn, is_vex, 0, true),
-        .Subss => handle_fp_scalar(mut b, insn, is_vex, 1, false),
-        .Subsd => handle_fp_scalar(mut b, insn, is_vex, 1, true),
-        .Mulss => handle_fp_scalar(mut b, insn, is_vex, 2, false),
-        .Mulsd => handle_fp_scalar(mut b, insn, is_vex, 2, true),
-        .Divss => handle_fp_scalar(mut b, insn, is_vex, 3, false),
-        .Divsd => handle_fp_scalar(mut b, insn, is_vex, 3, true),
+        .Addss => handle_fp_scalar(mut b, insn, is_vex, 0, false, hint),
+        .Addsd => handle_fp_scalar(mut b, insn, is_vex, 0, true, hint),
+        .Subss => handle_fp_scalar(mut b, insn, is_vex, 1, false, hint),
+        .Subsd => handle_fp_scalar(mut b, insn, is_vex, 1, true, hint),
+        .Mulss => handle_fp_scalar(mut b, insn, is_vex, 2, false, hint),
+        .Mulsd => handle_fp_scalar(mut b, insn, is_vex, 2, true, hint),
+        .Divss => handle_fp_scalar(mut b, insn, is_vex, 3, false, hint),
+        .Divsd => handle_fp_scalar(mut b, insn, is_vex, 3, true, hint),
         .Sqrtps => handle_fp_unary(mut b, insn, is256, is_vex, 4, false, hint),
         .Sqrtpd => handle_fp_unary(mut b, insn, is256, is_vex, 4, true, hint),
-        .Sqrtss => handle_fp_scalar(mut b, insn, is_vex, 4, false),
-        .Sqrtsd => handle_fp_scalar(mut b, insn, is_vex, 4, true),
-        .Maxss => handle_fp_scalar(mut b, insn, is_vex, 5, false),
-        .Maxsd => handle_fp_scalar(mut b, insn, is_vex, 5, true),
-        .Minss => handle_fp_scalar(mut b, insn, is_vex, 6, false),
-        .Minsd => handle_fp_scalar(mut b, insn, is_vex, 6, true),
+        .Sqrtss => handle_fp_scalar(mut b, insn, is_vex, 4, false, hint),
+        .Sqrtsd => handle_fp_scalar(mut b, insn, is_vex, 4, true, hint),
+        .Maxss => handle_fp_scalar(mut b, insn, is_vex, 5, false, hint),
+        .Maxsd => handle_fp_scalar(mut b, insn, is_vex, 5, true, hint),
+        .Minss => handle_fp_scalar(mut b, insn, is_vex, 6, false, hint),
+        .Minsd => handle_fp_scalar(mut b, insn, is_vex, 6, true, hint),
         .Andps => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint),
         .Andpd => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint),
         .Orps => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint),
@@ -992,10 +989,10 @@ pub fn translate_sse_h_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint
         .Cmppd => handle_cmpps(mut b, insn, is256, is_vex, true, false),
         .Cmpss => handle_cmpps(mut b, insn, false, is_vex, false, true),
         .Cmpsd => handle_cmpps(mut b, insn, false, is_vex, true, true),
-        .Comiss => handle_comi(mut b, insn, false),
-        .Ucomiss => handle_comi(mut b, insn, false),
-        .Comisd => handle_comi(mut b, insn, true),
-        .Ucomisd => handle_comi(mut b, insn, true),
+        .Comiss => handle_comi(mut b, insn, false, hint),
+        .Ucomiss => handle_comi(mut b, insn, false, hint),
+        .Comisd => handle_comi(mut b, insn, true, hint),
+        .Ucomisd => handle_comi(mut b, insn, true, hint),
         .Cvtsi2ss => handle_cvtsi2f(mut b, insn, is_vex, false),
         .Cvtsi2sd => handle_cvtsi2f(mut b, insn, is_vex, true),
         .Cvttss2si => handle_cvtf2si(mut b, insn, false, true),
@@ -1511,27 +1508,31 @@ priv fn handle_fp_unary(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool
     }
 }
 
-priv fn handle_fp_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, op: u32, dbl: bool) -> bool {
+priv fn handle_fp_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, op: u32, dbl: bool, hint: u64) -> bool {
     let ex = operand_ex(n, false)
-    let s0 = pick_scratch(ex, 31)
-    let s1 = scratch_slot(ex, 1)
+    let h1: u64 = hint & 255
+    let h2: u64 = (hint >> 8) & 255
+    let s0 = scratch_h(ex, 31, h1)
+    let s1 = scratch_h(ex, (s0 + 31) & 31, h2)
+    let free0 = hint_free(ex, h1)
+    let free1 = hint_free(ex, h2)
     let scalar_kind: u32 = if dbl { 1 } else { 2 }
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
             let srcop: lysis.isa.x86.Operand = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
-            spill_v(mut b, s0, OFF_VSCRATCH0)
-            spill_v(mut b, s1, OFF_VSCRATCH1)
+            if !free0 { spill_v(mut b, s0, OFF_VSCRATCH0) }
+            if !free1 { spill_v(mut b, s1, OFF_VSCRATCH1) }
             if is_vex && n.nops >= 3 {
                 let c1 = src_reg(mut b, n, n.ops[1], false, 0, s0, scalar_kind, 0)
                 e_vmov(mut b, d, c1)
             }
             let bb = src_reg(mut b, n, srcop, false, 0, s1, scalar_kind, 0)
             let a: u64 = if op == 4 { bb } else { d }
-            fp_scalar_op(mut b, d, a, bb, dbl, op, s0, s1)
+            fp_scalar_op(mut b, d, a, bb, dbl, op, s0)
             if is_vex { e_vmovi_zero(mut b, d + 16) }
-            restore_v(mut b, s1, OFF_VSCRATCH1)
-            restore_v(mut b, s0, OFF_VSCRATCH0)
+            if !free1 { restore_v(mut b, s1, OFF_VSCRATCH1) }
+            if !free0 { restore_v(mut b, s0, OFF_VSCRATCH0) }
             true
         }
         _ => false
@@ -1807,53 +1808,40 @@ priv fn handle_bitwise(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool,
 // COMISS/UCOMISS/COMISD/UCOMISD
 // ---------------------------------------------------------------------------
 
-priv fn handle_comi(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool) -> bool {
+priv fn handle_comi(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool, hint: u64) -> bool {
     let is_vex = insn_is_vex(n)
     let op1 = if is_vex && n.nops >= 3 { n.ops[1] } else { n.ops[0] }
     let op2 = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
     let ex = operand_ex(n, false)
-    let s0 = pick_scratch(ex, 31)
+    let h1: u64 = hint & 255
+    let s0 = scratch_h(ex, 31, h1)
+    let free0 = hint_free(ex, h1)
     let m2 = is_mem(op2)
-    if m2 { spill_v(mut b, s0, OFF_VSCRATCH0) }
+    if m2 && !free0 { spill_v(mut b, s0, OFF_VSCRATCH0) }
     let a = src_reg(mut b, n, op1, false, 0, s0, if dbl { 1 } else { 2 }, 0)
     let bb = src_reg(mut b, n, op2, false, 0, s0, if dbl { 1 } else { 2 }, 0)
     e_fcmp_scalar(mut b, dbl, a, bb)
-    // FCMP NZCV: less 8, equal 6, greater 2, unordered 3. Desired ARM-equivalent nibble
-    // used by the spine's x86 flag mapping: less 0, equal 6, greater 2, unordered 4.
-    lysis.emit.arm64.mrs_nzcv(mut b, rx(16))
-    lysis.emit.arm64.lsr_imm_x(mut b, rx(16), rx(16), 28)   // t = FCMP nibble
-    lysis.emit.arm64.lsl_imm_x(mut b, rx(17), rx(16), 61)   // low 3 bits of t ...
-    lysis.emit.arm64.lsr_imm_x(mut b, rx(17), rx(17), 61)   // ... = t & 7
-    lysis.emit.arm64.mov_imm_w(mut b, rx(16), 1)
-    lysis.emit.arm64.and_reg_x(mut b, rx(16), rx(17), rx(16)) // v (unordered bit)
-    lysis.emit.arm64.sub_reg_x(mut b, rx(17), rx(17), rx(16)) // t & 6
-    lysis.emit.arm64.cmp_imm_x(mut b, rx(16), 0)
-    lysis.emit.arm64.mov_imm_w(mut b, rx(16), 4)
-    lysis.emit.arm64.csel_x(mut b, rx(17), rx(16), rx(17), .Ne)
-    lysis.emit.arm64.lsl_imm_x(mut b, rx(17), rx(17), 28)
-    lysis.emit.arm64.msr_nzcv(mut b, rx(17))
-    // PF = unordered (Z && !C in the normalized nibble); AF = 0 for COMISS/UCOMISS.
-    lysis.emit.arm64.mrs_nzcv(mut b, rx(17))
-    lysis.emit.arm64.lsr_imm_x(mut b, rx(17), rx(17), 29)
-    lysis.emit.arm64.lsr_imm_w(mut b, rx(16), rx(17), 1)
-    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
-    lysis.emit.arm64.lsl_imm_w(mut b, rx(17), rx(17), 31)
-    lysis.emit.arm64.lsr_imm_w(mut b, rx(17), rx(17), 31)
-    lysis.emit.arm64.mov_imm_w(mut b, rx(16), 1)
-    lysis.emit.arm64.eor_reg_w(mut b, rx(17), rx(17), rx(16))
-    lysis.emit.arm64.ldr_x(mut b, rx(16), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
-    lysis.emit.arm64.and_reg_w(mut b, rx(17), rx(16), rx(17))
-    lysis.emit.arm64.lsl_imm_w(mut b, rx(17), rx(17), 2)
-    lysis.emit.arm64.str_x(mut b, rx(17), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
-    lysis.emit.arm64.ldr_x(mut b, rx(16), rx(28), lysis.runtime.OFF_RFLAGS)
-    lysis.emit.arm64.mov_imm_x(mut b, rx(17), 0xFFFF_FFFF_FFFF_FFEB)
-    lysis.emit.arm64.and_reg_x(mut b, rx(16), rx(16), rx(17))
-    lysis.emit.arm64.ldr_x(mut b, rx(17), rx(28), lysis.translate.flags.OFF_FLAGS_TMP1)
+    // Normalize FCMP NZCV into the x86 flag nibble used by of_x86 (ARM C =
+    // !CF = ordered >=, Z = ZF = equal/unordered, N/V = 0), and set PF for unordered
+    // while clearing AF. The raw FCMP flags are read directly before they are replaced.
+    lysis.emit.arm64.cset_w(mut b, rx(16), .Vs)
+    lysis.emit.arm64.ldr_x(mut b, rx(17), rx(28), lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.bfi_w(mut b, rx(17), lysis.isa.arm64.xzr(), 2, 1)
+    lysis.emit.arm64.bfi_w(mut b, rx(17), lysis.isa.arm64.xzr(), 4, 1)
+    lysis.emit.arm64.lsl_imm_w(mut b, rx(16), rx(16), 2)
+    lysis.emit.arm64.orr_reg_w(mut b, rx(17), rx(17), rx(16))
+    lysis.emit.arm64.str_x(mut b, rx(17), rx(28), lysis.runtime.OFF_RFLAGS)
+    lysis.emit.arm64.cset_w(mut b, rx(16), .Eq)
+    lysis.emit.arm64.cset_w(mut b, rx(17), .Vs)
     lysis.emit.arm64.orr_reg_w(mut b, rx(16), rx(16), rx(17))
-    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.runtime.OFF_RFLAGS)
-    lysis.emit.arm64.mov_imm_x(mut b, rx(16), 0)
-    lysis.emit.arm64.str_x(mut b, rx(16), rx(28), lysis.runtime.OFF_FLAGS_KIND)
-    if m2 { restore_v(mut b, s0, OFF_VSCRATCH0) }
+    lysis.emit.arm64.lsl_imm_w(mut b, rx(16), rx(16), 2)
+    lysis.emit.arm64.cset_w(mut b, rx(17), .Ge)
+    lysis.emit.arm64.lsl_imm_w(mut b, rx(17), rx(17), 1)
+    lysis.emit.arm64.orr_reg_w(mut b, rx(16), rx(16), rx(17))
+    lysis.emit.arm64.lsl_imm_w(mut b, rx(16), rx(16), 28)
+    lysis.emit.arm64.msr_nzcv(mut b, rx(16))
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), rx(28), lysis.runtime.OFF_FLAGS_KIND)
+    if m2 && !free0 { restore_v(mut b, s0, OFF_VSCRATCH0) }
     true
 }
 
