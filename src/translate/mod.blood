@@ -408,11 +408,11 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     lysis.emit.arm64.str_x(mut buf, rx(17), rx(28), lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, rx(16), rx(28), lysis.runtime.OFF_RIP)
     lysis.emit.arm64.mov_reg_x(mut buf, rx(0), rx(16))
-    lysis.emit.arm64.ldr_x_post(mut buf, rx(21), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut buf, rx(20), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut buf, rx(19), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut buf, rx(23), lysis.isa.arm64.sp(), 16)
-    lysis.emit.arm64.ldr_x_post(mut buf, rx(28), lysis.isa.arm64.sp(), 16)
+    let sp = lysis.isa.arm64.sp()
+    lysis.emit.arm64.ldr_x(mut buf, rx(21), sp, 32)
+    lysis.emit.arm64.ldp_x(mut buf, rx(19), rx(20), sp, 16)
+    lysis.emit.arm64.ldp_x(mut buf, rx(28), rx(23), sp, 0)
+    lysis.emit.arm64.add_imm_x(mut buf, sp, sp, 48)
     lysis.translate.sse.emit_host_v_restore(mut buf)
     lysis.emit.arm64.ret_default(mut buf)
     if st.has_exit {
@@ -481,8 +481,12 @@ pub fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     let x16 = rx(16)
     let x17 = rx(17)
     let x28 = rx(28)
+    let sp = lysis.isa.arm64.sp()
     lysis.translate.sse.emit_host_v_save(mut b)
-    lysis.emit.arm64.str_x_pre(mut b, x28, lysis.isa.arm64.sp(), -16)
+    lysis.emit.arm64.sub_imm_x(mut b, sp, sp, 48)
+    lysis.emit.arm64.stp_x(mut b, x28, rx(23), sp, 0)
+    lysis.emit.arm64.stp_x(mut b, rx(19), rx(20), sp, 16)
+    lysis.emit.arm64.str_x(mut b, rx(21), sp, 32)
     lysis.emit.arm64.mov_reg_x(mut b, x28, x0)
     let gi: u64 = 0
     while gi < 16 {
@@ -491,11 +495,7 @@ pub fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     }
     lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
-    lysis.emit.arm64.str_x_pre(mut b, rx(23), lysis.isa.arm64.sp(), -16)
     if !win_abi { lysis.emit.arm64.ldr_x(mut b, rx(23), x28, lysis.runtime.OFF_CHAIN_BUDGET) }
-    lysis.emit.arm64.str_x_pre(mut b, rx(19), lysis.isa.arm64.sp(), -16)
-    lysis.emit.arm64.str_x_pre(mut b, rx(20), lysis.isa.arm64.sp(), -16)
-    lysis.emit.arm64.str_x_pre(mut b, rx(21), lysis.isa.arm64.sp(), -16)
     let _ = x16
 }
 
