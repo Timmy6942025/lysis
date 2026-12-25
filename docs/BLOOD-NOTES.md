@@ -484,3 +484,12 @@ Verified facts:
 - No inline asm is needed: emitting ARM64 words into a `MAP_JIT` page and calling through
   `@indirect` is verified end to end, including pointer arguments, u64 returns, and worker-thread
   execution.
+
+---
+
+## Blood 0.0.23 notes (2026-12-25)
+
+- Workspace cache moved to `<cache>/v1/ws/<key>/f36/`; `.blood/` stores are ignored. `OLDEST_CHECKOUT_PIN` is now 0.0.23, and git dependency receipts moved to the new cache layout.
+- New lowering check rejects `@export` names that collide with Blood runtime globals. `CloseHandle`, `CreateFileW`, and `GetEnvironmentVariableW` now collide in lysis; they are exported under `lysis_win_` via the existing prefix convention, and `tools/win/gen_registry.py` maps the Windows names back.
+- New `blood rewrite --pass` surface passes: `namespace-semicolon`, `bare-match-variant`, `callable-type`, and `attribute-syntax` report 0 changes on `src/`; `explicit-visibility` applies cleanly (429 edits across 31 files) and is landed separately.
+- The 0.0.23 codegen fixes (triangular pair loop #4872, ARM64 SIMD checked-int overflow #5140) did not change lysis test or differential results; `blood test` 888/888, diff 43/43, rootfs 9/9, litmus 4/4, bench min 97.09%.
