@@ -90,6 +90,10 @@ pub fn dest_reg(i: lysis.ir.Insn) -> Option<u64> {
         .Nop => .None
         .Pause => .None
         .Endbr64 => .None
+        .Div => .None
+        .Idiv => .None
+        .Mul => .None
+        .Imul => if i.nops == 1 { .None } else { if i.nops >= 1 { lysis.opt.ir.op_reg(i.ops[0]) } else { .None } }
         _ => {
             if i.nops >= 1 {
                 lysis.opt.ir.op_reg(i.ops[0])
@@ -100,8 +104,59 @@ pub fn dest_reg(i: lysis.ir.Insn) -> Option<u64> {
     }
 }
 
+/// Bitmask of GPRs written implicitly (not via ops[0]) by this instruction.
+pub fn implicit_writes(i: lysis.ir.Insn) -> u64 {
+    match i.op {
+        .Div | .Idiv => (1 << 0) | (1 << 2),
+        .Mul => (1 << 0) | (1 << 2),
+        .Imul => if i.nops == 1 { (1 << 0) | (1 << 2) } else { 0 },
+        .Cwd | .Cdq | .Cqo => (1 << 2),
+        .Cbw | .Cwde | .Cdqe => (1 << 0),
+        .Cpuid => (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
+        .Rdtsc => (1 << 0) | (1 << 2),
+        .Rdtscp => (1 << 0) | (1 << 1) | (1 << 2),
+        .Lahf => (1 << 0),
+        .Push | .Pop | .Call | .Ret | .Retf => (1 << 4),
+        .Leave | .Enter => (1 << 4) | (1 << 5),
+        .Loop | .Loope | .Loopne => (1 << 1),
+        .Xchg | .Xadd => match i.ops[1] { .Reg(r) => (1 << lysis.isa.x86.XReg.code(r)), _ => 0 },
+        .Cmpxchg => (1 << 0) | (match i.ops[0] { .Reg(r) => (1 << lysis.isa.x86.XReg.code(r)), _ => 0 }),
+        _ => 0
+    }
+}
+
+/// Bitmask of GPRs read implicitly (not via operands) by this instruction.
+pub fn implicit_reads(i: lysis.ir.Insn) -> u64 {
+    match i.op {
+        .Div | .Idiv => (1 << 0) | (1 << 2),
+        .Mul => (1 << 0),
+        .Imul => if i.nops == 1 { (1 << 0) } else { 0 },
+        .Cwd | .Cdq | .Cqo => (1 << 0),
+        .Cbw | .Cwde | .Cdqe => (1 << 0),
+        .Cpuid => (1 << 0) | (1 << 1),
+        .Sahf => (1 << 0),
+        .Push | .Pop | .Call | .Ret | .Retf => (1 << 4),
+        .Leave => (1 << 5),
+        .Enter => (1 << 4),
+        .Loop | .Loope | .Loopne => (1 << 1),
+        .Jrcxz | .Jecxz => (1 << 1),
+        .Cmpxchg => (1 << 0),
+        _ => 0
+    }
+}
+
+/// True when this instruction writes GPR `r`, explicitly or implicitly.
+pub fn writes_gpr(i: lysis.ir.Insn, r: u64) -> bool {
+    if ((implicit_writes(i) >> r) & 1) != 0 { return true }
+    match dest_reg(i) {
+        .Some(d) => d == r,
+        .None => false
+    }
+}
+
 /// Read a GPR code from any operand that may be read (dest of read-modify-write ops too).
 priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
+    if ((implicit_reads(i) >> r) & 1) != 0 { return true }
     let n = i.nops.to_u64()
     let start: u64 = if i.op is .Cmp || i.op is .Test || i.op is .Push || i.op is .Jcc || i.op is .Jmp || i.op is .Call {
         0
@@ -140,7 +195,17 @@ priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
 priv fn subst_reads(mut i: lysis.ir.Insn, from: u64, to: u64) -> bool {
     let .Some(tr) = lysis.isa.x86.XReg.from_code(to) else { return false }
     let n = i.nops.to_u64()
-    let start: u64 = if i.op is .Cmp || i.op is .Test || i.op is .Push { 0 } else { 1 }
+    // Operand 0 is a pure-write destination only for register-destination moves/lea.
+    // Stores, read-modify-write ops, cmp/test/push, div/mul and indirect jumps/calls
+    // read operand 0 (including a memory operand's base/index) and must substitute it.
+    let start: u64 = if i.op is .Mov || i.op is .Movzx || i.op is .Movsx || i.op is .Movsxd || i.op is .Lea {
+        match i.ops[0] {
+            .Reg(_) => 1
+            _ => 0
+        }
+    } else {
+        0
+    }
     let changed = false
     let k = start
     while k < n {
@@ -348,6 +413,12 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                         if dest_reg(cfg.blocks[b].insns[i].insn) is .Some(rd) {
                             known[rd] = false
                         }
+                        let iw = implicit_writes(cfg.blocks[b].insns[i].insn)
+                        let rw: u64 = 0
+                        while rw < 16 {
+                            if ((iw >> rw) & 1) != 0 { known[rw] = false }
+                            rw += 1
+                        }
                     }
                 }
                 i += 1
@@ -426,6 +497,12 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
             }
             if dest_reg(cfg.blocks[b].insns[i].insn) is .Some(rd) {
                 known[rd] = false
+            }
+            let iw2 = implicit_writes(cfg.blocks[b].insns[i].insn)
+            let rw2: u64 = 0
+            while rw2 < 16 {
+                if ((iw2 >> rw2) & 1) != 0 { known[rw2] = false }
+                rw2 += 1
             }
             if op_accesses_mem(op, cfg.blocks[b].insns[i].insn) {
                 let k: u64 = 0
@@ -562,6 +639,12 @@ pub fn mem_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                 .Some(dr) => drop_reg(mut has, mems, srcs, is_imm, n, dr),
                 .None => {}
             }
+            let iw = implicit_writes(cfg.blocks[b].insns[i].insn)
+            let rw: u64 = 0
+            while rw < 16 {
+                if ((iw >> rw) & 1) != 0 { drop_reg(mut has, mems, srcs, is_imm, n, rw) }
+                rw += 1
+            }
             i += 1
         }
         b += 1
@@ -667,6 +750,16 @@ priv fn compute_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
                     .Some(d) => { defn[b] |= (1 << d) }
                     .None => {}
                 }
+                let iw = implicit_writes(ins)
+                let ir = implicit_reads(ins)
+                let r2: u64 = 0
+                while r2 < 16 {
+                    if ((ir >> r2) & 1) != 0 {
+                        if ((defn[b] >> r2) & 1) == 0 { use[b] |= (1 << r2) }
+                    }
+                    if ((iw >> r2) & 1) != 0 { defn[b] |= (1 << r2) }
+                    r2 += 1
+                }
             }
             i += 1
         }
@@ -709,6 +802,7 @@ priv fn live_after(cfg: lysis.opt.ir.Cfg, live_out: [u64; 96], b: u64, idx: u64,
                 .Some(d) => { if d == r { live = false } }
                 .None => {}
             }
+            if ((implicit_writes(ins) >> r) & 1) != 0 { live = false }
             if reads_gpr(ins, r) { live = true }
         }
     }
@@ -750,14 +844,15 @@ pub fn coalesce(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                     let ins = cfg.blocks[b].insns[j].insn
                     let wd = dest_reg(ins)
                     let reads_d = reads_gpr(ins, d)
-                    let wirte_s = match wd {
+                    let iw = implicit_writes(ins)
+                    let wirte_s = (match wd {
                         .Some(x) => x == s
                         _ => false
-                    }
-                    let writes_d = match wd {
+                    }) || ((iw >> s) & 1) != 0
+                    let writes_d = (match wd {
                         .Some(x) => x == d
                         _ => false
-                    }
+                    }) || ((iw >> d) & 1) != 0
                     if writes_d {
                         if reads_d {
                             abort = true
@@ -817,6 +912,12 @@ pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
             let ins = cfg.blocks[b].insns[i].insn
             if dest_reg(ins) is .Some(wr) {
                 writes[wr] += 1
+            }
+            let iw = implicit_writes(ins)
+            let rw: u64 = 0
+            while rw < 16 {
+                if ((iw >> rw) & 1) != 0 { writes[rw] += 1 }
+                rw += 1
             }
             let r: u64 = 0
             while r < 16 {
@@ -1343,10 +1444,7 @@ pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                                                                                             if km != p && !cfg.blocks[b].insns[km].removed && !cfg.blocks[b].insns[km].hoisted {
                                                                                                 let mm = cfg.blocks[b].insns[km].insn
                                                                                                 if reads_gpr(mm, sdc) { okm = false }
-                                                                                                match dest_reg(mm) {
-                                                                                                    .Some(d) => { if d == sdc || d == rsrc { okm = false } }
-                                                                                                    .None => {}
-                                                                                                }
+                                                                                                if writes_gpr(mm, sdc) || writes_gpr(mm, rsrc) { okm = false }
                                                                                             }
                                                                                             km += 1
                                                                                         }
@@ -1365,12 +1463,7 @@ pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
                                                                     if k != p && !cfg.blocks[b].insns[k].removed && !cfg.blocks[b].insns[k].hoisted {
                                                                         let mid = cfg.blocks[b].insns[k].insn
                                                                         if reads_gpr(mid, sdc) { ok_between = false }
-                                                                        match dest_reg(mid) {
-                                                                            .Some(d) => {
-                                                                                if d == sdc || (src_final != sdc && d == src_final) { ok_between = false }
-                                                                            }
-                                                                            .None => {}
-                                                                        }
+                                                                        if writes_gpr(mid, sdc) || (src_final != sdc && writes_gpr(mid, src_final)) { ok_between = false }
                                                                     }
                                                                     k += 1
                                                                 }
