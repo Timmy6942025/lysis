@@ -5755,6 +5755,82 @@ priv fn cfg_g_write_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
     mask
 }
 
+/// Drop a stack-alignment push whose slot is discarded by the epilogue's `add rsp, 8`
+/// instead of being popped. Safe when the region never addresses the stack through rsp
+/// and its only calls are the in-region self-call fast path (so the guest stack is touched
+/// only by the push/pop pairs).
+priv fn dead_rsp_slot(mut cfg: lysis.opt.ir.Cfg, fast_depth: bool, no_rsp_mem: bool) -> bool {
+    if !fast_depth || !no_rsp_mem { return false }
+    let entry: u64 = 999
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        if cfg.blocks[b].guest_rip == cfg.start_rip { entry = b }
+        b += 1
+    }
+    if entry == 999 { return false }
+    let push_slots: u64 = 0
+    let pop_slots: u64 = 0
+    let up_blk: u64 = 999
+    let up_ii: u64 = 0
+    let up_count: u64 = 0
+    let add_blk: u64 = 999
+    let add_ii: u64 = 0
+    let add_count: u64 = 0
+    let pop_blk: u64 = 999
+    let pop_ii: u64 = 0
+    let bad = false
+    let b2: u64 = 0
+    while b2 < cfg.nblocks {
+        let cnt = cfg.blocks[b2].count
+        let i: u64 = 0
+        while i < cnt {
+            let e = cfg.blocks[b2].insns[i]
+            if !e.removed && !e.hoisted {
+                let n = e.insn
+                if n.op is .Push {
+                    push_slots += if n.nops >= 2 { 2 } else { 1 }
+                    if b2 != entry { bad = true }
+                    if n.nops < 2 { up_count += 1; up_blk = b2; up_ii = i }
+                } else if n.op is .Pop {
+                    pop_slots += if n.nops >= 2 { 2 } else { 1 }
+                    if pop_blk == 999 { pop_blk = b2; pop_ii = i }
+                    else if pop_blk != b2 { bad = true }
+                } else if n.op is .Add || n.op is .Sub || n.op is .Lea || n.op is .Mov || n.op is .Inc || n.op is .Dec {
+                    if n.nops >= 1 && m3_opreg(n.ops[0]) == 4 {
+                        if n.op is .Add && n.nops == 2 {
+                            match n.ops[1] {
+                                .Imm(v) => {
+                                    if v == 8 { add_count += 1; add_blk = b2; add_ii = i }
+                                    else { bad = true }
+                                }
+                                _ => { bad = true }
+                            }
+                        } else { bad = true }
+                    }
+                } else if n.op is .Ret {
+                    if fn_ret_imm(n) != 0 { bad = true }
+                }
+            }
+            i += 1
+        }
+        b2 += 1
+    }
+    if bad || push_slots != pop_slots + 1 || up_count != 1 || add_count != 1 { return false }
+    if up_blk == 999 || add_blk == 999 || add_blk == entry || pop_blk != add_blk || add_ii >= pop_ii { return false }
+    let cnt_e = cfg.blocks[entry].count
+    let i2: u64 = 0
+    while i2 < cnt_e {
+        if !cfg.blocks[entry].insns[i2].removed && !cfg.blocks[entry].insns[i2].hoisted {
+            let n2 = cfg.blocks[entry].insns[i2].insn
+            if n2.op is .Push && i2 > up_ii { return false }
+        }
+        i2 += 1
+    }
+    cfg.blocks[up_blk].insns[up_ii].removed = true
+    cfg.blocks[add_blk].insns[add_ii].removed = true
+    true
+}
+
 pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     buf.clear()
     let cfg = lysis.opt.ir.Cfg.new()
@@ -5833,6 +5909,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     // sound when the callee cannot leave the region and resume in Tier-1 code (which
     // would pop a return address that was never pushed).
     let fast_depth = fast_self && no_rsp_mem && !ext_call
+    let _drs = dead_rsp_slot(mut cfg, fast_depth, no_rsp_mem)
     let self_blk: u64 = 999
     if fast_self {
         match find_block(cfg, self_ret) {
@@ -5914,7 +5991,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
         lysis.emit.arm64.mov_imm_x(mut buf, x21, shadow_base)
     }
     if fast_depth {
-        lysis.emit.arm64.mov_imm_x(mut buf, rx(22), 0)
+        lysis.emit.arm64.mov_imm_x(mut buf, rx(22), 1)
     } else if fast_self {
         lysis.emit.arm64.mov_imm_x(mut buf, rx(22), self_ret)
     }
@@ -6390,17 +6467,12 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
                             lysis.emit.arm64.add_reg_x(mut buf, rx(4), rx(4), x17)
                         }
                     }
-                    lysis.emit.arm64.cmp_imm_x(mut buf, rx(22), 0)
-                    let ext_at = buf.len()
-                    lysis.emit.arm64.b_cond_here(mut buf, lysis.isa.arm64.Cond.Eq, 0)
-                    lysis.emit.arm64.sub_imm_x(mut buf, rx(22), rx(22), 1)
+                    lysis.emit.arm64.subs_imm_x(mut buf, rx(22), rx(22), 1)
                     pat_at[pon] = buf.len()
                     pat_blk[pon] = self_blk
-                    pat_cond[pon] = 255
-                    lysis.emit.arm64.b_here(mut buf, 0)
+                    pat_cond[pon] = lysis.isa.arm64.Cond.code(lysis.isa.arm64.Cond.Ne)
+                    lysis.emit.arm64.b_cond_here(mut buf, lysis.isa.arm64.Cond.Ne, 0)
                     pon += 1
-                    let ext_to = buf.len()
-                    lysis.emit.arm64.b_cond_patch(mut buf, ext_at, lysis.isa.arm64.Cond.Eq, ext_to)
                     lysis.emit.arm64.ldr_x_post(mut buf, x16, rx(4), 8)
                     epi_patch[epon] = buf.len()
                     lysis.emit.arm64.b_here(mut buf, 0)
