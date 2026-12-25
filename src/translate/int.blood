@@ -3592,7 +3592,14 @@ pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.tr
     let x17 = x17()
     let x28 = lysis.isa.arm64.r(28)
     let x23 = lysis.isa.arm64.r(23)
-    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    if !st.has_lit {
+        st.lit_site = b.len()
+        st.lit_val = fall
+        st.has_lit = true
+        lysis.emit.arm64.ldr_lit_x_here(mut b, x16, 0)
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    }
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
     if st.win_abi {
@@ -3610,7 +3617,14 @@ pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.tr
     lysis.emit.arm64.b_here(mut b, 0)
     let taken = b.len()
     lysis.emit.arm64.b_cond_patch(mut b, st.cond_at, cond, taken)
-    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    let tdelta = target.to_i64() - fall.to_i64()
+    if tdelta > 0 && tdelta <= 4095 {
+        lysis.emit.arm64.add_imm_x(mut b, x16, x16, tdelta.to_u64())
+    } else if tdelta < 0 && (-tdelta) <= 4095 {
+        lysis.emit.arm64.sub_imm_x(mut b, x16, x16, (-tdelta).to_u64())
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    }
     if st.win_abi {
         lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
         lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
@@ -3666,12 +3680,27 @@ priv fn fast_cmp_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
     }
     let a = x16()
     let c = x17()
+    let sh: u64 = if w == 1 { 24 } else { 16 }
+    let c_zero = false
+    let c_preshifted = false
     match n.ops[0] {
         .Reg(rl) => {
             read_reg_any(mut b, a, rl, w)
             match n.ops[1] {
                 .Reg(rr) => { read_reg_any(mut b, c, rr, w) }
-                .Imm(v) => { lysis.emit.arm64.mov_imm_w(mut b, c, mask_w(v.to_u64(), w).to_u32()) }
+                .Imm(v) => {
+                    let mv = mask_w(v.to_u64(), w)
+                    if op == .Cmp {
+                        if mv == 0 {
+                            c_zero = true
+                        } else {
+                            lysis.emit.arm64.mov_imm_w(mut b, c, (mv << sh).to_u32())
+                            c_preshifted = true
+                        }
+                    } else {
+                        lysis.emit.arm64.mov_imm_w(mut b, c, mv.to_u32())
+                    }
+                }
                 .Mem(m) => {
                     if !simple_base(m) { return false }
                     load_at(mut b, xr(m.base), c, w)
@@ -3687,22 +3716,39 @@ priv fn fast_cmp_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
                 }
                 .Imm(v) => {
                     load_mem(mut b, m, n.rip, n.len, a, w)
-                    lysis.emit.arm64.mov_imm_w(mut b, c, mask_w(v.to_u64(), w).to_u32())
+                    let mv = mask_w(v.to_u64(), w)
+                    if op == .Cmp {
+                        if mv == 0 {
+                            c_zero = true
+                        } else {
+                            lysis.emit.arm64.mov_imm_w(mut b, c, (mv << sh).to_u32())
+                            c_preshifted = true
+                        }
+                    } else {
+                        lysis.emit.arm64.mov_imm_w(mut b, c, mv.to_u32())
+                    }
                 }
                 _ => return false
             }
         }
         _ => return false
     }
-    let sh: u64 = if w == 1 { 24 } else { 16 }
     let k: u8 = if op == .Cmp { 6 } else { 7 }
     lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_LHS)
     if op == .Cmp {
         lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
-        lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
-        lysis.emit.arm64.subs_reg_w(mut b, a, a, c)
+        if c_zero {
+            lysis.emit.arm64.subs_reg_w(mut b, a, a, lysis.isa.arm64.r(31))
+        } else {
+            if !c_preshifted {
+                lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
+            }
+            lysis.emit.arm64.subs_reg_w(mut b, a, a, c)
+        }
         lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
-        lysis.emit.arm64.lsr_imm_w(mut b, c, c, sh)
+        if !c_zero {
+            lysis.emit.arm64.lsr_imm_w(mut b, c, c, sh)
+        }
     } else {
         lysis.emit.arm64.and_reg_w(mut b, a, a, c)
         lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RESULT)
@@ -3720,7 +3766,11 @@ priv fn fast_cmp_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
         return true
     }
     lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RESULT)
-    lysis.emit.arm64.str_x(mut b, c, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RHS)
+    if c_zero {
+        lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RHS)
+    } else {
+        lysis.emit.arm64.str_x(mut b, c, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_RHS)
+    }
     lysis.emit.arm64.mov_imm_x(mut b, a, k.to_u64() | (w.to_u64() << 8))
     lysis.emit.arm64.str_x(mut b, a, lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
     st.fl_pending = true
@@ -3834,7 +3884,7 @@ priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
     let rhs_imm: u64 = 0
     match n.ops[1] {
         .Reg(rs) => {
-            if rs == rd {
+            if rs == rd && op != .Cmp && op != .Test {
                 return false
             }
             let s = xr(rs)

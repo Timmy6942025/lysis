@@ -119,7 +119,14 @@ priv fn emit_cond_exit(
     let taken = b.len()
     lysis.emit.arm64.b_cond_patch(mut b, st.cond_at, cond, taken)
     lysis.emit.arm64.msr_nzcv(mut b, rx(20))
-    lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    let cdelta = target.to_i64() - fall.to_i64()
+    if cdelta > 0 && cdelta <= 4095 {
+        lysis.emit.arm64.add_imm_x(mut b, x16, x16, cdelta.to_u64())
+    } else if cdelta < 0 && (-cdelta) <= 4095 {
+        lysis.emit.arm64.sub_imm_x(mut b, x16, x16, (-cdelta).to_u64())
+    } else {
+        lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+    }
     if st.win_abi {
         lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
         lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
