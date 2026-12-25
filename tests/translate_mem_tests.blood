@@ -456,6 +456,46 @@ test "mem: locked sub 32-bit sets ZF for the following jcc" {
     }
 }
 
+test "mem: cmpxchg clears a stale lazy flag kind from the previous compare" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(4096) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // cmp ebx, -2 ; cmpxchg dword [rdi], ecx ; je zero ; mov eax, 7 ; ret ; zero: mov eax, 9 ; ret
+            let code: [u8] = [0x83, 0xFB, 0xFE, 0x0F, 0xB1, 0x0F, 0x74, 0x06, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3]
+            lysis.runtime.write_u32(d, 0, 0xFFFFFFFF)
+            let cpu = fresh()
+            cpu.set_gpr(7, d.base)
+            cpu.set_gpr(0, 0xFFFFFFFF)
+            cpu.set_gpr(1, 0x1234)
+            cpu.set_gpr(3, 0)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert lysis.runtime.read_u32(d, 0) == 0x1234
+            assert cpu.gpr(0) == 9
+        }
+    }
+}
+
+test "mem: setcc to memory keeps the flags for the following jcc" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(d) = lysis.runtime.alloc_data(0x10000) else { assert false; return }
+            defer lysis.runtime.free_region(d)
+            // cmp eax, ecx ; sete byte [rsi+0xc549] ; je zero ; mov eax, 7 ; ret ; zero: mov eax, 9 ; ret
+            let code: [u8] = [0x39, 0xC8, 0x0F, 0x94, 0x86, 0x49, 0xC5, 0x00, 0x00, 0x0F, 0x84, 0x06, 0x00, 0x00, 0x00, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3]
+            let cpu = fresh()
+            cpu.set_gpr(6, d.base)
+            cpu.set_gpr(0, 1)
+            cpu.set_gpr(1, 1)
+            let r = run(code, mut cpu, 64)
+            assert r.ok
+            assert (lysis.runtime.read_u32(d, 0xc549) & 0xFF) == 1
+            assert cpu.gpr(0) == 9
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Two-thread TSO litmus tests.
 //
