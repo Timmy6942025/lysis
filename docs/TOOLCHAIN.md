@@ -13,7 +13,7 @@ Host verified: **macOS 27.2.1 arm64 (Apple M4 Pro)**, no sudo, Apple clang **21.
 | macOS arm64 | `mmap(MAP_JIT, RWX)` | `pthread_jit_write_protect_np`, `sys_icache_invalidate` | yes (this device) |
 | Linux arm64 | anonymous `mmap` RWX | writable/executable toggles + `__builtin___clear_cache` | implemented, needs Linux hardware run |
 | Windows arm64 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` | `FlushInstructionCache` | backend only; Blood 0.0.21 cannot target Windows yet |
-| ARMv8.0 baseline | same as host OS | LSE atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; force-test with `LYSIS_FORCE_NO_LSE=1` | verified via forced fallback suite |
+| ARMv8.0-A baseline | same as host OS | JIT atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; C shims use `LYSIS_ARM64_BASELINE` (`src/ffi/arm64_baseline.h`); build with `tools/build_baseline.sh` (`BLOOD_CPU=generic+simd`) so `libblood_rt` avoids LSE/RCpc; verify with `tools/check_armv8_baseline.sh` and `LYSIS_FORCE_NO_LSE=1` | verified: baseline binary passes the disassembly scan, forced fallback suite passes |
 
 Guest support remains Linux ELF64 and Windows PE32+ x86-64 binaries on an ARM64 host.
 

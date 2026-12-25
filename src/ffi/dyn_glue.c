@@ -28,6 +28,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include "arm64_baseline.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
@@ -1143,7 +1144,7 @@ uint64_t lysis_dyn_pthread_join_c(uint64_t *w) {
   return 0;
 }
 
-uint64_t lysis_dyn_mutex_lock_c(uint64_t *w) {
+LYSIS_ARM64_BASELINE uint64_t lysis_dyn_mutex_lock_c(uint64_t *w) {
   volatile int *l = (volatile int *)(uintptr_t)w[7];
   if (!l) return 22;
   int spins = 0;
@@ -1157,14 +1158,14 @@ uint64_t lysis_dyn_mutex_lock_c(uint64_t *w) {
   }
 }
 
-uint64_t lysis_dyn_mutex_unlock_c(uint64_t *w) {
+LYSIS_ARM64_BASELINE uint64_t lysis_dyn_mutex_unlock_c(uint64_t *w) {
   volatile int *l = (volatile int *)(uintptr_t)w[7];
   if (!l) return 22;
   __atomic_store_n(l, 0, __ATOMIC_RELEASE);
   return 0;
 }
 
-uint64_t lysis_dyn_mutex_trylock_c(uint64_t *w) {
+LYSIS_ARM64_BASELINE uint64_t lysis_dyn_mutex_trylock_c(uint64_t *w) {
   volatile int *l = (volatile int *)(uintptr_t)w[7];
   if (!l) return 22;
   int e = 0;
