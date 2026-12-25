@@ -419,6 +419,16 @@ pub fn record_after_saved_cf(mut b: lysis.emit.CodeBuf, kind: u8, result: lysis.
     store_masked(mut b, rhs, width, lysis.runtime.OFF_FLAGS_RHS)
 }
 
+/// Record the lazy flag inputs when the caller already masked result/lhs/rhs to `width`.
+pub fn record_masked(mut b: lysis.emit.CodeBuf, kind: u8, result: lysis.isa.arm64.ArmReg, lhs: lysis.isa.arm64.ArmReg, rhs: lysis.isa.arm64.ArmReg, width: u8) -> () {
+    let k = kind.to_u64()
+    let kw = k | (width.to_u64() << 8)
+    lysis.emit.arm64.mov_imm_x(mut b, x16(), kw)
+    lysis.emit.arm64.add_imm_x(mut b, x17(), x28(), lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.stp_x(mut b, x16(), result, x17(), 0)
+    lysis.emit.arm64.stp_x(mut b, lhs, rhs, x17(), 16)
+}
+
 /// Emit `out = (x86 condition cc holds) ? 1 : 0` from the lazy state (or NZCV/RFLAGS
 /// when `kind == NONE`).
 pub fn eval_cond(mut b: lysis.emit.CodeBuf, cc: lysis.isa.x86.CondCode, out: lysis.isa.arm64.ArmReg) -> () {
