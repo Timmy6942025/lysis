@@ -21,12 +21,37 @@ pub fn release_semaphore(mut st: WinState, h: u64, count: u32, prev: u64) -> u32
     1
 }
 
-pub fn get_environment_variable_w(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 {
-    let _ = st; let _ = name; let _ = buf; let _ = size; 0
+/// Windows environment reads resolve against the host process environment, so
+/// DXVK_* and MVK_* style knobs work when lysis is launched with them set.
+pub fn get_environment_variable_a(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } {
+    let _ = st
+    if name == 0 { return 0 }
+    let v = lysis.ffi.WinMem.getenv(name)
+    if v == 0 { return 0 }
+    let n = cstr_len(v)
+    if buf == 0 || size == 0 || n + 1 > size.to_u64() { return (n + 1).to_u32() }
+    let i: u64 = 0
+    while i < n {
+        w8(buf + i, r8(v + i))
+        i += 1
+    }
+    w8(buf + n, 0u8)
+    n.to_u32()
 }
 
-pub fn get_environment_variable_a(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 {
-    let _ = st; let _ = name; let _ = buf; let _ = size; 0
+pub fn get_environment_variable_w(mut st: WinState, name: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.WinMem } {
+    if name == 0 { return 0 }
+    let tmp = st.scratch + st.scratch_len - 32768
+    let n = utf16_to_utf8(name, -1, tmp, 2048)
+    if n < 0 { return 0 }
+    let v = lysis.ffi.WinMem.getenv(tmp)
+    if v == 0 { return 0 }
+    let m = cstr_len(v)
+    if buf == 0 || size == 0 { return (m + 1).to_u32() }
+    if utf8_to_utf16(v, -1, buf, size.to_u64()) < 0 { return (m + 1).to_u32() }
+    let k: u64 = 0
+    while r16(buf + k * 2) != 0 { k += 1 }
+    k.to_u32()
 }
 
 pub fn get_module_handle_ex_w(mut st: WinState, flags: u32, name: u64, out: u64) -> u32 needs { lysis.ffi.WinMem } {

@@ -391,7 +391,13 @@ pub fn dx_fopen(mut st: WinState, path: u64, mode: u64) -> u64 needs { lysis.ffi
     w32(cell + 8, DX_STRM_MAGIC)
     cell
 }
-pub fn dx_wfopen(path: u64, mode: u64) -> u64 { let _ = path; let _ = mode; 0 }
+pub fn dx_wfopen(mut st: WinState, path: u64, mode: u64) -> u64 needs { lysis.ffi.WinMem } {
+    if path == 0 || mode == 0 { return 0 }
+    let tmp = st.scratch + st.scratch_len - 24576
+    if utf16_to_utf8(path, -1, tmp, 2048) < 0 { return 0 }
+    if utf16_to_utf8(mode, -1, tmp + 2048, 64) < 0 { return 0 }
+    dx_fopen(mut st, tmp, tmp + 2048)
+}
 pub fn dx_fdopen(fd: u64, mode: u64) -> u64 { let _ = fd; let _ = mode; 0 }
 pub fn dx_fclose(mut st: WinState, stream: u64) -> u64 needs { lysis.ffi.WinMem } {
     if stream == 0 { return 0xFFFF_FFFFu64 }

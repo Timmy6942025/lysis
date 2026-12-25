@@ -470,6 +470,59 @@ test "kernel32 file io and utf conversion" {
     }
 }
 
+test "win32 environment reads and wide fopen" {
+    provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
+        let st = lysis.win32.init_state(lysis.win32.empty_state())
+        let name = st.scratch + 1024
+        put_cstr(name, "PATH")
+        let buf = st.scratch + 2048
+        let n = lysis.win32.get_environment_variable_a(mut st, name, buf, 1024)
+        let len = lysis.win32.cstr_len(buf)
+        assert len > 1
+        assert n.to_u64() == len
+        let host = lysis.ffi.WinMem.getenv(name)
+        assert host != 0
+        assert lysis.win32.cstr_len(buf) == lysis.win32.cstr_len(host)
+        assert lysis.win32.r8(buf) == lysis.win32.r8(host)
+        // A missing variable reports zero, and a short buffer reports the size it needs.
+        let missing = st.scratch + 1152
+        put_cstr(missing, "LYSIS_NO_SUCH_ENV_VAR_W4_3")
+        assert lysis.win32.get_environment_variable_a(mut st, missing, buf, 1024) == 0
+        assert lysis.win32.get_environment_variable_a(mut st, name, buf, 2).to_u64() == len + 1
+        // Wide variant round-trips the same value.
+        let wname = st.scratch + 4096
+        assert lysis.win32.utf8_to_utf16(name, -1, wname, 64) == 4
+        let wbuf = st.scratch + 8192
+        let wn = lysis.win32.get_environment_variable_w(mut st, wname, wbuf, 1024)
+        assert wn.to_u64() == len
+        assert lysis.win32.get_environment_variable_w(mut st, wname, wbuf, 512).to_u64() == len + 1
+        assert lysis.win32.r16(wbuf) == lysis.win32.r8(buf).to_u64()
+        assert lysis.win32.get_environment_variable_w(mut st, wname, wbuf, 0).to_u64() == len + 1
+        // _wfopen opens a real path by converting UTF-16 to the host encoding.
+        let wpath = st.scratch + 12288
+        let p8 = st.scratch + 13312
+        put_cstr(p8, "/tmp/lysis_win32_wfopen.txt")
+        assert lysis.win32.utf8_to_utf16(p8, -1, wpath, 128) == 27
+        let wmode = st.scratch + 12600
+        let m8 = st.scratch + 13500
+        put_cstr(m8, "wb")
+        assert lysis.win32.utf8_to_utf16(m8, -1, wmode, 8) == 2
+        let s = lysis.win32.dx_wfopen(mut st, wpath, wmode)
+        assert s != 0
+        let data = st.scratch + 13600
+        put_cstr(data, "wide")
+        assert lysis.win32.dx_fwrite(data, 1, 4, s) == 4
+        assert lysis.win32.dx_fclose(mut st, s) == 0
+        let h = lysis.win32.create_file_a(mut st, p8, lysis.win32.GENERIC_READ, lysis.win32.OPEN_EXISTING)
+        assert h != lysis.win32.INVALID_HANDLE_VALUE
+        assert lysis.win32.get_file_size(st, h, 0) == 4
+        assert lysis.win32.close_handle(mut st, h) == 1
+        // A missing name argument returns null instead of faulting.
+        let badmode = st.scratch + 13700
+        assert lysis.win32.dx_wfopen(mut st, wpath, badmode) == 0
+    }
+}
+
 test "ucrt malloc printf initterm onexit" {
     provide { lysis.ffi.WinMem, lysis.ffi.HostMem } {
         let st = lysis.win32.init_state(lysis.win32.empty_state())
