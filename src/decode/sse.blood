@@ -4,7 +4,7 @@
 namespace lysis.decode.sse
 
 @derive(Copy, Eq)
-enum Pfx {
+pub enum Pfx {
     None
     P66
     PF2
@@ -12,7 +12,7 @@ enum Pfx {
 }
 
 @derive(Copy, Eq)
-enum RK {
+pub enum RK {
     Xmm
     Mm
     Gpr

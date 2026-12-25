@@ -7,11 +7,11 @@ pub const MAX_INSN_LEN: u64 = 15
 
 @derive(Copy)
 pub struct ModRm {
-    reg: u8
-    rm: u8
-    is_mem: bool
-    mem: lysis.isa.x86.MemOperand
-    len: u64
+    pub reg: u8
+    pub rm: u8
+    pub is_mem: bool
+    pub mem: lysis.isa.x86.MemOperand
+    pub len: u64
 }
 
 @derive(Copy)

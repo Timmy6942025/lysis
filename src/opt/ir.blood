@@ -26,17 +26,17 @@ pub enum PairKind {
 /// One decoded x86 instruction plus the Tier-2 annotations the passes attach to it.
 @derive(Copy)
 pub struct IrInsn {
-    insn: lysis.ir.Insn
-    flags_dead: bool
-    removed: bool
-    hoisted: bool
-    simple_flags: bool
-    paired: bool
-    fusion: PairKind
-    zero_src: u8
-    sh_kind: u8
-    sh_amt: u8
-    sh_src: u8
+    pub insn: lysis.ir.Insn
+    pub flags_dead: bool
+    pub removed: bool
+    pub hoisted: bool
+    pub simple_flags: bool
+    pub paired: bool
+    pub fusion: PairKind
+    pub zero_src: u8
+    pub sh_kind: u8
+    pub sh_amt: u8
+    pub sh_src: u8
 }
 
 pub fn IrInsn.from(insn: lysis.ir.Insn) -> IrInsn {
@@ -77,16 +77,16 @@ pub fn IrInsn.blank() -> IrInsn {
 /// One basic block of decoded instructions. `insns[count - 1]` is the terminator.
 @derive(Copy)
 pub struct BlockIr {
-    guest_rip: u64
-    count: u64
-    insns: [IrInsn; 128]
-    succ: [u64; 2]
-    nsucc: u8
-    end: lysis.ir.EndKind
-    target_rip: u64
-    fall_rip: u64
-    in_loop: bool
-    is_header: bool
+    pub guest_rip: u64
+    pub count: u64
+    pub insns: [IrInsn; 128]
+    pub succ: [u64; 2]
+    pub nsucc: u8
+    pub end: lysis.ir.EndKind
+    pub target_rip: u64
+    pub fall_rip: u64
+    pub in_loop: bool
+    pub is_header: bool
 }
 
 pub fn BlockIr.blank() -> BlockIr {
@@ -109,15 +109,15 @@ pub fn BlockIr.blank() -> BlockIr {
 /// once before the loop header.
 @derive(Copy)
 pub struct Cfg {
-    blocks: [BlockIr; 48]
-    nblocks: u64
-    pre: [IrInsn; 16]
-    pre_n: u64
-    start_rip: u64
-    has_loop: bool
-    header: u64
-    fail_at: u64
-    fail_reason: u64
+    pub blocks: [BlockIr; 48]
+    pub nblocks: u64
+    pub pre: [IrInsn; 16]
+    pub pre_n: u64
+    pub start_rip: u64
+    pub has_loop: bool
+    pub header: u64
+    pub fail_at: u64
+    pub fail_reason: u64
 }
 
 pub fn Cfg.new() -> Cfg {

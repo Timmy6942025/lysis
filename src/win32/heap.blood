@@ -99,7 +99,7 @@ pub fn heap_size(ptr: u64) -> u64 needs { lysis.ffi.WinMem } {
     r64(p)
 }
 
-fn w64_marker(a: u64) -> u64 needs { lysis.ffi.WinMem } { r64(a) }
+pub fn w64_marker(a: u64) -> u64 needs { lysis.ffi.WinMem } { r64(a) }
 
 /// Allocate zeroed bytes directly (CRT calloc path).
 pub fn heap_calloc(mut st: WinState, n: u64, size: u64) -> u64 needs { lysis.ffi.WinMem } {

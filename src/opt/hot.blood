@@ -9,10 +9,10 @@ pub const HOT_SLOTS: u64 = 256
 
 @derive(Copy)
 pub struct HotnessTable {
-    rips: [u64; 256]
-    counts: [u32; 256]
-    compiled: [bool; 256]
-    len: u64
+    pub rips: [u64; 256]
+    pub counts: [u32; 256]
+    pub compiled: [bool; 256]
+    pub len: u64
 }
 
 pub fn HotnessTable.new() -> HotnessTable {

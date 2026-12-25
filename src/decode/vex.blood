@@ -29,59 +29,59 @@
 ///     mask in `Prefix.opmask`. Scatter: [mem(vsib), src(vvvv)] with mask in `Prefix.opmask`.
 namespace lysis.decode.vex
 
-const F_V3: u8 = 0
-const F_V2: u8 = 1
-const F_VST: u8 = 2
-const F_V3I: u8 = 3
-const F_V2I: u8 = 4
-const F_VS3: u8 = 5
-const F_VS2: u8 = 6
-const F_VS3I: u8 = 7
-const F_VSHIFTI: u8 = 8
-const F_VBLENDV: u8 = 9
-const F_VINS128: u8 = 10
-const F_VEXT128: u8 = 11
-const F_VMOVD_LD: u8 = 12
-const F_VMOVD_ST: u8 = 13
-const F_MOVMSK: u8 = 14
-const F_VBCAST: u8 = 15
-const F_V2NARROW: u8 = 16
-const F_VCVTSI: u8 = 17
-const F_V2GPR: u8 = 18
-const F_MEMONLY: u8 = 19
-const F_NONE: u8 = 20
-const F_GATHER_VEX: u8 = 21
-const F_GATHER_EVEX: u8 = 22
-const F_SCATTER_EVEX: u8 = 23
-const F_BMI_RVR: u8 = 24
-const F_BMI_RRV: u8 = 25
-const F_BMI_RM: u8 = 26
-const F_BMI_RMI: u8 = 27
-const F_VCMPK: u8 = 28
-const F_VCMPKI: u8 = 29
-const F_VPINSR: u8 = 30
-const F_VPEXTR: u8 = 31
-const F_K3: u8 = 32
-const F_KMOV: u8 = 33
-const F_V2WIDE: u8 = 34
-const F_VSST: u8 = 35
-const F_ZERO: u8 = 36
-const F_MOVDQ: u8 = 37
+pub const F_V3: u8 = 0
+pub const F_V2: u8 = 1
+pub const F_VST: u8 = 2
+pub const F_V3I: u8 = 3
+pub const F_V2I: u8 = 4
+pub const F_VS3: u8 = 5
+pub const F_VS2: u8 = 6
+pub const F_VS3I: u8 = 7
+pub const F_VSHIFTI: u8 = 8
+pub const F_VBLENDV: u8 = 9
+pub const F_VINS128: u8 = 10
+pub const F_VEXT128: u8 = 11
+pub const F_VMOVD_LD: u8 = 12
+pub const F_VMOVD_ST: u8 = 13
+pub const F_MOVMSK: u8 = 14
+pub const F_VBCAST: u8 = 15
+pub const F_V2NARROW: u8 = 16
+pub const F_VCVTSI: u8 = 17
+pub const F_V2GPR: u8 = 18
+pub const F_MEMONLY: u8 = 19
+pub const F_NONE: u8 = 20
+pub const F_GATHER_VEX: u8 = 21
+pub const F_GATHER_EVEX: u8 = 22
+pub const F_SCATTER_EVEX: u8 = 23
+pub const F_BMI_RVR: u8 = 24
+pub const F_BMI_RRV: u8 = 25
+pub const F_BMI_RM: u8 = 26
+pub const F_BMI_RMI: u8 = 27
+pub const F_VCMPK: u8 = 28
+pub const F_VCMPKI: u8 = 29
+pub const F_VPINSR: u8 = 30
+pub const F_VPEXTR: u8 = 31
+pub const F_K3: u8 = 32
+pub const F_KMOV: u8 = 33
+pub const F_V2WIDE: u8 = 34
+pub const F_VSST: u8 = 35
+pub const F_ZERO: u8 = 36
+pub const F_MOVDQ: u8 = 37
 
 @derive(Copy)
-struct Sel {
-    op: lysis.ir.OpKind
-    form: u8
-    elem: u8
+pub struct Sel {
+    pub op: lysis.ir.OpKind
+    pub form: u8
+    pub elem: u8
 }
 
 @derive(Copy)
-struct ModRm {
-    reg: u8
-    rm: u8
-    is_mem: bool
-    mem: lysis.isa.x86.MemOperand
-    len: u64
+pub struct ModRm {
+    pub reg: u8
+    pub rm: u8
+    pub is_mem: bool
+    pub mem: lysis.isa.x86.MemOperand
+    pub len: u64
 }
 
 priv fn bad(kind: lysis.ir.DecodeErrorKind, at: u64) -> Option<lysis.ir.DecodeResult> {
@@ -888,7 +888,7 @@ pub fn decode_vex(code: [u8], rip: u64) -> Option<lysis.ir.DecodeResult> {
     bad(.Unsupported, pos)
 }
 
-const VEX_META: [u32; 310] = [
+pub const VEX_META: [u32; 310] = [
     0x00004421,
     0x00008461,
     0x000004A1,
@@ -1201,7 +1201,7 @@ const VEX_META: [u32; 310] = [
     0x00003425
 ]
 
-const VEX_OPS: [lysis.ir.OpKind; 310] = [
+pub const VEX_OPS: [lysis.ir.OpKind; 310] = [
     .Vmovups, .Vmovups, .Vmovhlps, .Vunpcklps, .Vunpckhps, .Vmovlhps, .Vmovaps, .Vmovaps,
     .Vucomiss, .Vcomiss, .Vmovmskps, .Vsqrtps, .Vrsqrtps, .Vrcpps, .Vandps, .Vandnps,
     .Vorps, .Vxorps, .Vaddps, .Vmulps, .Vsubps, .Vminps, .Vdivps, .Vmaxps,
@@ -1243,7 +1243,7 @@ const VEX_OPS: [lysis.ir.OpKind; 310] = [
     .Vhaddps, .Vhaddpd, .Vhsubps, .Vhsubpd, .Vaddsubps, .Vaddsubpd
 ]
 
-const FMA_OPS: [lysis.ir.OpKind; 60] = [
+pub const FMA_OPS: [lysis.ir.OpKind; 60] = [
     .Vfmaddsub132ps, .Vfmaddsub132pd, .Vfmsubadd132ps, .Vfmsubadd132pd, .Vfmadd132ps, .Vfmadd132pd, .Vfmadd132ss, .Vfmadd132sd,
     .Vfmsub132ps, .Vfmsub132pd, .Vfmsub132ss, .Vfmsub132sd, .Vfnmadd132ps, .Vfnmadd132pd, .Vfnmadd132ss, .Vfnmadd132sd,
     .Vfnmsub132ps, .Vfnmsub132pd, .Vfnmsub132ss, .Vfnmsub132sd, .Vfmaddsub213ps, .Vfmaddsub213pd, .Vfmsubadd213ps, .Vfmsubadd213pd,

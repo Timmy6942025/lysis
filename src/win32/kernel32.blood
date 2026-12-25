@@ -315,7 +315,7 @@ pub fn free_library(st: WinState, hmod: u64) -> u32 {
 }
 
 @overflow(wrap)
-fn wmul(a: u64, b: u64) -> u64 { a * b }
+pub fn wmul(a: u64, b: u64) -> u64 { a * b }
 
 pub fn get_proc_address(mut st: WinState, hmod: u64, proc: u64) -> u64 needs { lysis.ffi.WinMem } {
     if hmod == 0 { st.last_error = ERROR_MOD_NOT_FOUND; return 0 }
@@ -425,7 +425,7 @@ pub fn write_file(st: WinState, h: u64, buf: u64, len: u32, wrote: u64, overlapp
     1
 }
 
-fn handle_fd(st: WinState, h: u64) -> i32 {
+pub fn handle_fd(st: WinState, h: u64) -> i32 {
     if h == STD_INPUT { return 0 }
     if h == STD_OUTPUT { return 1 }
     if h == STD_ERROR { return 2 }

@@ -6,7 +6,7 @@ pub const API_COUNT: u64 = 757
 pub const API_REAL_COUNT: u64 = 662
 pub const API_STRIDE: u64 = 16
 
-const IMPORT_NAMES: [str; 757] = [
+pub const IMPORT_NAMES: [str; 757] = [
     "init"
     "set_main"
     "set_args"
@@ -766,7 +766,7 @@ const IMPORT_NAMES: [str; 757] = [
     "DecodePointer"
 ]
 
-const EXPORT_SYMBOLS: [str; 757] = [
+pub const EXPORT_SYMBOLS: [str; 757] = [
     "lysis_win_init"
     "lysis_win_set_main"
     "lysis_win_set_args"

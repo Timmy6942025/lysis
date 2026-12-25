@@ -89,7 +89,7 @@ pub fn crt_strcpy(dst: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } {
 
 // ---- printf subset ----
 
-fn put_u64(buf: u64, at_in: u64, v: u64, base: u64, upper: u32) -> u64 needs { lysis.ffi.WinMem } {
+pub fn put_u64(buf: u64, at_in: u64, v: u64, base: u64, upper: u32) -> u64 needs { lysis.ffi.WinMem } {
     let at = at_in
     if v == 0 {
         w8(buf + at, 48)
@@ -112,7 +112,7 @@ fn put_u64(buf: u64, at_in: u64, v: u64, base: u64, upper: u32) -> u64 needs { l
     at + n
 }
 
-fn put_str(buf: u64, at_in: u64, cap: u64, s: u64) -> u64 needs { lysis.ffi.WinMem } {
+pub fn put_str(buf: u64, at_in: u64, cap: u64, s: u64) -> u64 needs { lysis.ffi.WinMem } {
     let at = at_in
     let i: u64 = 0
     while at < cap {

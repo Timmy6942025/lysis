@@ -61,15 +61,15 @@ pub const UWOP_PUSH_MACHFRAME: u32 = 10
 /// the FP/vector area follows at 0x100, total 1232 bytes.
 @repr(C) @derive(Copy)
 pub struct Context {
-    home: [u64; 6]
-    context_flags: u32
-    mxcsr: u32
-    seg: [u16; 6]
-    eflags: u32
-    dr: [u64; 6]
-    regs: [u64; 16]
-    rip: u64
-    tail: [u8; 976]
+    pub home: [u64; 6]
+    pub context_flags: u32
+    pub mxcsr: u32
+    pub seg: [u16; 6]
+    pub eflags: u32
+    pub dr: [u64; 6]
+    pub regs: [u64; 16]
+    pub rip: u64
+    pub tail: [u8; 976]
 }
 
 pub fn empty_context() -> Context {
@@ -145,9 +145,9 @@ pub fn rtl_capture_context(regs_addr: u64, rip: u64) -> Context needs { lysis.ff
 /// RUNTIME_FUNCTION entry (12 bytes in `.pdata`).
 @repr(C) @derive(Copy)
 pub struct RuntimeFunction {
-    begin: u32
-    end: u32
-    unwind: u32
+    pub begin: u32
+    pub end: u32
+    pub unwind: u32
 }
 
 pub fn read_runtime_function(addr: u64) -> RuntimeFunction needs { lysis.ffi.WinMem } {
@@ -179,11 +179,11 @@ pub fn lookup_function_entry(pdata: u64, count: u64, image_base: u64, pc: u64) -
 /// The result of one `RtlVirtualUnwind` step.
 @repr(C) @derive(Copy)
 pub struct UnwindStep {
-    establisher: u64
-    handler: u64
-    data: u64
-    flags: u32
-    frame_count: u32
+    pub establisher: u64
+    pub handler: u64
+    pub data: u64
+    pub flags: u32
+    pub frame_count: u32
 }
 
 /// Interpret UNWIND_INFO for one frame and update `ctx` to the caller's context.
@@ -320,16 +320,16 @@ pub fn virtual_unwind(handler_type: u32, image_base: u64, pc: u64, entry_addr: u
 /// handler with the establisher frame.
 @repr(C) @derive(Copy)
 pub struct UnwindChain {
-    ctx: Context
-    frames: u32
-    first_handler: u64
-    first_data: u64
-    first_frame: u64
-    final_frame: u64
-    hit_target: bool
+    pub ctx: Context
+    pub frames: u32
+    pub first_handler: u64
+    pub first_data: u64
+    pub first_frame: u64
+    pub final_frame: u64
+    pub hit_target: bool
 }
 
-fn tables_lookup(st: WinState, pc: u64) -> (u64, u64) needs { lysis.ffi.WinMem } {
+pub fn tables_lookup(st: WinState, pc: u64) -> (u64, u64) needs { lysis.ffi.WinMem } {
     let i: u64 = 0
     while i < MAX_FTABLES {
         if st.ft_used[i] != 0 {
@@ -408,9 +408,9 @@ pub fn delete_function_table(mut st: WinState, pdata: u64) -> u32 {
 /// Result of evaluating a C_SCOPE_TABLE.
 @repr(C) @derive(Copy)
 pub struct ScopeResult {
-    disposition: i32
-    target: u64
-    frame: u64
+    pub disposition: i32
+    pub target: u64
+    pub frame: u64
 }
 
 /// `__C_specific_handler` scope-table evaluation.
@@ -464,10 +464,10 @@ pub const FI_IP_MAP: u64 = 0x1C
 
 @repr(C) @derive(Copy)
 pub struct CxxResult {
-    action: i32
-    target: u64
-    catch_type: u64
-    frame: u64
+    pub action: i32
+    pub target: u64
+    pub catch_type: u64
+    pub frame: u64
 }
 
 /// Simplified `__CxxFrameHandler3`: validates the FuncInfo magic, maps the control PC to a

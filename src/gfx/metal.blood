@@ -2,7 +2,7 @@
 /// The shim owns the NSWindow whose content view is backed by a CAMetalLayer.
 namespace lysis.gfx.metal
 
-extern service MetalGfx {
+pub extern service MetalGfx {
     fn lysis_gfx_metal_layer_create(w: i32, h: i32) -> u64 = "lysis_gfx_metal_layer_create"
     fn lysis_gfx_metal_pump() = "lysis_gfx_metal_pump"
     fn lysis_gfx_metal_destroy() = "lysis_gfx_metal_destroy"

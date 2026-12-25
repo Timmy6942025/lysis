@@ -3,7 +3,7 @@
 /// extern service and never needs `std.Unsafe`.
 namespace lysis.ffi
 
-extern service WinMem {
+pub extern service WinMem {
     fn load8(addr: u64) -> u8 = "lysis_wm_load8"
     fn load16(addr: u64) -> u16 = "lysis_wm_load16"
     fn load32(addr: u64) -> u32 = "lysis_wm_load32"
@@ -67,7 +67,7 @@ extern service WinMem {
     fn set_title(title_ptr: u64, wide: u32) = "lysis_wm_set_title"
 }
 
-extern service HostMem {
+pub extern service HostMem {
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
 }

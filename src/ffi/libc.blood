@@ -2,7 +2,7 @@
 /// This file and `src/runtime/jitmem.blood` are the only places allowed to use `std.Unsafe`.
 namespace lysis.ffi
 
-shareable extern service Libc {
+pub shareable extern service Libc {
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
     fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
@@ -28,7 +28,7 @@ shareable extern service Libc {
 /// Raw native call: the first parameter is the target address, which is not passed to the
 /// callee (`X0` receives the first argument after it). `state` is passed as a `(ptr, len)`
 /// pair in `X0`/`X1`, so the callee's `X0` is `&state[0]`.
-extern service Jit {
+pub extern service Jit {
     @indirect fn call_indirect(target: u64, mut state: [u64]) -> u64
 }
 

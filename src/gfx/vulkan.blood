@@ -82,7 +82,7 @@ pub enum ExtensionAction {
     Drop
 }
 
-const NAMES: [str; 269] = [
+pub const NAMES: [str; 269] = [
     "vkCreateInstance",
     "vkEnumerateInstanceExtensionProperties",
     "vkEnumerateInstanceLayerProperties",
@@ -354,7 +354,7 @@ const NAMES: [str; 269] = [
     "vkSetHdrMetadataEXT",
 ]
 
-const SYMS: [std.ffi.CStr; 269] = [
+pub const SYMS: [std.ffi.CStr; 269] = [
     c"vkCreateInstance",
     c"vkEnumerateInstanceExtensionProperties",
     c"vkEnumerateInstanceLayerProperties",
@@ -626,7 +626,7 @@ const SYMS: [std.ffi.CStr; 269] = [
     c"vkSetHdrMetadataEXT",
 ]
 
-const LEVELS: [ProcLevel; 269] = [
+pub const LEVELS: [ProcLevel; 269] = [
     .Global,
     .Global,
     .Global,
@@ -898,7 +898,7 @@ const LEVELS: [ProcLevel; 269] = [
     .Device,
 ]
 
-const SPECIALS: [Special; 269] = [
+pub const SPECIALS: [Special; 269] = [
     .Pass,
     .Pass,
     .Pass,
@@ -1245,7 +1245,7 @@ pub fn is_synthesized_instance_extension(name: str) -> bool {
     name == EXT_WIN32_SURFACE
 }
 
-fn starts_with_domain(name: str) -> bool {
+pub fn starts_with_domain(name: str) -> bool {
     name.starts_with("VK_NV_") || name.starts_with("VK_NVX_") || name.starts_with("VK_AMD_") || name.starts_with("VK_INTEL_")
 }
 
@@ -1273,7 +1273,7 @@ pub fn device_extension_supported(name: str) -> bool {
 /// A launched MoltenVK library handle.
 @derive(Copy)
 pub struct Library {
-    handle: u64
+    pub handle: u64
 }
 
 pub fn Library.handle(lib: Library) -> u64 {
@@ -1335,8 +1335,8 @@ pub fn open_moltenvk() -> Option<Library> needs { lysis.ffi.Libc, std.mem.Arena,
 /// A resolved entry point: guest export id and the native AAPCS64 address to thunk to.
 @derive(Copy)
 pub struct Proc {
-    id: u16
-    host: u64
+    pub id: u16
+    pub host: u64
 }
 
 pub fn Proc.id(p: Proc) -> u16 {
@@ -1373,10 +1373,10 @@ pub fn resolve(lib: Library, scope: ProcScope, name: str) -> Option<Proc> needs 
 /// backed by a `CAMetalLayer` (see docs/GFX-PLAN.md §surface path).
 @derive(Copy, Eq)
 pub struct MetalSurfacePlan {
-    structure_type: u32
-    flags: u32
-    layer: u64
-    hwnd: u64
+    pub structure_type: u32
+    pub flags: u32
+    pub layer: u64
+    pub hwnd: u64
 }
 
 pub fn plan_win32_surface(hwnd: u64, metal_layer: u64) -> MetalSurfacePlan {

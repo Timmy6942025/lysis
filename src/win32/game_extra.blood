@@ -93,7 +93,7 @@ pub fn crt_getenv(st: WinState, name: u64) -> u64 needs { lysis.ffi.WinMem } {
     lysis.ffi.WinMem.getenv(name)
 }
 
-fn put_cstr(dst: u64, at_in: u64, cap: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } {
+pub fn put_cstr(dst: u64, at_in: u64, cap: u64, src: u64) -> u64 needs { lysis.ffi.WinMem } {
     let at = at_in
     if src == 0 { return at }
     let i: u64 = 0
@@ -107,7 +107,7 @@ fn put_cstr(dst: u64, at_in: u64, cap: u64, src: u64) -> u64 needs { lysis.ffi.W
     at
 }
 
-fn put_lit(dst: u64, at_in: u64, cap: u64, s: str) -> u64 needs { lysis.ffi.WinMem } {
+pub fn put_lit(dst: u64, at_in: u64, cap: u64, s: str) -> u64 needs { lysis.ffi.WinMem } {
     let at = at_in
     let i: u64 = 0
     while i < s.len() && at < cap {

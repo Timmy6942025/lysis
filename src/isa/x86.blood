@@ -115,19 +115,19 @@ pub fn Segment.code(s: Segment) -> u8 {
 /// displacement is relative to the end of the instruction.
 @derive(Copy)
 pub struct MemOperand {
-    base: XReg
-    index: XReg
-    has_index: bool
-    scale: u8
-    disp: i64
-    seg: Segment
-    size: u8
-    rip_rel: bool
+    pub base: XReg
+    pub index: XReg
+    pub has_index: bool
+    pub scale: u8
+    pub disp: i64
+    pub seg: Segment
+    pub size: u8
+    pub rip_rel: bool
     // W1-2 additions (appended at end for VSIB gather/scatter indexes)
-    vsib: bool = false
-    vindex: u8 = 0
-    vindex_ymm: bool = false
-    has_base: bool = true
+    pub vsib: bool = false
+    pub vindex: u8 = 0
+    pub vindex_ymm: bool = false
+    pub has_base: bool = true
 }
 
 /// A flat operand value stored inside `lysis.ir.Insn.ops`.
@@ -214,22 +214,22 @@ pub fn CondCode.code(c: CondCode) -> u8 {
 /// Prefix state shared by legacy, REX, VEX and EVEX decoders.
 @derive(Copy, Eq)
 pub struct Prefix {
-    rex: u8
-    op_size: u8
-    addr_size: u8
-    rep: u8
-    seg: Segment
-    lock: bool
-    vex: u8
-    map: u8
-    pp: u8
-    w: bool
-    l: u8
-    vvvv: u8
-    zero_upper: bool
+    pub rex: u8
+    pub op_size: u8
+    pub addr_size: u8
+    pub rep: u8
+    pub seg: Segment
+    pub lock: bool
+    pub vex: u8
+    pub map: u8
+    pub pp: u8
+    pub w: bool
+    pub l: u8
+    pub vvvv: u8
+    pub zero_upper: bool
     // W1-2 additions (appended at end for EVEX state)
-    opmask: u8 = 0
-    evex_b: bool = false
+    pub opmask: u8 = 0
+    pub evex_b: bool = false
 }
 
 pub fn Prefix.none() -> Prefix {
