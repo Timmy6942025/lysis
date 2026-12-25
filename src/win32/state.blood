@@ -143,94 +143,94 @@ pub const OS_BUILD: u16 = 19045
 /// All Win32/NT/CRT state. Fixed-capacity tables: no unbounded heap in hot paths.
 @repr(C)
 pub struct WinState {
-    magic: u64
-    heap_base: u64
-    heap_next: u64
-    heap_end: u64
-    heap_wa: u64
-    heap_free: u64
-    last_error: u32
-    next_handle: u32
-    next_tid: u32
-    next_tls: u32
-    next_fls: u32
-    argc: u64
-    argv: u64
-    cmdline: u64
-    env: u64
-    std_fds: [i32; 3]
-    std_handles: [u64; 3]
-    h_kind: [u32; 64]
-    h_flags: [u32; 64]
-    h_value: [u64; 64]
-    h_owner: [u64; 64]
-    h_recursion: [u32; 64]
-    tls_used: [u8; 64]
-    tls_value: [u64; 512]
-    fls_used: [u8; 64]
-    fls_value: [u64; 512]
-    fls_callback: [u64; 64]
-    m_base: [u64; 16]
-    m_size: [u64; 16]
-    m_name: [u64; 16]
-    m_count: u64
-    v_addr: [u64; 32]
-    v_size: [u64; 32]
-    v_prot: [u32; 32]
-    v_count: u64
-    ft_base: [u64; 8]
-    ft_count: [u64; 8]
-    ft_pdata: [u64; 8]
-    ft_used: [u8; 8]
-    veh: [u64; 8]
-    veh_count: u64
-    uef: u64
-    onexit: [u64; 32]
-    onexit_count: u64
-    app_type: u32
-    fmode: u32
-    commode: u32
-    new_mode: u32
-    tick_base_ns: u64
-    pid: u64
-    tid: u64
-    main_base: u64
-    main_size: u64
-    main_name: u64
-    scratch: u64
-    scratch_len: u64
-    scratch_used: u64
-    exit_code: u32
-    terminated: u32
-    throw_obj: u64
-    throw_info: u64
-    current_exc: u64
-    current_exc_ctx: u64
-    sec_cookie: u64
-    thread_count: u64
-    thread_ids: [u64; 64]
-    yield_req: u32
-    wait_kind: u32
-    wait_phase: u32
-    wait_a: u64
-    wait_b: u64
-    wait_c: u64
-    wait_d: u64
-    nt_pending: u32
-    nt_entry: u64
-    nt_param: u64
-    nt_tid: u64
-    nt_handle: u64
-    cur_slot: u64
-    guest_call: u32
-    trace: u32
-    call_target: u64
-    call_ret: u64
-    call_rsp: u64
-    call_a0: u64
-    call_a1: u64
-    call_a2: u64
-    call_a3: u64
+    pub magic: u64
+    pub heap_base: u64
+    pub heap_next: u64
+    pub heap_end: u64
+    pub heap_wa: u64
+    pub heap_free: u64
+    pub last_error: u32
+    pub next_handle: u32
+    pub next_tid: u32
+    pub next_tls: u32
+    pub next_fls: u32
+    pub argc: u64
+    pub argv: u64
+    pub cmdline: u64
+    pub env: u64
+    pub std_fds: [i32; 3]
+    pub std_handles: [u64; 3]
+    pub h_kind: [u32; 64]
+    pub h_flags: [u32; 64]
+    pub h_value: [u64; 64]
+    pub h_owner: [u64; 64]
+    pub h_recursion: [u32; 64]
+    pub tls_used: [u8; 64]
+    pub tls_value: [u64; 512]
+    pub fls_used: [u8; 64]
+    pub fls_value: [u64; 512]
+    pub fls_callback: [u64; 64]
+    pub m_base: [u64; 16]
+    pub m_size: [u64; 16]
+    pub m_name: [u64; 16]
+    pub m_count: u64
+    pub v_addr: [u64; 32]
+    pub v_size: [u64; 32]
+    pub v_prot: [u32; 32]
+    pub v_count: u64
+    pub ft_base: [u64; 8]
+    pub ft_count: [u64; 8]
+    pub ft_pdata: [u64; 8]
+    pub ft_used: [u8; 8]
+    pub veh: [u64; 8]
+    pub veh_count: u64
+    pub uef: u64
+    pub onexit: [u64; 32]
+    pub onexit_count: u64
+    pub app_type: u32
+    pub fmode: u32
+    pub commode: u32
+    pub new_mode: u32
+    pub tick_base_ns: u64
+    pub pid: u64
+    pub tid: u64
+    pub main_base: u64
+    pub main_size: u64
+    pub main_name: u64
+    pub scratch: u64
+    pub scratch_len: u64
+    pub scratch_used: u64
+    pub exit_code: u32
+    pub terminated: u32
+    pub throw_obj: u64
+    pub throw_info: u64
+    pub current_exc: u64
+    pub current_exc_ctx: u64
+    pub sec_cookie: u64
+    pub thread_count: u64
+    pub thread_ids: [u64; 64]
+    pub yield_req: u32
+    pub wait_kind: u32
+    pub wait_phase: u32
+    pub wait_a: u64
+    pub wait_b: u64
+    pub wait_c: u64
+    pub wait_d: u64
+    pub nt_pending: u32
+    pub nt_entry: u64
+    pub nt_param: u64
+    pub nt_tid: u64
+    pub nt_handle: u64
+    pub cur_slot: u64
+    pub guest_call: u32
+    pub trace: u32
+    pub call_target: u64
+    pub call_ret: u64
+    pub call_rsp: u64
+    pub call_a0: u64
+    pub call_a1: u64
+    pub call_a2: u64
+    pub call_a3: u64
 }
 
 /// Create a zeroed state with no backing memory. Call `init` to allocate the arena.

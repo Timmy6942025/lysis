@@ -15,7 +15,7 @@ pub enum Provider {
     D3dCompiler
 }
 
-const MODULES: [str; 10] = [
+pub const MODULES: [str; 10] = [
     "d3d8.dll",
     "d3d9.dll",
     "d3d10core.dll",
@@ -28,7 +28,7 @@ const MODULES: [str; 10] = [
     "d3d9on12.dll",
 ]
 
-const FILES: [str; 10] = [
+pub const FILES: [str; 10] = [
     "dxvk_d3d8.dll",
     "dxvk_d3d9.dll",
     "dxvk_d3d10core.dll",
@@ -41,7 +41,7 @@ const FILES: [str; 10] = [
     "dxvk_d3d9.dll",
 ]
 
-const PROVIDERS: [Provider; 10] = [
+pub const PROVIDERS: [Provider; 10] = [
     .Dxvk,
     .Dxvk,
     .Dxvk,
@@ -54,7 +54,7 @@ const PROVIDERS: [Provider; 10] = [
     .Dxvk,
 ]
 
-const NATIVE: [str; 10] = [
+pub const NATIVE: [str; 10] = [
     "dxvk_d3d8.dylib",
     "dxvk_d3d9.dylib",
     "dxvk_d3d10core.dylib",
@@ -71,7 +71,7 @@ pub fn count() -> u64 {
     MODULES.len()
 }
 
-fn lower_byte(c: u8) -> u8 {
+pub fn lower_byte(c: u8) -> u8 {
     if c >= 'A' && c <= 'Z' {
         c + 32
     } else {
@@ -79,7 +79,7 @@ fn lower_byte(c: u8) -> u8 {
     }
 }
 
-fn eq_ignore_ascii_case(a: str, b: str) -> bool {
+pub fn eq_ignore_ascii_case(a: str, b: str) -> bool {
     if a.len() != b.len() {
         return false
     }
@@ -92,7 +92,7 @@ fn eq_ignore_ascii_case(a: str, b: str) -> bool {
 }
 
 /// Module identity matching: ASCII case-insensitive and the trailing `.dll` may be omitted.
-fn same_module(input: str, module: str) -> bool {
+pub fn same_module(input: str, module: str) -> bool {
     if eq_ignore_ascii_case(input, module) {
         return true
     }

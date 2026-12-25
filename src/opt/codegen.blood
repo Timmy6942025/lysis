@@ -840,8 +840,8 @@ priv fn fast_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
 
 @derive(Copy)
 pub struct ConstPool {
-    vals: [u64; 9]
-    n: u64
+    pub vals: [u64; 9]
+    pub n: u64
 }
 
 priv fn cp_empty() -> ConstPool {

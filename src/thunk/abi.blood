@@ -451,8 +451,8 @@ pub struct ThunkEntry {
 }
 
 pub struct ThunkCache {
-    entries: [ThunkEntry; 64]
-    count: u64
+    pub entries: [ThunkEntry; 64]
+    pub count: u64
 }
 
 pub fn ThunkCache.new() -> ThunkCache {

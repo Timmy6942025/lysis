@@ -844,16 +844,16 @@ pub enum OpKind {
 /// signed displacement from the end of the instruction: target = rip + len + rel.
 @derive(Copy)
 pub struct Insn {
-    len: u8
-    nops: u8
-    src_size: u8 = 0
-    op: OpKind
-    cc: lysis.isa.x86.CondCode
-    prefix: lysis.isa.x86.Prefix
-    ops: [lysis.isa.x86.Operand; 4]
-    imm: i64
-    disp: i64
-    rip: u64
+    pub len: u8
+    pub nops: u8
+    pub src_size: u8 = 0
+    pub op: OpKind
+    pub cc: lysis.isa.x86.CondCode
+    pub prefix: lysis.isa.x86.Prefix
+    pub ops: [lysis.isa.x86.Operand; 4]
+    pub imm: i64
+    pub disp: i64
+    pub rip: u64
 }
 
 @derive(Copy, Eq)
@@ -867,8 +867,8 @@ pub enum DecodeErrorKind {
 
 @derive(Copy, Eq)
 pub struct DecodeError {
-    kind: DecodeErrorKind
-    at: u8
+    pub kind: DecodeErrorKind
+    pub at: u8
 }
 
 @derive(Copy)
@@ -894,14 +894,14 @@ pub enum EndKind {
 /// Metadata for one translated block.
 @derive(Copy)
 pub struct Block {
-    guest_rip: u64
-    code_len: u32
-    insn_count: u16
-    end: EndKind
+    pub guest_rip: u64
+    pub code_len: u32
+    pub insn_count: u16
+    pub end: EndKind
     // W2-9 additions: patch offsets for direct block chaining (0 = none).
-    body_at: u32
-    exit_at: u32
-    taken_at: u32
+    pub body_at: u32
+    pub exit_at: u32
+    pub taken_at: u32
     // W2-9: next guest RIP for a split/fallthrough block (0 = not chainable).
-    fall_rip: u64
+    pub fall_rip: u64
 }

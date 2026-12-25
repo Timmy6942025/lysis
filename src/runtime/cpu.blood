@@ -73,7 +73,7 @@ pub const FLAGS_SBB: u64 = 9
 /// The guest CPU state. Flat, `Copy`, no heap.
 @derive(Copy)
 pub struct Cpu {
-    words: [u64; 128]
+    pub words: [u64; 128]
 }
 
 pub fn Cpu.new() -> Cpu {

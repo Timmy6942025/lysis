@@ -50,9 +50,9 @@ pub const END_HALT: u32 = 6
 
 @derive(Copy)
 pub struct Slot {
-    rip: u64
-    off: u64
-    used: bool
+    pub rip: u64
+    pub off: u64
+    pub used: bool
 }
 
 @derive(Copy)

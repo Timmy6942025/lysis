@@ -60,16 +60,16 @@ pub const AT_EXECFN: u64 = 31
 pub const STACK_BYTES: u64 = 8 * 1024 * 1024
 pub const HWCAP_X86_64: u64 = 0x078b_fbff
 
-const DT_NULL: u64 = 0
-const DT_RELA: u64 = 7
-const DT_RELASZ: u64 = 8
-const DT_RELAENT: u64 = 9
-const DT_RELRSZ: u64 = 35
-const DT_RELR: u64 = 36
-const DT_RELRENT: u64 = 37
+pub const DT_NULL: u64 = 0
+pub const DT_RELA: u64 = 7
+pub const DT_RELASZ: u64 = 8
+pub const DT_RELAENT: u64 = 9
+pub const DT_RELRSZ: u64 = 35
+pub const DT_RELR: u64 = 36
+pub const DT_RELRENT: u64 = 37
 
-const R_X86_64_64: u64 = 1
-const R_X86_64_RELATIVE: u64 = 8
+pub const R_X86_64_64: u64 = 1
+pub const R_X86_64_RELATIVE: u64 = 8
 
 @derive(Copy)
 pub struct ElfHeader {
@@ -687,46 +687,46 @@ pub fn init_cpu(img: LoadedImage) -> lysis.runtime.Cpu needs { lysis.ffi.Libc, s
 // JIT-emitted SysV -> AAPCS64 thunk (lysis.thunk.abi). Host glue: src/ffi/dyn_glue.c.
 
 pub const THUNK_BASE: u64 = 0x4C59_0000
-const DYN_CTX_MAGIC: u64 = 0x4C59_5953_5300
-const DC_MAGIC: u64 = 0
-const DC_NEXT: u64 = 8
-const DC_CODE_BASE: u64 = 16
-const DC_CODE_LEN: u64 = 24
-const DC_CODE_OFF: u64 = 32
-const DC_STUB_BASE: u64 = 40
-const DC_EXIT_STUB: u64 = 56
-const DC_START_STUB: u64 = 64
-const DC_THREAD_EXIT_STUB: u64 = 72
-const DC_CELL_N: u64 = 80
-const DC_INIT_FN: u64 = 88
-const DC_INIT_ARRAY: u64 = 96
-const DC_INIT_N: u64 = 104
-const DC_FINI_FN: u64 = 112
-const DC_FINI_ARRAY: u64 = 120
-const DC_FINI_N: u64 = 128
-const DC_MAIN_FN: u64 = 136
-const DC_MAIN_ARGC: u64 = 144
-const DC_MAIN_ARGV: u64 = 152
-const DC_PHASE: u64 = 160
-const DC_INIT_STAGE: u64 = 168
-const DC_INIT_IDX: u64 = 176
-const DC_FINI_STAGE: u64 = 184
-const DC_FINI_IDX: u64 = 192
-const DC_EXIT_CODE: u64 = 200
-const DC_INIT_CONT_STUB: u64 = 63
-const DC_INIT_CONT_KIND: u64 = 41
-const DC_CELLS_BASE: u64 = 40960
-const DC_TABLE: u64 = 256
-const DENT_STRIDE: u64 = 32
-const DENT_ARM: u64 = 8
-const DENT_STUB: u64 = 16
-const DENT_KIND: u64 = 24
-const DYN_FIRST_GENERIC: u64 = 128
-const DYN_MAX_ENTRIES: u64 = 1000
-const DYN_STUB_BYTES: u64 = 16
-const DYN_CTX_BYTES: u64 = 65536
-const DYN_STUB_BYTES_TOTAL: u64 = 32768
-const DYN_ARM_BYTES: u64 = 1024 * 1024
+pub const DYN_CTX_MAGIC: u64 = 0x4C59_5953_5300
+pub const DC_MAGIC: u64 = 0
+pub const DC_NEXT: u64 = 8
+pub const DC_CODE_BASE: u64 = 16
+pub const DC_CODE_LEN: u64 = 24
+pub const DC_CODE_OFF: u64 = 32
+pub const DC_STUB_BASE: u64 = 40
+pub const DC_EXIT_STUB: u64 = 56
+pub const DC_START_STUB: u64 = 64
+pub const DC_THREAD_EXIT_STUB: u64 = 72
+pub const DC_CELL_N: u64 = 80
+pub const DC_INIT_FN: u64 = 88
+pub const DC_INIT_ARRAY: u64 = 96
+pub const DC_INIT_N: u64 = 104
+pub const DC_FINI_FN: u64 = 112
+pub const DC_FINI_ARRAY: u64 = 120
+pub const DC_FINI_N: u64 = 128
+pub const DC_MAIN_FN: u64 = 136
+pub const DC_MAIN_ARGC: u64 = 144
+pub const DC_MAIN_ARGV: u64 = 152
+pub const DC_PHASE: u64 = 160
+pub const DC_INIT_STAGE: u64 = 168
+pub const DC_INIT_IDX: u64 = 176
+pub const DC_FINI_STAGE: u64 = 184
+pub const DC_FINI_IDX: u64 = 192
+pub const DC_EXIT_CODE: u64 = 200
+pub const DC_INIT_CONT_STUB: u64 = 63
+pub const DC_INIT_CONT_KIND: u64 = 41
+pub const DC_CELLS_BASE: u64 = 40960
+pub const DC_TABLE: u64 = 256
+pub const DENT_STRIDE: u64 = 32
+pub const DENT_ARM: u64 = 8
+pub const DENT_STUB: u64 = 16
+pub const DENT_KIND: u64 = 24
+pub const DYN_FIRST_GENERIC: u64 = 128
+pub const DYN_MAX_ENTRIES: u64 = 1000
+pub const DYN_STUB_BYTES: u64 = 16
+pub const DYN_CTX_BYTES: u64 = 65536
+pub const DYN_STUB_BYTES_TOTAL: u64 = 32768
+pub const DYN_ARM_BYTES: u64 = 1024 * 1024
 
 pub fn dyn_ctx_get() -> u64 needs { lysis.syscall.Host } {
     lysis.syscall.Host.lysis_dyn_get_ctx()

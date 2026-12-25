@@ -11,8 +11,8 @@ pub const MAP_FAILED: u64 = 18446744073709551615
 /// A fixed-size mapping (JIT code or guest data).
 @derive(Copy)
 pub struct Region {
-    base: u64
-    len: u64
+    pub base: u64
+    pub len: u64
 }
 
 /// Round `size` up to whole 4 KiB pages.

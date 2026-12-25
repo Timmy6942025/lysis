@@ -16,14 +16,14 @@ namespace lysis.translate.x87
 // Fixed Cpu byte offsets (layout: W2-8 additions in src/runtime/cpu.blood)
 // ---------------------------------------------------------------------------
 
-const OFF_SLOTS: u64 = 848
-const OFF_SW: u64 = 976
-const OFF_CW: u64 = 984
-const OFF_TW: u64 = 992
-const OFF_TOP: u64 = 736
-const OFF_RFLAGS: u64 = 136
+pub const OFF_SLOTS: u64 = 848
+pub const OFF_SW: u64 = 976
+pub const OFF_CW: u64 = 984
+pub const OFF_TW: u64 = 992
+pub const OFF_TOP: u64 = 736
+pub const OFF_RFLAGS: u64 = 136
 
-const FRAME: u64 = 192
+pub const FRAME: u64 = 192
 
 // ---------------------------------------------------------------------------
 // Register and emitter shortcuts (all fixed scratch: x16, x17, x19, x20, x21;
