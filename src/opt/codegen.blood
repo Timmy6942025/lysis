@@ -4465,10 +4465,10 @@ priv fn cf_entry_states(cfg: lysis.opt.ir.Cfg, mut out: [u8; 96]) {
     }
 }
 
-/// Cold-entry Tier-2 epilogue tail: pop the shared T1 host frame, restore host V8-V15,
-/// and return to the caller. Production chained exits patch over the first instruction of
-/// this tail to jump straight to the IBTC stub, leaving the shared T1 frame in place.
-pub const T2_COLD_EXIT_BYTES: u64 = 40
+/// Cold-entry Tier-2 epilogue tail: pop the shared T1 host frame and return to the
+/// caller. Production chained exits patch over the first instruction of this tail to jump
+/// straight to the IBTC stub, leaving the shared T1 frame in place.
+pub const T2_COLD_EXIT_BYTES: u64 = 24
 
 priv fn emit_t2_cold_exit(mut buf: lysis.emit.CodeBuf, x16: lysis.isa.arm64.ArmReg) {
     let sp = lysis.isa.arm64.sp()
@@ -4476,7 +4476,6 @@ priv fn emit_t2_cold_exit(mut buf: lysis.emit.CodeBuf, x16: lysis.isa.arm64.ArmR
     lysis.emit.arm64.ldp_x(mut buf, rx(19), rx(20), sp, 16)
     lysis.emit.arm64.ldp_x(mut buf, rx(28), rx(23), sp, 0)
     lysis.emit.arm64.add_imm_x(mut buf, sp, sp, 48)
-    lysis.translate.sse.emit_host_v_restore(mut buf)
     lysis.emit.arm64.mov_reg_x(mut buf, rx(0), x16)
     lysis.emit.arm64.ret_default(mut buf)
 }
@@ -4578,6 +4577,7 @@ let cpool = build_pool(cfg, 6)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
     if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_host_v_save(mut buf)
         lysis.translate.sse.emit_v_prologue(mut buf)
     }
     if bfold.has_any {
@@ -4975,6 +4975,9 @@ let cpool = build_pool(cfg, 6)
         lysis.emit.arm64.mrs_nzcv(mut buf, x17)
         lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
         lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
+        if cfg_has_vec(cfg) {
+            lysis.translate.sse.emit_host_v_restore(mut buf)
+        }
         lysis.emit.arm64.ldp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
         lysis.emit.arm64.ldp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
         lysis.emit.arm64.ldp_x_post(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), 48)
@@ -4983,7 +4986,6 @@ let cpool = build_pool(cfg, 6)
         lysis.emit.arm64.ldp_x(mut buf, rx(19), rx(20), sp, 16)
         lysis.emit.arm64.ldp_x(mut buf, rx(28), rx(23), sp, 0)
         lysis.emit.arm64.add_imm_x(mut buf, sp, sp, 48)
-        lysis.translate.sse.emit_host_v_restore(mut buf)
         lysis.emit.arm64.mov_reg_x(mut buf, rx(0), x16)
         lysis.emit.arm64.ret_default(mut buf)
     }
@@ -5011,6 +5013,9 @@ let cpool = build_pool(cfg, 6)
     lysis.emit.arm64.mrs_nzcv(mut buf, x17)
     lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
+    if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_host_v_restore(mut buf)
+    }
     lysis.emit.arm64.ldp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
     lysis.emit.arm64.ldp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldp_x_post(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), 48)
@@ -5376,6 +5381,7 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
     if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_host_v_save(mut buf)
         lysis.translate.sse.emit_v_prologue(mut buf)
     }
     let pshuf_use = cfg_pshuf_consts(cfg)
@@ -6011,6 +6017,9 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
     lysis.emit.arm64.mrs_nzcv(mut buf, x17)
     lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
+    if cfg_has_vec(cfg) {
+        lysis.translate.sse.emit_host_v_restore(mut buf)
+    }
     lysis.emit.arm64.ldp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
     lysis.emit.arm64.ldp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldp_x_post(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), 48)

@@ -36,7 +36,25 @@ test "f64 locals survive call_block" {
     }
 }
 
-test "T1 prologue saves and restores host V8-V15" {
+priv fn contains_words(buf: lysis.emit.CodeBuf, pat: lysis.emit.CodeBuf, wn: u64, pn: u64) -> bool {
+    let found = false
+    let i: u64 = 0
+    while i + pn <= wn && !found {
+        let ok = true
+        let j: u64 = 0
+        while j < pn && ok {
+            if lysis.emit.CodeBuf.word(buf, (i + j) * 4) != lysis.emit.CodeBuf.word(pat, j * 4) {
+                ok = false
+            }
+            j += 1
+        }
+        if ok { found = true }
+        i += 1
+    }
+    found
+}
+
+test "T1 vector block saves and restores host V8-V15" {
     let save = lysis.emit.CodeBuf.new()
     lysis.translate.sse.emit_host_v_save(mut save)
     let restore = lysis.emit.CodeBuf.new()
@@ -45,22 +63,51 @@ test "T1 prologue saves and restores host V8-V15" {
     let rn = lysis.emit.CodeBuf.len(restore) / 4
     let buf = lysis.emit.CodeBuf.new()
     let ok = provide { lysis.ffi.Libc } {
-        match lysis.translate.translate_block([0x90, 0xC3], 0x1000, mut buf) {
+        match lysis.translate.translate_block([0xF2, 0x0F, 0x58, 0xC0, 0xC3], 0x1000, mut buf) {
             .Ok(blk) => {
                 let wn = blk.code_len.to_u64() / 4
                 assert wn >= sn + rn + 1
-                let i: u64 = 0
-                while i < sn {
-                    assert lysis.emit.CodeBuf.word(buf, i * 4) == lysis.emit.CodeBuf.word(save, i * 4)
-                    i += 1
-                }
-                let j: u64 = 0
-                while j < rn {
-                    assert lysis.emit.CodeBuf.word(buf, (wn - rn - 1 + j) * 4) == lysis.emit.CodeBuf.word(restore, j * 4)
-                    j += 1
-                }
+                assert contains_words(buf, save, wn, sn)
+                assert contains_words(buf, restore, wn, rn)
                 true
             }
+            .Err(e) => false
+        }
+    }
+    assert ok
+}
+
+test "T1 vector block with fast Jcc restores host V8-V15" {
+    let save = lysis.emit.CodeBuf.new()
+    lysis.translate.sse.emit_host_v_save(mut save)
+    let restore = lysis.emit.CodeBuf.new()
+    lysis.translate.sse.emit_host_v_restore(mut restore)
+    let sn = lysis.emit.CodeBuf.len(save) / 4
+    let rn = lysis.emit.CodeBuf.len(restore) / 4
+    let buf = lysis.emit.CodeBuf.new()
+    let code: [u8] = [242, 15, 88, 192, 57, 192, 116, 0]
+    let ok = provide { lysis.ffi.Libc } {
+        match lysis.translate.translate_block(code, 0x1000, mut buf) {
+            .Ok(blk) => {
+                let wn = blk.code_len.to_u64() / 4
+                assert contains_words(buf, save, wn, sn)
+                assert contains_words(buf, restore, wn, rn)
+                true
+            }
+            .Err(e) => false
+        }
+    }
+    assert ok
+}
+
+test "T1 scalar block skips host V8-V15 save" {
+    let save = lysis.emit.CodeBuf.new()
+    lysis.translate.sse.emit_host_v_save(mut save)
+    let sn = lysis.emit.CodeBuf.len(save) / 4
+    let buf = lysis.emit.CodeBuf.new()
+    let ok = provide { lysis.ffi.Libc } {
+        match lysis.translate.translate_block([0xF4], 0x1000, mut buf) {
+            .Ok(blk) => !contains_words(buf, save, blk.code_len.to_u64() / 4, sn)
             .Err(e) => false
         }
     }

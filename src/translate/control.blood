@@ -47,6 +47,7 @@ priv fn rel_target(n: lysis.ir.Insn, rel: i64) -> u64 {
 
 /// Emit the unconditional exit: a patchable `B` placeholder at `st.exit_at`.
 priv fn emit_exit(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, end: lysis.ir.EndKind) {
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     st.exit_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.has_exit = true
@@ -63,6 +64,7 @@ priv fn emit_chain_exit(
     mut st: lysis.translate.TrState,
     end: lysis.ir.EndKind,
 ) {
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     let x17 = rx(17)
     let x28 = rx(28)
     let x23 = rx(23)
@@ -95,6 +97,7 @@ priv fn emit_cond_exit(
     target: u64,
     fall: u64,
 ) {
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     let x16 = rx(16)
     let x17 = rx(17)
     let x28 = rx(28)
@@ -156,6 +159,7 @@ priv fn emit_count_zero(
     target: u64,
     fall: u64,
 ) {
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     let x16 = rx(16)
     let x17 = rx(17)
     let rcx = rx(1)
@@ -183,6 +187,7 @@ priv fn emit_count_zero(
 
 /// `loop`: decrement RCX/ECX (no flags) and branch when it is non-zero.
 priv fn emit_loop(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, use64: bool, target: u64, fall: u64) {
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     let x16 = rx(16)
     let x17 = rx(17)
     let rcx = rx(1)
@@ -221,6 +226,7 @@ priv fn emit_loop_cc(
     target: u64,
     fall: u64,
 ) {
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     let x16 = rx(16)
     let x17 = rx(17)
     let rcx = rx(1)

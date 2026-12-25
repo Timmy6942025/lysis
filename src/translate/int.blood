@@ -3617,6 +3617,7 @@ pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.tr
     let x17 = x17()
     let x28 = lysis.isa.arm64.r(28)
     let x23 = lysis.isa.arm64.r(23)
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     if !st.has_lit {
         st.lit_site = b.len()
         st.lit_val = fall

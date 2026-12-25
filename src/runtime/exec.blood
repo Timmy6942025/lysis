@@ -37,7 +37,7 @@ pub const FN_CAND_CAP: u64 = 64
 /// W3-2: shadow return-stack capacity in bytes (16-byte entries).
 pub const SHADOW_BYTES: u64 = 64 * 1024
 /// W2-9: Tier-2 compiled region layout (prologue: mov x28,x0 + 16 ldr + ldr nzcv + msr).
-pub const T2_BODY_OFF: u64 = 80
+pub const T2_BODY_OFF: u64 = 64
 
 /// W2-9 end-kind codes stored in metadata for deferred chain patching.
 pub const END_OTHER: u32 = 0
@@ -243,7 +243,6 @@ priv fn emit_exit_stub(mut b: lysis.emit.CodeBuf) {
     lysis.emit.arm64.ldp_x(mut b, lysis.isa.arm64.r(19), lysis.isa.arm64.r(20), sp, 16)
     lysis.emit.arm64.ldp_x(mut b, lysis.isa.arm64.r(28), lysis.isa.arm64.r(23), sp, 0)
     lysis.emit.arm64.add_imm_x(mut b, sp, sp, 48)
-    lysis.translate.sse.emit_host_v_restore(mut b)
     lysis.emit.arm64.ret_default(mut b)
 }
 

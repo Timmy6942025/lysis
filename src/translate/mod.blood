@@ -53,6 +53,7 @@ pub struct TrState {
     // Windows guests keep the chain budget in Cpu memory; SysV guests keep it in X23.
     pub win_abi: bool = false
     pub vec_touched: bool = false
+    pub host_v_saved: bool = false
     pub gpr_dirty: u64 = 0
     pub has_lit: bool = false
     pub lit_site: u64 = 0
@@ -224,7 +225,9 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
     if block_needs_vec(code, rip) {
+        lysis.translate.sse.emit_host_v_save(mut buf)
         lysis.translate.sse.emit_v_prologue(mut buf)
+        st.host_v_saved = true
     }
     let off: u64 = 0
     let count: u64 = 0
@@ -413,7 +416,6 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     lysis.emit.arm64.ldp_x(mut buf, rx(19), rx(20), sp, 16)
     lysis.emit.arm64.ldp_x(mut buf, rx(28), rx(23), sp, 0)
     lysis.emit.arm64.add_imm_x(mut buf, sp, sp, 48)
-    lysis.translate.sse.emit_host_v_restore(mut buf)
     lysis.emit.arm64.ret_default(mut buf)
     if st.has_exit {
         lysis.emit.arm64.b_patch(mut buf, st.exit_at, epi)
@@ -443,7 +445,15 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     })
 }
 
+pub fn restore_host_v_if_saved(mut b: lysis.emit.CodeBuf, mut st: TrState) {
+    if st.host_v_saved {
+        lysis.translate.sse.emit_host_v_restore(mut b)
+        st.host_v_saved = false
+    }
+}
+
 priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u64) {
+    restore_host_v_if_saved(mut b, mut st)
     // W2-9: chainable split block (budget check + exit slot + epilogue slow slot).
     let x17 = rx(17)
     let x28 = rx(28)
@@ -482,7 +492,6 @@ pub fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     let x17 = rx(17)
     let x28 = rx(28)
     let sp = lysis.isa.arm64.sp()
-    lysis.translate.sse.emit_host_v_save(mut b)
     lysis.emit.arm64.sub_imm_x(mut b, sp, sp, 48)
     lysis.emit.arm64.stp_x(mut b, x28, rx(23), sp, 0)
     lysis.emit.arm64.stp_x(mut b, rx(19), rx(20), sp, 16)
@@ -969,6 +978,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
         .Endbr64 => .Ok(()),
         .Ret => {
             lysis.emit.arm64.ldr_x_post(mut b, x16, x4, 8)
+            restore_host_v_if_saved(mut b, mut st)
             st.exit_at = b.len()
             lysis.emit.arm64.b_here(mut b, 0)
             st.has_exit = true
@@ -978,6 +988,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
         }
         .Hlt => {
             lysis.emit.arm64.mov_imm_x(mut b, x16, 0)
+            restore_host_v_if_saved(mut b, mut st)
             st.exit_at = b.len()
             lysis.emit.arm64.b_here(mut b, 0)
             st.has_exit = true
@@ -990,6 +1001,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                 .Rel(rel) => {
                     let target = (n.rip.to_i64() + n.len.to_i64() + rel).to_u64()
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+                    restore_host_v_if_saved(mut b, mut st)
                     st.exit_at = b.len()
                     lysis.emit.arm64.b_here(mut b, 0)
                     st.has_exit = true
@@ -1008,6 +1020,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                 .Rel(rel) => {
                     let fall = n.rip + n.len.to_u64()
                     let target = (fall.to_i64() + rel).to_u64()
+                    restore_host_v_if_saved(mut b, mut st)
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
                     st.cond_at = b.len()
                     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
@@ -1033,6 +1046,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                     lysis.emit.arm64.mov_imm_x(mut b, x16, ret)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+                    restore_host_v_if_saved(mut b, mut st)
                     st.exit_at = b.len()
                     lysis.emit.arm64.b_here(mut b, 0)
                     st.has_exit = true

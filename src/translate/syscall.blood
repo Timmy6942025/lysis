@@ -20,6 +20,7 @@ pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
     let x16 = lysis.isa.arm64.r(16)
     let x17 = lysis.isa.arm64.r(17)
     let x28 = lysis.isa.arm64.r(28)
+    lysis.translate.restore_host_v_if_saved(mut b, mut st)
     lysis.emit.arm64.mov_imm_x(mut b, x16, insn.rip + insn.len.to_u64())
     lysis.emit.arm64.mov_imm_x(mut b, x17, 1)
     lysis.emit.arm64.str_x(mut b, x17, x28, lysis.runtime.OFF_SYSCALL_PENDING)
