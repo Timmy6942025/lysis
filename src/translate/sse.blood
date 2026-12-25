@@ -373,6 +373,24 @@ priv fn half_reg(base: u64, half: u64) -> u64 {
 // State sync helpers (public so the spine prologue/epilogue can call them)
 // ---------------------------------------------------------------------------
 
+/// Save host d8–d15 (V8–V15 low lanes, AAPCS64 callee-saved) into a 128-byte frame.
+pub fn emit_host_v_save(mut b: lysis.emit.CodeBuf) {
+    let sp = lysis.isa.arm64.sp()
+    lysis.emit.arm64.stp_q_pre(mut b, lysis.emit.arm64.vreg(8), lysis.emit.arm64.vreg(9), sp, -128)
+    lysis.emit.arm64.stp_q(mut b, lysis.emit.arm64.vreg(10), lysis.emit.arm64.vreg(11), sp, 32)
+    lysis.emit.arm64.stp_q(mut b, lysis.emit.arm64.vreg(12), lysis.emit.arm64.vreg(13), sp, 64)
+    lysis.emit.arm64.stp_q(mut b, lysis.emit.arm64.vreg(14), lysis.emit.arm64.vreg(15), sp, 96)
+}
+
+/// Restore host V8–V15 from the frame pushed by emit_host_v_save.
+pub fn emit_host_v_restore(mut b: lysis.emit.CodeBuf) {
+    let sp = lysis.isa.arm64.sp()
+    lysis.emit.arm64.ldp_q(mut b, lysis.emit.arm64.vreg(8), lysis.emit.arm64.vreg(9), sp, 0)
+    lysis.emit.arm64.ldp_q(mut b, lysis.emit.arm64.vreg(10), lysis.emit.arm64.vreg(11), sp, 32)
+    lysis.emit.arm64.ldp_q(mut b, lysis.emit.arm64.vreg(12), lysis.emit.arm64.vreg(13), sp, 64)
+    lysis.emit.arm64.ldp_q_post(mut b, lysis.emit.arm64.vreg(14), lysis.emit.arm64.vreg(15), sp, 128)
+}
+
 /// Load XMM0–15 and YMM upper halves from Cpu into V0–V31. X28 must point at Cpu.
 pub fn emit_v_prologue(mut b: lysis.emit.CodeBuf) {
     let x28 = 28

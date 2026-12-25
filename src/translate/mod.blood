@@ -384,6 +384,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     lysis.emit.arm64.ldr_x_post(mut buf, rx(19), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(23), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.ldr_x_post(mut buf, rx(28), lysis.isa.arm64.sp(), 16)
+    lysis.translate.sse.emit_host_v_restore(mut buf)
     lysis.emit.arm64.ret_default(mut buf)
     if st.has_exit {
         lysis.emit.arm64.b_patch(mut buf, st.exit_at, epi)
@@ -451,6 +452,7 @@ priv fn emit_prologue(mut b: lysis.emit.CodeBuf, win_abi: bool) {
     let x16 = rx(16)
     let x17 = rx(17)
     let x28 = rx(28)
+    lysis.translate.sse.emit_host_v_save(mut b)
     lysis.emit.arm64.str_x_pre(mut b, x28, lysis.isa.arm64.sp(), -16)
     lysis.emit.arm64.mov_reg_x(mut b, x28, x0)
     let gi: u64 = 0

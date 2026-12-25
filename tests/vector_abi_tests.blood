@@ -1,0 +1,68 @@
+namespace lysis.tests.vecabi
+
+priv fn touch_jit() -> f64 needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let cpu = lysis.runtime.Cpu.new()
+    let r = lysis.runtime.run_snippet([0x90, 0xC3], 0x1000, mut cpu, 8)
+    if r.ok { 1.0 } else { 0.0 }
+}
+
+priv fn workload(seed: f64) -> f64 needs { std.Unsafe, lysis.ffi.Libc, lysis.ffi.Jit } {
+    let v0 = seed + 1.0
+    let v1 = seed + 2.0
+    let v2 = seed + 3.0
+    let v3 = seed + 4.0
+    let v4 = seed + 5.0
+    let v5 = seed + 6.0
+    let v6 = seed + 7.0
+    let v7 = seed + 8.0
+    let v8 = seed + 9.0
+    let v9 = seed + 10.0
+    let v10 = seed + 11.0
+    let v11 = seed + 12.0
+    let v12 = seed + 13.0
+    let v13 = seed + 14.0
+    let v14 = seed + 15.0
+    let v15 = seed + 16.0
+    let c = touch_jit()
+    return v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + c
+}
+
+test "f64 locals survive call_block" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let s = workload(0.25)
+            assert s == 141.0
+        }
+    }
+}
+
+test "T1 prologue saves and restores host V8-V15" {
+    let save = lysis.emit.CodeBuf.new()
+    lysis.translate.sse.emit_host_v_save(mut save)
+    let restore = lysis.emit.CodeBuf.new()
+    lysis.translate.sse.emit_host_v_restore(mut restore)
+    let sn = lysis.emit.CodeBuf.len(save) / 4
+    let rn = lysis.emit.CodeBuf.len(restore) / 4
+    let buf = lysis.emit.CodeBuf.new()
+    let ok = provide { lysis.ffi.Libc } {
+        match lysis.translate.translate_block([0x90, 0xC3], 0x1000, mut buf) {
+            .Ok(blk) => {
+                let wn = blk.code_len.to_u64() / 4
+                assert wn >= sn + rn + 1
+                let i: u64 = 0
+                while i < sn {
+                    assert lysis.emit.CodeBuf.word(buf, i * 4) == lysis.emit.CodeBuf.word(save, i * 4)
+                    i += 1
+                }
+                let j: u64 = 0
+                while j < rn {
+                    assert lysis.emit.CodeBuf.word(buf, (wn - rn - 1 + j) * 4) == lysis.emit.CodeBuf.word(restore, j * 4)
+                    j += 1
+                }
+                true
+            }
+            .Err(e) => false
+        }
+    }
+    assert ok
+}
