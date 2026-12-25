@@ -2673,6 +2673,12 @@ pub fn ldp_d(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rt2: lysis.isa
     b.emit32(0x6D40_0000 | (((off / 8) & 127).to_u32() << 15) | (vreg_bits(rt2) << 10) | (reg_bits(rn) << 5) | vreg_bits(rt))
 }
 
+/// LDP Dt, Dt2, [Xn], #imm (post-index load of a pair of 64-bit vector lanes).
+@overflow(wrap)
+pub fn ldp_d_post(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rt2: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.ArmReg, off: i64) requires off % 8 == 0 && off >= -512 && off <= 504 {
+    b.emit32(0x6CC0_0000 | (((off / 8) & 127).to_u32() << 15) | (vreg_bits(rt2) << 10) | (reg_bits(rn) << 5) | vreg_bits(rt))
+}
+
 @overflow(wrap)
 pub fn stp_q_pre(mut b: lysis.emit.CodeBuf, rt: lysis.isa.arm64.VReg, rt2: lysis.isa.arm64.VReg, rn: lysis.isa.arm64.ArmReg, off: i64) requires off % 16 == 0 && off >= -1024 && off <= 1008 {
     b.emit32(vpair_word(false, 3, rt, rt2, rn, ((off / 16) & 127).to_u32()))
