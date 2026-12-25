@@ -4,15 +4,18 @@ Every benchmark row records machine, date, command, and raw numbers. A metric is
 from a command's output on `main` (or a named PR head), never from a self-report.
 
 Machine baseline (device): Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64.
+Toolchain: Blood 0.0.23 (`package.blood` pins `toolchain: "0.0.23"` since #152; `blood --version` → `blood 0.0.23 (#d1b78d0b, store vintage #ce5d0f30)`).
+
+Graphics/game receipts on main `7ecbc12` are measured with `LYSIS_GFX_HEADLESS=1` (the window is never ordered front, the app is accessory and SDL2 windows stay hidden). Headless fps is conservative — roughly 10–25% lower than windowed (the QuakeSpasm timedemo measured ~28% lower); the windowed receipts from main `d08fc8c` are kept in the Gate-3.1/Gate-3.2 sections for reference.
 
 ## Gate-1 metrics
 
 | Metric | Gate | Latest | Date | Command | Notes |
 |---|---|---|---|---|---|
-| `isa-differential-pass` (%) | 100% | 100% (43/43) | 2026-12-25 | `tools/oracle/run_diff.sh --kernels --lysis ./lysis` | corpus: `tests/differential/` |
-| `native-speed` (% of native ARM64) | > 85% | 98.17% (fib 100.58, matmul 98.29, sha256 100.35, zstd 99.76, echo 98.17) | 2026-12-25 | `tools/bench/run.sh --reps 5` | fib, matmul, sha256, zstd/echo; load 6.2–6.6 |
-| `jit-emit-throughput` (MB/s) | > 600 MB/s | 664 MB/s (32744 blocks, 24 failed, 8 iters) | 2026-12-25 | `tools/bench/emit_throughput.sh --iters 8` | ARM64 bytes emitted / s |
-| `translator-rss` (MiB) | < 16 MiB | 6.109 MiB (baseline 2.641, workload 8.75) | 2026-12-25 | `tools/bench/rss.sh` | `ru_maxrss` delta |
+| `isa-differential-pass` (%) | 100% | 100% (43/43) | 2026-12-25 | `tools/oracle/run_diff.sh --kernels --lysis ./lysis` | corpus: `tests/differential/`; main `7ecbc12` |
+| `native-speed` (% of native ARM64) | > 85% | 98.82% (fib 99.63, matmul 99.15, sha256 103.67, zstd 102.06, echo 98.82) | 2026-12-25 | `tools/bench/run.sh --reps 5` | fib, matmul, sha256, zstd/echo; main `7ecbc12`; load 9.2–9.4 |
+| `jit-emit-throughput` (MB/s) | > 600 MB/s | 619 MB/s (32744 blocks, 24 failed, 8 iters) | 2026-12-25 | `tools/bench/emit_throughput.sh --iters 8` | ARM64 bytes emitted / s; main `7ecbc12` |
+| `translator-rss` (MiB) | < 16 MiB | 6.094 MiB (baseline 2.672, workload 8.766) | 2026-12-25 | `tools/bench/rss.sh` | `ru_maxrss` delta; main `7ecbc12` |
 
 ## Micro-benchmarks
 
@@ -45,11 +48,11 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 
 | Metric | Gate | Latest | Date | Command |
 |---|---|---|---|---|
-| TSO litmus pass | all pass | 4/4 (100%) | 2026-12-25 | `tools/litmus/run.sh --iters 100000` |
-| AVX2 NEON speed | > 90% | min 98.13% (4/4 kernels >=90%) | 2026-12-25 | `tools/bench/avx2/run.sh --reps 5` |
-| Linux ELF (SDL2/GL/Vulkan) | near native | SDL2 renderer 99–100%, OpenGL 84–104%, Vulkan 95–102% (samples, load 12–13); QuakeSpasm timedemo ~1035 fps median (981–1060) vs native ~1915 fps median (1322–1982) | 2026-12-25 | `tools/gfx/linux/run.sh --reps 3 --frames 600`; timedemo command in Gate-3.1 section |
-| Windows PE (DXVK/VKD3D) | near native | OpenLara 900–1000 fps vs native 771–989 fps; d3d11_scene 1062–1218 fps, d3d11_tri 1098–1366 fps, d3d11_clear 1080–1354 fps, d3d11_quad 745–804 fps, d3d11_bench 516–666 fps, vk_clear 4169–4657 fps; doomgeneric D3D11 ~69 fps median (max 72) vs native ~69 fps median (max 72) | 2026-12-25 | `tools/gfx/build_samples.sh` + `./lysis run tools/gfx/out/<sample>.exe`; OpenLara/doomgeneric commands in Gate-3.2 section |
-| RSS during games | < 16 MiB | translator delta 8.7–12.8 MiB (entry RSS 18.2–20.1 MiB) | 2026-12-25 | `tools/gfx/linux/run.sh` |
+| TSO litmus pass | all pass | 4/4 (100%) | 2026-12-25 | `tools/litmus/run.sh --iters 100000` (main `7ecbc12`) |
+| AVX2 NEON speed | > 90% | min 97.76% (4/4 kernels >=90%; saxpy 101.93, dot 99.79, blur 97.76, matmul8 103.17) | 2026-12-25 | `tools/bench/avx2/run.sh --reps 5` (main `7ecbc12`) |
+| Linux ELF (SDL2/GL/Vulkan) | near native | SDL2 renderer 99–100%, OpenGL 84–104%, Vulkan 95–102% (samples, windowed, d08fc8c, load 12–13); QuakeSpasm timedemo headless 712.8 fps median (440.7–873.8, 24 reps, load 6.4–7.1) vs native windowed ~1915 fps median (1322–1982, d08fc8c) | 2026-12-25 | `tools/gfx/linux/run.sh --reps 3 --frames 600`; timedemo command in Gate-3.1 section |
+| Windows PE (DXVK/VKD3D) | near native | headless: OpenLara 878–999 fps (median ~984) vs native windowed 771–989 fps (d08fc8c); d3d11_scene 943–1240 fps (median 1193), d3d11_tri 1301–1434 fps (median 1369), d3d11_clear 1341–1424 fps (median 1382), d3d11_quad 697–798 fps (median 773), d3d11_bench 483–609 fps (median 519), vk_clear 4528–4714 fps (median 4547); doomgeneric D3D11 ~68.9 fps median (max 72.1) vs native ~69 fps median (max 72, d08fc8c) | 2026-12-25 | `tools/gfx/build_samples.sh` + `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`; OpenLara/doomgeneric commands in Gate-3.2 section |
+| RSS during games | < 16 MiB | translator delta 8.7–12.8 MiB (entry RSS 18.2–20.1 MiB) | 2026-12-25 | `tools/gfx/linux/run.sh` (windowed, d08fc8c; not re-measured headless) |
 
 ## Benchmark harness (Gate 1)
 
@@ -146,6 +149,17 @@ matmul8         33.503       32.530     102.99  PASS
 avx2-neon-speed: 98.13% (4/4)
 ```
 
+Re-run on main `7ecbc12` (2026-12-25, Blood 0.0.23, load ~7):
+
+```text
+kernel       native_ms     lysis_ms     ratio%  status
+saxpy          147.680      144.889     101.93  PASS
+dot            114.510      114.746      99.79  PASS
+blur            39.803       40.713      97.76  PASS
+matmul8         33.456       32.428     103.17  PASS
+avx2-neon-speed: 97.76% (4/4)
+```
+
 Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.blood`,
 `src/opt/cfg.blood`, `src/opt/pass.blood`, `src/opt/ir.blood`):
 - Direct 256-bit move lowering (one EA, load/store straight into the destination halves)
@@ -186,18 +200,41 @@ offset (`LDR Q [Xn, Xm]`) or scalar strength-reduction pass to recover the last 
 
 ## Gate-3.1 QuakeSpasm timedemo (Linux ELF SDL2 + OpenGL) (2026-12-25)
 
-Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. Main `d08fc8c`. QuakeSpasm 0.97.1
+Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. QuakeSpasm 0.97.1
 cross-built as a PIE x86-64 Linux binary (`/tmp/qs4/qrun/quakespasm-pie`, stock source, no
 debug prints), shareware `id1/pak0.pak`. The shareware path leaves the `cmdline` cvar empty,
 so `+timedemo demo1` on the command line is ignored; `id1/autoexec.cfg` contains `timedemo demo1`
 (quake.rc execs autoexec.cfg before `stuffcmds`). Run from the qrun directory:
 
 ```text
-$ cd /tmp/qs4/qrun && <lysis> run ./quakespasm-pie -basedir . -nosound -width 320 -height 200
-969 frames 1.0 seconds 986.8 fps
+$ cd /tmp/qs4/qrun && LYSIS_GFX_HEADLESS=1 <lysis> run ./quakespasm-pie -basedir . -nosound -width 320 -height 200
+969 frames 1.3 seconds 764.2 fps
 $ cd /tmp/qsn/qrun && /tmp/qsn/quakespasm-native -basedir . -nosound -width 320 -height 200
 969 frames 0.6 seconds 1712.0 fps
 ```
+
+### Headless receipts on main `7ecbc12` (LYSIS_GFX_HEADLESS=1)
+
+24 reps on main `7ecbc12` (Blood 0.0.23; load 6.4–7.1; headless mode — the window is never
+ordered front, so fps is conservative):
+
+```text
+rep 0  764.2    rep 6  787.2    rep 12 711.5    rep 18 701.2
+rep 1  685.3    rep 7  723.1    rep 13 695.6    rep 19 710.9
+rep 2  764.8    rep 8  735.8    rep 14 700.7    rep 20 603.7
+rep 3  758.2    rep 9  749.4    rep 15 693.1    rep 21 714.1
+rep 4  873.8    rep 10 440.7    rep 16 714.1    rep 22 800.2
+rep 5  635.4    rep 11 648.2    rep 17 689.7    rep 23 731.3
+median 712.8 min 440.7 max 873.8 n=24
+```
+
+Headless is conservative: the windowed `d08fc8c` receipt below was median 986.8 (5 reps) /
+1035.2 (interleaved 8 reps), so the headless timedemo is ~28–31% lower than windowed (the
+headless-mode caveat is ~10–25% lower; the timedemo sits at the conservative end). Native
+windowed reference (`d08fc8c`): median 1915.0 fps (1322.0–1981.6); headless lysis is ~37% of
+that windowed native figure. The timedemo completes (969 frames, no crash).
+
+### Windowed reference on main `d08fc8c` (pre-headless)
 
 5 reps on main `d08fc8c` (load 6–7):
 
@@ -225,17 +262,28 @@ lysis  median 1035.2 min 980.8 max 1060.2 n=8
 native median 1915.0 min 1322.0 max 1981.6 n=8
 ```
 
-The timedemo completes (969 frames, no crash) at ~54% of native.
+The timedemo completes (969 frames, no crash) at ~54% of native windowed.
 
 ## Gate-3.2 Windows PE graphics (D3D11 → DXVK → MoltenVK) (2026-12-25)
 
-Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. Main `d08fc8c` (includes #119 PE
-Tier-2 promotion, #128, #130–#144). Build the samples with
+Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. Main `7ecbc12` (includes #119 PE
+Tier-2 promotion, #128, #130–#152; Blood 0.0.23). Build the samples with
 `bash tools/gfx/build_samples.sh`; run them from the repo root as
-`./lysis run tools/gfx/out/<sample>.exe`. All numbers below are with PE Tier-2 promotion ON
-(the default on main since #119).
+`LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`. All numbers below are with PE
+Tier-2 promotion ON (the default on main since #119) and `LYSIS_GFX_HEADLESS=1` (the window is
+never ordered front; headless fps is conservative — ~10–25% lower than windowed; the windowed
+`d08fc8c` receipts are kept below for reference).
 
 ### OpenLara (D3D11 → DXVK → MoltenVK, vsync off, scale=3)
+
+Headless 15 s on main `7ecbc12` (load ~7):
+
+```text
+$ cd ~/.capy/work/lysis-gfx/openlara/run && LYSIS_GFX_HEADLESS=1 <lysis> run OpenLara.exe
+FPS: 939, 987, 967, 968, 925, 993, 999, 996, 878, 967, 998, 989   (~984 fps median; 878–999)
+```
+
+Windowed reference on main `d08fc8c`:
 
 ```text
 $ cd ~/.capy/work/lysis-gfx/openlara/run && ./lysis run OpenLara.exe
@@ -263,7 +311,22 @@ Two presentation fixes in `src/ffi/gfx_metal.c` got there:
 
 ### D3D11/Vulkan samples
 
-5 reps each, load 6.7–7.4:
+Headless 5 reps each on main `7ecbc12` (load 7.4–7.5):
+
+| Sample | Command | Result (fps) | Pixels |
+|---|---|---|---|
+| `d3d11_scene` | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/d3d11_scene.exe` | 943–1240 (median 1193) | ff4040ff / 1a2633ff |
+| `d3d11_tri` | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/d3d11_tri.exe` | 1301–1434 (median 1369) | ff0000ff / 4080bfff |
+| `d3d11_clear` | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/d3d11_clear.exe` | 1341–1424 (median 1382) | 4080bfff |
+| `d3d11_quad` | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/d3d11_quad.exe` | 697–798 (median 773) | ff00ff00 / ff00ff00 |
+| `vk_clear` | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/vk_clear.exe` | 4528–4714 (median 4547, mode=2) | ff26408c |
+| `d3d11_bench` | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/d3d11_bench.exe` | 483–609 (median 519) | cc3a40ff / 080b0fff |
+
+The headless sample numbers are similar to or higher than the windowed `d08fc8c` receipts
+below (the hidden window avoids presentation pacing); the ~10–25% headless caveat is
+conservative.
+
+Windowed reference on main `d08fc8c` (5 reps each, load 6.7–7.4):
 
 | Sample | Command | Result (fps) | Pixels |
 |---|---|---|---|
@@ -282,21 +345,21 @@ CPU record times observed in re-runs: `d3d11_scene` DRAW_US 903–1298, RECORD_U
 
 ### doomgeneric (D3D11 → DXVK → MoltenVK vs native SDL2)
 
-```text
-$ cd ~/.capy/work/lysis-gfx/doomgeneric-w61/run && ./lysis run doomgeneric_d3d11.exe
-$ cd ~/.capy/work/lysis-gfx/doomgeneric-w61/nrun && ./doomgeneric_native
-```
+Headless 30 s on main `7ecbc12` (load ~7.7):
 
-30 s each, load 4.6–6.9:
+```text
+$ cd ~/.capy/work/lysis-gfx/doomgeneric-w61/run && LYSIS_GFX_HEADLESS=1 <lysis> run doomgeneric_d3d11.exe -iwad doom1.wad
+```
 
 | Build | fps (fps_x100) |
 |---|---|
-| main `d08fc8c` (PE T2 promotion ON, #119) | 69–72 fps (3672–7204, median 6891) |
-| native SDL2 | 69–72 fps (3572–7192, median 6931) |
+| main `7ecbc12` headless (PE T2 promotion ON, #119) | 68.9 fps median (3674–7213, n=57) |
+| main `d08fc8c` windowed (PE T2 promotion ON, #119) | 69–72 fps (3672–7204, median 6891) |
+| native SDL2 (windowed, d08fc8c) | 69–72 fps (3572–7192, median 6931) |
 | main `b8bd8b8` (before #119, no PE T2 promotion) | 38–41 fps (3676–3891) |
 
 With PE Tier-2 promotion (#119) doomgeneric D3D11 matches native SDL2; `DOOMREADBACK px==game`
-on every frame.
+on every frame (57/57 headless frames on `7ecbc12`).
 
 Re-runs while other threads were compiling (host load avg 18–26) gave variable numbers:
 OpenLara dipped to 364–687 fps, `sdl_render` 80% of native, AVX2 52% (2/4); the receipts above
@@ -304,54 +367,55 @@ were taken at load 5–16 and native/lysis interleaved where ratios matter.
 
 ## ARMv8.0-A baseline build (2026-12-25)
 
-Machine: Apple M4 Pro, macOS 27.2.1, arm64. Main `d08fc8c`. The host compiler's default target
-on Apple Silicon is `apple-m1` (ARMv8.5-A + LSE + RCpc), so a plain `blood build` embeds
-ARMv8.1+/v8.3 instructions in `libblood_rt` and Blood-compiled code (`ldapr`/`ldaprb`, `cas*`,
-`ldadd*`, `swpal`, `eor3.16b`); the C shims in `src/ffi/*.c` carry the `LYSIS_ARM64_BASELINE`
-target attribute (`src/ffi/arm64_baseline.h`) so their atomics compile to `ldar`/`stlr` and
-`ldaxr`/`stlxr` loops. Baseline binaries are built with `tools/build_baseline.sh`
-(`BLOOD_CPU=generic+simd blood build`, then the check) and verified with
-`tools/check_armv8_baseline.sh` (disassembly scan for mnemonics, SVE/SME registers and system
-registers beyond ARMv8.0-A).
+Machine: Apple M4 Pro, macOS 27.2.1, arm64. Main `7ecbc12` (Blood 0.0.23). The host compiler's
+default target on Apple Silicon is `apple-m1` (ARMv8.5-A + LSE + RCpc), so a plain `blood build`
+embeds ARMv8.1+/v8.3 instructions in `libblood_rt` and Blood-compiled code (`ldapr`/`ldaprb`,
+`cas*`, `ldadd*`, `swpal`, `eor3.16b`); the C shims in `src/ffi/*.c` carry the
+`LYSIS_ARM64_BASELINE` target attribute (`src/ffi/arm64_baseline.h`) so their atomics compile to
+`ldar`/`stlr` and `ldaxr`/`stlxr` loops. Baseline binaries are built with
+`tools/build_baseline.sh` (`BLOOD_CPU=generic+simd blood build`, then the check) and verified
+with `tools/check_armv8_baseline.sh` (disassembly scan for mnemonics, SVE/SME registers and
+system registers beyond ARMv8.0-A).
 
 ```text
 $ tools/build_baseline.sh
 ok: built lysis.main -> lysis
-check_armv8_baseline: ./lysis (1182578 bytes)
+check_armv8_baseline: ./lysis (1216018 bytes)
 OK: no instructions beyond ARMv8.0-A
 
 $ blood build && tools/check_armv8_baseline.sh ./lysis
 ok: built lysis.main -> lysis
-check_armv8_baseline: ./lysis (1199314 bytes)
-  _abort: cas x1, casa x5, casal x35, casl x4, eor3.16b x8, ldadd x6, ldaddal x10, ldapr x176
-  _lysis_wm_set_title: cas x3, casa x2, casal x9, casalb x1, casl x7, ldadd x1, ldaddal x4, ldapr x154, ldaprb x3, swpal x1
-FAIL: 430 beyond-ARMv8.0-A instruction(s) in ./lysis
+check_armv8_baseline: ./lysis (1250146 bytes)
+  _lysis_wm_set_title: cas x3, casal x6, casalb x1, casl x6, ldadd x1, ldaddal x2, ldapr x74, ldaprb x3, swpal x1
+  _main: cas x2, casa x5, casal x46, casl x3, eor3.16b x8, ldadd x7, ldaddal x17, ldaddl x6, ldapr x131, swpal x10
+FAIL: 332 beyond-ARMv8.0-A instruction(s) in ./lysis
 ```
 
-Baseline build receipts (same machine, load 5–7):
+Baseline build receipts (same machine, load 5.4–7.9; gfx/game runs headless with
+`LYSIS_GFX_HEADLESS=1`):
 
 ```text
 $ tools/bench/run.sh --reps 5 --lysis-bin ./lysis
-fib 100.28, matmul 97.18, sha256 102.28, zstd 98.86, echo 97.76
-METRIC native-speed value=97.18 unit=% gate=>=85 status=PASS
+fib 101.12, matmul 98.72, sha256 101.36, zstd 102.15, echo 99.35
+METRIC native-speed value=98.72 unit=% gate=>=85 status=PASS
 
-$ timedemo (5 reps, /tmp/qs4/qrun, 320x200)
-rep 0 frames=969 time=0.900 fps=1040.8
-rep 1 frames=969 time=1.000 fps=991.8
-rep 2 frames=969 time=0.900 fps=1024.3
-rep 3 frames=969 time=1.000 fps=986.8
-rep 4 frames=969 time=0.900 fps=1039.7
-median 1024.3 min 986.8 max 1040.8 n=5
+$ timedemo (5 reps, /tmp/qs4/qrun, 320x200, LYSIS_GFX_HEADLESS=1)
+rep 0 frames=969 time=1.3 seconds 723.7 fps
+rep 1 frames=969 time=1.4 seconds 686.3 fps
+rep 2 frames=969 time=1.4 seconds 694.1 fps
+rep 3 frames=969 time=1.3 seconds 731.3 fps
+rep 4 frames=969 time=1.4 seconds 680.0 fps
+median 694.1 min 680.0 max 731.3 n=5
 
-$ doomgeneric D3D11 (20 s)
-fps_x100 min=3669 max=7202 median=6871 n=36; DOOMREADBACK px==game
+$ doomgeneric D3D11 (20 s, LYSIS_GFX_HEADLESS=1)
+fps_x100 min=3673 max=7195 median=6888 n=37; DOOMREADBACK px==game
 
-$ OpenLara (15 s)
-FPS: 928, 979, 888, 744, 737, 875, 808, 762, 691, 613, 742, 720 (load 5–7; a later run at load 18–20 dipped to 364–687)
+$ OpenLara (15 s, LYSIS_GFX_HEADLESS=1)
+FPS: 840, 976, 969, 999, 943, 983, 997, 987, 874, 999, 998, 999 (median ~987)
 ```
 
-The baseline build matches the normal build within host-load noise (bench min 97.18% vs
-98.17%, timedemo median 1024.3 vs 1035.2 fps, doomgeneric median 6871 vs 6891). The JIT
-atomics are gated on `lysis_host_has_lse()` with an LL/SC fallback; `LYSIS_FORCE_NO_LSE=1
-blood test tests/translate_mem_tests.blood` passes 24/24 and `LYSIS_FORCE_NO_LSE=1 blood test`
-passes 886/0/0.
+The baseline build matches the normal build within host-load noise (bench min 98.72% vs
+98.82%, timedemo headless median 694.1 vs 712.8 fps, doomgeneric headless median 6888 vs 6889,
+OpenLara headless ~987 vs ~984 fps). The JIT atomics are gated on `lysis_host_has_lse()` with
+an LL/SC fallback; `LYSIS_FORCE_NO_LSE=1 blood test tests/translate_mem_tests.blood` passes
+24/24 and `LYSIS_FORCE_NO_LSE=1 blood test` passes 888/0/0.
