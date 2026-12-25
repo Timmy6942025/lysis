@@ -2505,13 +2505,13 @@ pub fn exp_dx_35(mut st: WinState, path: u64, mode: u64) -> u64 needs { lysis.ff
     dx_fopen(mut st, path, mode)
 }
 
-pub fn api_dx_36(path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
-    dx_wfopen(path, mode)
+pub fn api_dx_36(mut st: WinState, path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wfopen(mut st, path, mode)
 }
 
 @export("_wfopen")
-pub fn exp_dx_36(path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
-    dx_wfopen(path, mode)
+pub fn exp_dx_36(mut st: WinState, path: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {
+    dx_wfopen(mut st, path, mode)
 }
 
 pub fn api_dx_37(fd: u64, mode: u64) -> u64 needs { lysis.ffi.HostMem, lysis.ffi.WinMem, lysis.ffi.Libc } {

@@ -1987,7 +1987,7 @@ pub fn api_call(id: u64, mut st: WinState, a: [u64; 16], xmm: [u64; 4]) -> u64 n
         281 => api_dx_33(a[0], a[1], a[2].to_u32())
         282 => api_dx_34(a[0], a[1], a[2].to_u32())
         283 => api_dx_35(mut st, a[0], a[1])
-        284 => api_dx_36(a[0], a[1])
+        284 => api_dx_36(mut st, a[0], a[1])
         285 => api_dx_37(a[0], a[1])
         286 => api_dx_38(mut st, a[0])
         287 => api_dx_39(a[0])
