@@ -424,7 +424,7 @@ pub struct Ibtc {
     pub misses: u64
 }
 
-pub const IBTC_DEFAULT_ENTRIES: u64 = 4096
+pub const IBTC_DEFAULT_ENTRIES: u64 = 65536
 
 pub fn Ibtc.open(entries: u64) -> Option<Ibtc> needs { lysis.ffi.Libc } {
     if entries < 8 || (entries & (entries - 1)) != 0 {

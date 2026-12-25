@@ -28,6 +28,8 @@ pub const CHAIN_CACHE_ENTRIES: u64 = 4096
 pub const PENDING_CAP: u64 = 1024
 /// W2-9: capacity of the backward-edge (loop header) candidate table.
 pub const LOOP_CAND_CAP: u64 = 64
+/// W4-3: how far below a hot block an enclosing loop header may sit (same function).
+pub const LOOP_BACK_MAX: u64 = 8192
 pub const T2_CACHE_CAP: u64 = 32
 pub const T2_CACHE_STRIDE: u64 = 8 + 8 + 4096
 /// W3-2: capacity of the direct-call-target (function entry) candidate table.
@@ -726,10 +728,12 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
             .None => {}
         }
     }
-    // W4-1: try enclosing loop headers observed on backward edges (outermost first among
-    // those below `rip`) so a hot inner loop also gets its outer loop promoted.
+    // W4-1: try enclosing loop headers observed on backward edges, nearest first. The
+    // candidate table is process-wide, so a header far below `rip` usually belongs to
+    // another function: promoting that one first would spend the compile and return,
+    // leaving the hot loop in Tier 1.
     let t2len: u64 = 0
-    let last_v: u64 = 0
+    let last_v: u64 = 0xFFFF_FFFF_FFFF_FFFF
     let try_more = true
     while try_more {
         let next_v: u64 = 0
@@ -738,7 +742,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         while lc < LOOP_CAND_CAP {
             let v = read_u64(rt.loops, lc * 16)
             let e = read_u64(rt.loops, lc * 16 + 8)
-            if v != 0 && v < rip && rip <= e && v > last_v && (next_v == 0 || v < next_v) {
+            if v != 0 && v < rip && rip <= e && rip - v <= LOOP_BACK_MAX && v < last_v && (next_v == 0 || v > next_v) {
                 match rt.meta.find_slot(v) {
                     .Some(hs) => {
                         if rt.meta.host_pc(hs) != 0 && !rt.meta.is_t2(hs) {
