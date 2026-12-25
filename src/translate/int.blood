@@ -4038,9 +4038,7 @@ priv fn fast_incdec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_dec: bool, m
     }
     lysis.emit.arm64.mrs_nzcv(mut b, x17())
     lysis.emit.arm64.lsr_imm_x(mut b, x16(), x16(), 29)
-    lysis.emit.arm64.lsl_imm_x(mut b, x16(), x16(), 63)
-    lysis.emit.arm64.lsr_imm_x(mut b, x16(), x16(), 63)
-    bfm_x(mut b, x17(), x16(), 29, 1)
+    lysis.emit.arm64.bfi_x(mut b, x17(), x16(), 29, 1)
     lysis.emit.arm64.msr_nzcv(mut b, x17())
     let opk: u8 = if is_dec { 5 } else { 4 }
     set_pending(mut st, opk, w, d, 255, 1, old_pos)
