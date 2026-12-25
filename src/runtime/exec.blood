@@ -695,7 +695,7 @@ priv fn scan_fn_region(fstart: u64, has_code: bool, code: [u8], base_rip: u64, s
     if got < 4 {
         return 0
     }
-    let info = lysis.opt.codegen.compile_fn_mode(src, fstart, shadow_base, shadow_limit, mut buf, tso)
+    let info = lysis.opt.codegen.compile_fn_acyclic(src, fstart, shadow_base, shadow_limit, mut buf, tso)
     if trace {
         trace_line(true, "T2FN at=$fstart ok=${info.ok} loop=${info.has_loop} len=${info.code_len} fail_rip=${info.fail_rip} kind=${info.fail_kind} blocks=${info.blocks} skips=${info.skips}\n")
     }

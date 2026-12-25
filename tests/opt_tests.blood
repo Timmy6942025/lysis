@@ -291,6 +291,14 @@ test "cfg rejects a backward jump to a shared epilogue as a loop" {
     assert hinfo.guest_len == 42
 }
 
+test "compile_fn_acyclic compiles a loop-free function region" {
+    let buf = lysis.emit.CodeBuf.new()
+    let info = lysis.opt.codegen.compile_fn_acyclic(TAIL_MERGE, 0xE5AF0, 0, 0, mut buf, false)
+    assert info.ok
+    assert !info.has_loop
+    assert info.code_len >= 16
+}
+
 test "dead EFLAGS eliminates overwritten producer flags" {
     let c = one_block()
     put(mut c, 0, alu_rr(.Add, 0, 1, 4, 0x1000))
