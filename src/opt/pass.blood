@@ -736,7 +736,7 @@ priv fn has_vector_ops(cfg: lysis.opt.ir.Cfg, b: u64) -> bool {
 
 
 /// Backward GPR liveness over the CFG: returns live_out bitmask for each block.
-priv fn compute_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
+pub fn compute_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
     let live_in: [u64; 96] = [0; 96]
     let live_out: [u64; 96] = [0; 96]
     let use: [u64; 96] = [0; 96]
@@ -1620,6 +1620,10 @@ priv fn xmm_pure_write(op: lysis.ir.OpKind) -> bool {
 
 priv fn xmm_uses(n: lysis.ir.Insn, r: u64) -> bool {
     if n.nops < 1 { return false }
+    if n.op is .Pxor || n.op is .Xorps || n.op is .Xorpd || n.op is .Vxorps || n.op is .Vxorpd {
+        if n.nops == 2 && xmm_of(n.ops[0]) == xmm_of(n.ops[1]) { return false }
+        if n.nops >= 3 && xmm_of(n.ops[1]) == xmm_of(n.ops[2]) { return false }
+    }
     if !xmm_pure_write(n.op) && xmm_of(n.ops[0]) == r { return true }
     let k: u64 = 1
     while k < n.nops.to_u64() {
@@ -1647,16 +1651,21 @@ pub fn compute_xmm_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
                 let n = cfg.blocks[b].insns[i].insn
                 let total = n.nops.to_u64()
                 if total >= 1 {
-                    let um = 0u64
-                    let k0: u64 = if xmm_pure_write(n.op) { 1 } else { 0 }
-                    let k = k0
-                    while k < total {
-                        let u = xmm_of(n.ops[k])
-                        if u < 16 { um |= 1u64 << u }
-                        k += 1
-                    }
-                    use[b] |= um & ~defn[b]
                     let d = xmm_of(n.ops[0])
+                    let is_zero = (n.op is .Pxor || n.op is .Xorps || n.op is .Xorpd || n.op is .Vxorps || n.op is .Vxorpd)
+                        && ((total == 2 && xmm_of(n.ops[1]) == d)
+                            || (total >= 3 && xmm_of(n.ops[1]) == xmm_of(n.ops[2])))
+                    if !is_zero {
+                        let um = 0u64
+                        let k0: u64 = if xmm_pure_write(n.op) { 1 } else { 0 }
+                        let k = k0
+                        while k < total {
+                            let u = xmm_of(n.ops[k])
+                            if u < 16 { um |= 1u64 << u }
+                            k += 1
+                        }
+                        use[b] |= um & ~defn[b]
+                    }
                     if d < 16 { defn[b] |= 1u64 << d }
                 }
             }

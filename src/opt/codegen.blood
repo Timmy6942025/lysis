@@ -772,6 +772,28 @@ priv fn shuf_dup(base: u32, d: u64, s: u64) -> u32 {
 
 /// Fast legacy SSE PSHUFD for common immediates: one NEON vector permute instead of
 /// the lane-by-lane UMov/INS sequence in the shared SSE translator.
+/// Match the 5-instruction horizontal sum idiom used after the matmul k loop:
+///   paddd a,b ; pshufd b,a,0xee ; paddd b,a ; pshufd a,b,0x55 ; paddd a,b
+/// The ARM replace is `add a,a,b` followed by two `addp.4s`.
+priv fn hreduce_regs(n0: lysis.ir.Insn, n1: lysis.ir.Insn, n2: lysis.ir.Insn, n3: lysis.ir.Insn, n4: lysis.ir.Insn) -> u64 {
+    if n0.op != .Paddd || n1.op != .Pshufd || n2.op != .Paddd || n3.op != .Pshufd || n4.op != .Paddd { return 0 }
+    if n0.nops != 2 || n1.nops != 3 || n2.nops != 2 || n3.nops != 3 || n4.nops != 2 { return 0 }
+    let a: u64 = match n0.ops[0] { .Xmm(r) => r, _ => { return 0 } }
+    let b: u64 = match n0.ops[1] { .Xmm(r) => r, _ => { return 0 } }
+    if a == b { return 0 }
+    if match n1.ops[0] { .Xmm(r) => r == b, _ => false } == false { return 0 }
+    if match n1.ops[1] { .Xmm(r) => r == a, _ => false } == false { return 0 }
+    if match n1.ops[2] { .Imm(v) => (v.to_u64() & 0xFF) == 0xEE, _ => false } == false { return 0 }
+    if match n2.ops[0] { .Xmm(r) => r == b, _ => false } == false { return 0 }
+    if match n2.ops[1] { .Xmm(r) => r == a, _ => false } == false { return 0 }
+    if match n3.ops[0] { .Xmm(r) => r == a, _ => false } == false { return 0 }
+    if match n3.ops[1] { .Xmm(r) => r == b, _ => false } == false { return 0 }
+    if match n3.ops[2] { .Imm(v) => (v.to_u64() & 0xFF) == 0x55, _ => false } == false { return 0 }
+    if match n4.ops[0] { .Xmm(r) => r == a, _ => false } == false { return 0 }
+    if match n4.ops[1] { .Xmm(r) => r == b, _ => false } == false { return 0 }
+    (a & 0xFF) | (b << 8)
+}
+
 priv fn fast_pshufd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
     if n.nops < 3 { return false }
     let immv: u64 = match n.ops[2] {
@@ -1695,6 +1717,16 @@ priv fn fast_movd(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is64: bool, eaf: 
             match n.ops[1] {
                 .Xmm(r2) => {
                     let src: u32 = r2.to_u32() & 31
+                    if !b.tso && reg_off_ok(m, byte_sz) {
+                        let sc = m.scale.to_u64()
+                        let want: u64 = if is64 { 3 } else { 2 }
+                        let lo: u32 = if sc == want { if is64 { 0xF800 } else { 0x7800 } } else { 0x6800 }
+                        let base: u32 = if is64 { 0xFC20_0000 } else { 0xBC20_0000 }
+                        let rm: u64 = arm(m.index)
+                        let rn: u64 = arm(m.base)
+                        b.emit32(base | lo | ((rm.to_u32() & 31) << 16) | ((rn.to_u32() & 31) << 5) | src)
+                        return true
+                    }
                     b.emit32(top | (imm5 << 16) | 0x3C00 | (src << 5) | 17u32)
                     emit_st(mut b, m, n.rip, n.len, x17, byte_sz)
                     true
@@ -3240,6 +3272,7 @@ priv struct BaseFold {
     last_use: [u64; 96]
     skip_base: [bool; 96]
     skip_ii: [u64; 96]
+    save_ptr: [bool; 96]
 }
 
 priv fn writes_gpr_reg(n: lysis.ir.Insn, reg: u64) -> bool {
@@ -3363,7 +3396,8 @@ priv fn block_reg_used(cfg: lysis.opt.ir.Cfg, bi: u64, reg: u64) -> bool {
 }
 
 priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg, skip_blocks: u64) -> BaseFold {
-    let out = BaseFold { has_any: false, active: [false; 96], base_reg: [0; 96], ptr_reg: [64; 96], pivot: [0; 96], need_init: [false; 96], last_use: [0; 96], skip_base: [false; 96], skip_ii: [0; 96] }
+    let out = BaseFold { has_any: false, active: [false; 96], base_reg: [0; 96], ptr_reg: [64; 96], pivot: [0; 96], need_init: [false; 96], last_use: [0; 96], skip_base: [false; 96], skip_ii: [0; 96], save_ptr: [false; 96] }
+    let g_live = lysis.opt.pass.compute_live_out(cfg)
     let bi: u64 = 0
     while bi < cfg.nblocks {
         if ((skip_blocks >> bi) & 1) != 0 { bi += 1; continue }
@@ -3474,10 +3508,21 @@ priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg, skip_blocks: u64) -> BaseFold 
                                 }
                                 if all_ok {
                                     let pr: u64 = 64
+                                    let dead_ok = false
                                     let c: u64 = 0
                                     while c < 16 && pr == 64 {
-                                        if c != 4 && !block_reg_used(cfg, bi, c) { pr = c }
+                                        if c != 4 && !block_reg_used(cfg, bi, c) && ((g_live[bi] >> c) & 1) == 0 {
+                                            pr = c
+                                            dead_ok = true
+                                        }
                                         c += 1
+                                    }
+                                    if pr == 64 {
+                                        let c2: u64 = 0
+                                        while c2 < 16 && pr == 64 {
+                                            if c2 != 4 && !block_reg_used(cfg, bi, c2) { pr = c2 }
+                                            c2 += 1
+                                        }
                                     }
                                     if pr < 16 {
                                         let j3: u64 = 0
@@ -3519,10 +3564,12 @@ priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg, skip_blocks: u64) -> BaseFold 
                                         out.has_any = true
                                         out.base_reg[bi] = b
                                         out.ptr_reg[bi] = pr
+                                        out.save_ptr[bi] = !dead_ok
                                         out.pivot[bi] = mn
                                         out.need_init[bi] = first_write > first_use
                                         out.last_use[bi] = last_use
                                         let bterm = cfg.blocks[bi].insns[cnt - 1].insn
+                                        if bterm.op is .Jcc && term_target(bterm) == cfg.blocks[bi].guest_rip { out.save_ptr[bi] = true }
                                         if bterm.op is .Jcc && term_target(bterm) == cfg.blocks[bi].guest_rip && out.need_init[bi] {
                                             let wcount: u64 = 0
                                             let wj: u64 = 0
@@ -5286,7 +5333,7 @@ let cpool = build_pool(cfg, 6)
             }
         }
         if bfold.active[bi] {
-            lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
+            if bfold.save_ptr[bi] { lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi])) }
             if bfold.need_init[bi] {
                 emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
             }
@@ -5381,7 +5428,7 @@ let cpool = build_pool(cfg, 6)
             }
         }
         if bfold.active[bi] {
-            lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29))
+            if bfold.save_ptr[bi] { lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29)) }
         }
         // Terminator: inspect the final decoded instruction.
         let term = last
@@ -6051,7 +6098,8 @@ priv fn plan_reg_mask(cfg: lysis.opt.ir.Cfg, bfold: BaseFold, pfold: PtrFold, vp
     let b: u64 = 0
     while b < cfg.nblocks {
         if bfold.active[b] {
-            mask |= reg_bit(bfold.base_reg[b]) | reg_bit(bfold.ptr_reg[b])
+            mask |= reg_bit(bfold.base_reg[b])
+            if bfold.save_ptr[b] { mask |= reg_bit(bfold.ptr_reg[b]) }
         }
         if vpost.active[b] != 0 {
             mask |= reg_bit(vpost.ptr_reg[b]) | reg_bit(vpost.base_reg[b]) | reg_bit(vpost.idx_reg[b])
@@ -6383,7 +6431,7 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
                 lysis.emit.arm64.str_x(mut buf, rx(bfold.ptr_reg[bi]), x28, bfold.ptr_reg[bi] * 8)
                 emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
             } else {
-                lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi]))
+                if bfold.save_ptr[bi] { lysis.emit.arm64.mov_reg_x(mut buf, rx(29), rx(bfold.ptr_reg[bi])) }
                 if bfold.need_init[bi] {
                     emit_base_ptr(mut buf, rx(bfold.ptr_reg[bi]), rx(bfold.base_reg[bi]), bfold.pivot[bi])
                 }
@@ -6496,6 +6544,29 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
                     }
                 }
             }
+            if ii + 5 <= body_end && !ir1.removed && !ir1.hoisted && ir1.insn.op is .Paddd {
+                let i1 = cfg.blocks[bi].insns[ii + 1]
+                let i2 = cfg.blocks[bi].insns[ii + 2]
+                let i3 = cfg.blocks[bi].insns[ii + 3]
+                let i4 = cfg.blocks[bi].insns[ii + 4]
+                if !i1.removed && !i1.hoisted && !i2.removed && !i2.hoisted
+                    && !i3.removed && !i3.hoisted && !i4.removed && !i4.hoisted {
+                    let hr = hreduce_regs(ir1.insn, i1.insn, i2.insn, i3.insn, i4.insn)
+                    if hr != 0 {
+                        let ha = hr & 0xFF
+                        let hb = hr >> 8
+                        if ((xlive[bi] >> ha) & 1) == 0 && ((xlive[bi] >> hb) & 1) == 0 {
+                            lysis.emit.arm64.vadd(mut buf, true, lysis.emit.arm64.VSize.S, lysis.emit.arm64.vreg(ha), lysis.emit.arm64.vreg(ha), lysis.emit.arm64.vreg(hb))
+                            lysis.emit.arm64.vaddp(mut buf, true, lysis.emit.arm64.VSize.S, lysis.emit.arm64.vreg(hb), lysis.emit.arm64.vreg(ha), lysis.emit.arm64.vreg(ha))
+                            lysis.emit.arm64.vaddp(mut buf, true, lysis.emit.arm64.VSize.S, lysis.emit.arm64.vreg(ha), lysis.emit.arm64.vreg(hb), lysis.emit.arm64.vreg(hb))
+                            c16 = 0
+                            c17 = 0
+                            ii += 5
+                            continue
+                        }
+                    }
+                }
+            }
             let fused_pair = false
             if ii + 1 < body_end {
                 let ir2 = cfg.blocks[bi].insns[ii + 1]
@@ -6560,7 +6631,7 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
             }
         }
         if bfold.active[bi] && !bfold_loop {
-            lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29))
+            if bfold.save_ptr[bi] { lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29)) }
         }
         let term = last
         let handled = true
@@ -6590,36 +6661,38 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
                 }
             }
             .Jcc => {
-                let .Some(cond) = cf_cond_of_x86(lysis.isa.x86.CondCode.code(term.cc), cfl) else {
-                    return CompileInfo.fail2(rip, 4, term.rip)
-                }
                 let fall = term.rip + term.len.to_u64()
-                let t = term_target(term)
-                match find_block(cfg, t) {
-                    .Some(k) => {
-                        if (pfold.active == bi + 1 || bfold_loop) && k == bi {
-                            lpat_at[lpn] = buf.len()
-                            lpat_cond[lpn] = lysis.isa.arm64.Cond.code(cond)
-                            lpn += 1
-                            lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
-                        } else {
-                            pat_at[pon] = buf.len()
-                            pat_blk[pon] = k
-                            pat_cond[pon] = lysis.isa.arm64.Cond.code(cond)
-                            lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
-                            pon += 1
-                        }
+                if !m2on {
+                    let .Some(cond) = cf_cond_of_x86(lysis.isa.x86.CondCode.code(term.cc), cfl) else {
+                        return CompileInfo.fail2(rip, 4, term.rip)
                     }
-                    .None => {
-                        let inv = cond.invert()
-                        lysis.emit.arm64.b_cond_here(mut buf, inv, 0)
-                        let skip_at = buf.len() - 4
-                        lit_n = emit_lit_x(mut buf, x16, t, mut lit_at, mut lit_val, mut lit_rd, lit_n)
-                        epi_patch[epon] = buf.len()
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        epon += 1
-                        let skip_to = buf.len()
-                        lysis.emit.arm64.b_cond_patch(mut buf, skip_at, inv, skip_to)
+                    let t = term_target(term)
+                    match find_block(cfg, t) {
+                        .Some(k) => {
+                            if (pfold.active == bi + 1 || bfold_loop) && k == bi {
+                                lpat_at[lpn] = buf.len()
+                                lpat_cond[lpn] = lysis.isa.arm64.Cond.code(cond)
+                                lpn += 1
+                                lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
+                            } else {
+                                pat_at[pon] = buf.len()
+                                pat_blk[pon] = k
+                                pat_cond[pon] = lysis.isa.arm64.Cond.code(cond)
+                                lysis.emit.arm64.b_cond_here(mut buf, cond, 0)
+                                pon += 1
+                            }
+                        }
+                        .None => {
+                            let inv = cond.invert()
+                            lysis.emit.arm64.b_cond_here(mut buf, inv, 0)
+                            let skip_at = buf.len() - 4
+                            lit_n = emit_lit_x(mut buf, x16, t, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                            epi_patch[epon] = buf.len()
+                            lysis.emit.arm64.b_here(mut buf, 0)
+                            epon += 1
+                            let skip_to = buf.len()
+                            lysis.emit.arm64.b_cond_patch(mut buf, skip_at, inv, skip_to)
+                        }
                     }
                 }
                 if pfold.active == bi + 1 {
