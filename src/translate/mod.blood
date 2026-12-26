@@ -157,7 +157,7 @@ priv fn flush_gpr_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
 
 priv fn flush_vec_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
     if st.vec_touched {
-        lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF_FFFF, st.vec_mask >> 32)
+        lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF, (st.vec_mask >> 16) & 0xFFFF)
         st.vec_touched = false
     }
 }
@@ -466,7 +466,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
     if needs_vec {
-        lysis.translate.sse.emit_v_prologue_mask(mut buf, vmask & 0xFFFF_FFFF, vmask >> 32)
+        lysis.translate.sse.emit_v_prologue_mask(mut buf, vmask & 0xFFFF, (vmask >> 16) & 0xFFFF)
     }
     st.vec_needed = needs_vec
     st.vec_mask = vmask
