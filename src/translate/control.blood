@@ -296,14 +296,14 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     lysis.emit.arm64.mov_reg_x(mut b, x20, rx(30))
     if st.vec_touched {
-        lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF_FFFF, st.vec_mask >> 32)
+        lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF, (st.vec_mask >> 16) & 0xFFFF)
     }
     lysis.emit.arm64.mov_reg_x(mut b, rx(0), x28)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), arm)
     lysis.emit.arm64.blr(mut b, rx(16))
     lysis.emit.arm64.mov_reg_x(mut b, rx(30), x20)
     if st.vec_needed {
-        lysis.translate.sse.emit_v_prologue_mask(mut b, st.vec_mask & 0xFFFF_FFFF, st.vec_mask >> 32)
+        lysis.translate.sse.emit_v_prologue_mask(mut b, st.vec_mask & 0xFFFF, (st.vec_mask >> 16) & 0xFFFF)
     }
     let i: u64 = 0
     while i < 16 {

@@ -126,3 +126,25 @@ test "shared exit stub does not store guest vectors" {
         }
     }
 }
+
+// VEX 256-bit block: the masked T1 prologue/epilogue must load and store the YMM
+// upper halves (V16..V31), not just the low XMM registers.
+test "T1 masked vector prologue/epilogue syncs YMM upper halves" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // vaddps ymm2, ymm1, ymm1 ; ret
+            let code: [u8; 5] = [0xC5, 0xF4, 0x58, 0xD1, 0xC3]
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_xmm_lo(1, 0x400000003F800000)
+            cpu.set_xmm_hi(1, 0x4080000040400000)
+            cpu.words[56 + 1 * 2] = 0x40C0000040A00000
+            cpu.words[56 + 1 * 2 + 1] = 0x4100000040E00000
+            let r = lysis.runtime.run_snippet(code, 0x1000, mut cpu, 8)
+            assert r.ok
+            assert cpu.xmm_lo(2) == 0x4080000040000000
+            assert cpu.xmm_hi(2) == 0x4100000040C00000
+            assert cpu.words[56 + 2 * 2] == 0x4140000041200000
+            assert cpu.words[56 + 2 * 2 + 1] == 0x4180000041600000
+        }
+    }
+}
