@@ -1868,11 +1868,13 @@ priv fn handle_comi(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool, hint
     // Normalize FCMP NZCV into the x86 flag nibble used by of_x86 (ARM C =
     // !CF = ordered >=, Z = ZF = equal/unordered, N/V = 0), and set PF for unordered
     // while clearing AF. The raw FCMP flags are read directly before they are replaced.
-    lysis.emit.arm64.cset_w(mut b, rx(16), .Vs)
-    lysis.emit.arm64.ldr_x(mut b, rx(17), rx(28), lysis.runtime.OFF_RFLAGS)
-    lysis.emit.arm64.bfi_w(mut b, rx(17), rx(16), 2, 1)
-    lysis.emit.arm64.bfi_w(mut b, rx(17), lysis.isa.arm64.xzr(), 4, 1)
-    lysis.emit.arm64.str_x(mut b, rx(17), rx(28), lysis.runtime.OFF_RFLAGS)
+    if (hint & 0x1_0000_0000) == 0 {
+        lysis.emit.arm64.cset_w(mut b, rx(16), .Vs)
+        lysis.emit.arm64.ldr_x(mut b, rx(17), rx(28), lysis.runtime.OFF_RFLAGS)
+        lysis.emit.arm64.bfi_w(mut b, rx(17), rx(16), 2, 1)
+        lysis.emit.arm64.bfi_w(mut b, rx(17), lysis.isa.arm64.xzr(), 4, 1)
+        lysis.emit.arm64.str_x(mut b, rx(17), rx(28), lysis.runtime.OFF_RFLAGS)
+    }
     lysis.emit.arm64.cset_w(mut b, rx(16), .Eq)
     lysis.emit.arm64.cset_w(mut b, rx(17), .Vs)
     lysis.emit.arm64.orr_reg_w(mut b, rx(16), rx(16), rx(17))

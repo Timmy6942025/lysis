@@ -2096,6 +2096,39 @@ priv fn t2_writes_flags(op: lysis.ir.OpKind) -> bool {
     lysis.opt.pass.op_writes_flags(op)
 }
 
+/// True when the parity/AF bits written to RFLAGS by a float compare cannot be
+/// observed before another instruction rewrites flags in the same block.
+priv fn pf_update_dead(cfg: lysis.opt.ir.Cfg, bi: u64, ii: u64) -> bool {
+    let cnt = cfg.blocks[bi].count
+    let j: u64 = ii + 1
+    while j < cnt {
+        let ir = cfg.blocks[bi].insns[j]
+        if ir.removed || ir.hoisted { j += 1; continue }
+        let n = ir.insn
+        match n.op {
+            .Pushf | .Lahf => { return false }
+            .Setcc | .Cmov => {
+                let cc = lysis.isa.x86.CondCode.code(n.cc)
+                if cc == 10 || cc == 11 { return false }
+            }
+            .Jcc => {
+                let cc = lysis.isa.x86.CondCode.code(n.cc)
+                if cc == 10 || cc == 11 { return false }
+                return false
+            }
+            .Jmp | .Ret | .Call | .Hlt | .Syscall | .Loop | .Loope | .Loopne => { return false }
+            .Bt | .Bts | .Btr | .Btc => { return false }
+            .Shl | .Shr | .Sar | .Sal | .Rol | .Ror | .Rcl | .Rcr | .Shld | .Shrd => { return false }
+            .Sahf | .Popf => { return true }
+            .Add | .Sub | .And | .Or | .Xor | .Cmp | .Test | .Inc | .Dec | .Neg | .Imul | .Mul | .Div | .Idiv => { return true }
+            _ => {}
+        }
+        if is_fcmp_op(n.op) { return true }
+        j += 1
+    }
+    false
+}
+
 priv fn is_logic_op(op: lysis.ir.OpKind) -> bool {
     match op {
         .And | .Or | .Xor | .Test => true,
@@ -6198,7 +6231,7 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
     if any_call {
         lysis.emit.arm64.mov_imm_x(mut buf, x19, shadow_base)
         lysis.emit.arm64.mov_imm_x(mut buf, x20, shadow_limit)
-        lysis.emit.arm64.mov_imm_x(mut buf, x21, shadow_base)
+        lysis.emit.arm64.mov_reg_x(mut buf, x21, x19)
     }
     if fast_depth {
         lysis.emit.arm64.mov_imm_x(mut buf, rx(22), 1)
@@ -6467,7 +6500,8 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
             } else {
                 let qk: u64 = if ir1.removed || ir1.hoisted { 0 } else { single_q_key(ir1.insn) }
                 let eaf: u64 = if qk != 0 && c16 == qk { 1 } else { 0 }
-                if !emit_ir_hf(mut buf, ir1, vhint, eaf, cpool, false, cfl) {
+                let ihint = if is_fcmp_op(ir1.insn.op) && pf_update_dead(cfg, bi, ii) { vhint | 0x1_0000_0000 } else { vhint }
+                if !emit_ir_hf(mut buf, ir1, ihint, eaf, cpool, false, cfl) {
                     return CompileInfo.fail2(rip, 3, ir1.insn.rip)
                 }
                 if buf.remaining() < 1536 {
