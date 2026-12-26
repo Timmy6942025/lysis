@@ -73,30 +73,22 @@ min_lysis=""
 first_bad=""
 
 for b in $BENCHES; do
-  native_json="$("$PY" "$DIR/benchlib.py" time --reps "$REPS" -- "$OUT/$b.arm64")"
-  native_min="$(json_field "$native_json" min_ms)"
-  native_hash="$(json_field "$native_json" stdout_sha256)"
+  # Interleave native and lysis rounds so both see the same load/frequency state;
+  # the metric stays min(native) / min(lysis).
+  pair_json="$("$PY" "$DIR/benchlib.py" pair --reps "$REPS" --native "$OUT/$b.arm64" --lysis "$LYSIS" --elf "$OUT/$b.x86_64.elf")"
+  native_min="$(json_field "$pair_json" native_min_ms)"
+  lysis_min="$(json_field "$pair_json" lysis_min_ms)"
+  native_hash="$(json_field "$pair_json" native_stdout_sha256)"
+  lysis_hash="$(json_field "$pair_json" lysis_stdout_sha256)"
+  pair_ok="$(json_field "$pair_json" exit_ok)"
+  lysis_bytes="$(json_field "$pair_json" lysis_stdout_bytes)"
 
-  # Probe the CLI contract once: `lysis run <elf>`.
-  probe_out="$(mktemp)"
-  set +e
-  "$LYSIS" run "$OUT/$b.x86_64.elf" >"$probe_out" 2>/dev/null
-  probe_rc=$?
-  set -e
-  probe_hash="$(shasum -a 256 "$probe_out" | awk '{print $1}')"
-  probe_bytes="$(wc -c < "$probe_out" | tr -d ' ')"
-
-  if [ "$probe_rc" != "0" ] || [ "$probe_hash" != "$native_hash" ]; then
+  if [ "$pair_ok" != "True" ] || [ "$lysis_hash" != "$native_hash" ]; then
     total=$((total + 1))
-    [ -z "$first_bad" ] && first_bad="output mismatch or lysis run mode missing (exit=$probe_rc, stdout_bytes=$probe_bytes)"
+    [ -z "$first_bad" ] && first_bad="output mismatch or lysis run mode missing (exit_ok=$pair_ok, stdout_bytes=$lysis_bytes)"
     printf '%-8s %12s %12s %14s  %s\n' "$b" "$native_min" "n/a" "n/a" "not_yet_supported"
-    rm -f "$probe_out"
     continue
   fi
-  rm -f "$probe_out"
-
-  lysis_json="$("$PY" "$DIR/benchlib.py" time --reps "$REPS" -- "$LYSIS" run "$OUT/$b.x86_64.elf")"
-  lysis_min="$(json_field "$lysis_json" min_ms)"
   pct_json="$("$PY" "$DIR/benchlib.py" pct --native-ms "$native_min" --lysis-ms "$lysis_min")"
   bp="$(json_field "$pct_json" speed_bp)"
   pct="$(json_field "$pct_json" speed_pct)"
