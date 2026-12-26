@@ -850,6 +850,9 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
                 trace_line(true, "T2PATCH old_host=$old_host body_off=$body_off poked=$poked new_host=${al.host_pc} slot=$slot\n")
             }
             rt.meta.mark_t2(slot)
+            if lysis.ffi.Libc.lysis_dyn_dump_enabled() != 0 {
+                trace_line(true, "DUMPT2 slot=$slot host=${al.host_pc} clen=$clen\n")
+            }
             clen
         }
         .None => 0
@@ -1055,6 +1058,9 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                                             rt.meta.set_host(s, al.host_pc)
                                             rt.ibtc.put(rip, al.host_pc + blk.body_at.to_u64())
                                             arm_block(mut rt, s, blk)
+                                            if lysis.ffi.Libc.lysis_dyn_dump_enabled() != 0 {
+                                                trace_line(true, "DUMPBLK rip=$rip host=${al.host_pc} clen=$clen insns=${blk.insn_count} tier=1 hot=${rt.meta.hotness(s)}\n")
+                                            }
                                             slot = s
                                             host = al.host_pc
                                             have = true
@@ -1386,6 +1392,9 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                                             rt.meta.set_host(s, al.host_pc)
                                             rt.ibtc.put(rip, al.host_pc + blk.body_at.to_u64())
                                             arm_block(mut rt, s, blk)
+                                            if lysis.ffi.Libc.lysis_dyn_dump_enabled() != 0 {
+                                                trace_line(true, "DUMPBLK rip=$rip host=${al.host_pc} clen=$clen insns=${blk.insn_count} tier=1 hot=${rt.meta.hotness(s)}\n")
+                                            }
                                             slot = s
                                             host = al.host_pc
                                             have = true
