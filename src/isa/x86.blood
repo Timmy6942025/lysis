@@ -26,6 +26,7 @@ pub enum XReg {
     Bh
 }
 
+@inline
 pub fn XReg.code(r: XReg) -> u64 {
     match r {
         .Rax => 0
@@ -51,6 +52,7 @@ pub fn XReg.code(r: XReg) -> u64 {
     }
 }
 
+@inline
 pub fn XReg.high_byte(r: XReg) -> bool {
     match r {
         .Ah | .Ch | .Dh | .Bh => true
@@ -58,6 +60,7 @@ pub fn XReg.high_byte(r: XReg) -> bool {
     }
 }
 
+@inline
 pub fn XReg.from_code(c: u64) -> Option<XReg> {
     match c {
         0 => .Some(.Rax)
@@ -232,6 +235,7 @@ pub struct Prefix {
     pub evex_b: bool = false
 }
 
+@inline
 pub fn Prefix.none() -> Prefix {
     Prefix {
         rex: 0
