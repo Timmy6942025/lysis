@@ -594,7 +594,7 @@ pub fn translate_mem(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool nee
 }
 
 pub fn translate_mem_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, tso: bool) -> bool needs { lysis.ffi.Libc } {
-    if b.remaining() < 512 {
+    if b.len > 3584 {
         return false
     }
     let a32 = insn.prefix.addr_size == 4

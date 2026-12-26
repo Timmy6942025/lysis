@@ -169,53 +169,194 @@ priv fn is_gpr_term(op: lysis.ir.OpKind) -> bool {
 }
 
 priv fn is_flag_neutral(op: lysis.ir.OpKind) -> bool {
-    op == .Mov || op == .Movabs || op == .Movzx || op == .Movsx || op == .Movsxd
-    || op == .Lea || op == .Push || op == .Pop || op == .Nop || op == .Endbr64
-    || op == .Pause || op == .Cwd || op == .Cdq || op == .Cqo || op == .Cbw
-    || op == .Cwde || op == .Cdqe
-    || op == .Movaps || op == .Movups || op == .Movapd || op == .Movupd
-    || op == .Movdqa || op == .Movdqu || op == .Movss || op == .Movsd
-    || op == .Movd || op == .Movq || op == .Movlhps || op == .Movhps
-    || op == .Movlps || op == .Movhlps || op == .Movmskps || op == .Movmskpd
-    || op == .Movntdq || op == .Movntps || op == .Movnti || op == .Lddqu
-    || op == .Movntdqa
-    || op == .Addps || op == .Addpd || op == .Addss || op == .Addsd
-    || op == .Subps || op == .Subpd || op == .Subss || op == .Subsd
-    || op == .Mulps || op == .Mulpd || op == .Mulss || op == .Mulsd
-    || op == .Divps || op == .Divpd || op == .Divss || op == .Divsd
-    || op == .Sqrtps || op == .Sqrtpd || op == .Sqrtss || op == .Sqrtsd
-    || op == .Maxps || op == .Maxpd || op == .Maxss || op == .Maxsd
-    || op == .Minps || op == .Minpd || op == .Minss || op == .Minsd
-    || op == .Rcpps || op == .Rcpss || op == .Rsqrtps || op == .Rsqrtss
-    || op == .Andps || op == .Andpd || op == .Andnps || op == .Andnpd
-    || op == .Orps || op == .Orpd || op == .Xorps || op == .Xorpd
-    || op == .Cmpps || op == .Cmppd || op == .Cmpss || op == .Cmpsd
-    || op == .Cvtsi2ss || op == .Cvtsi2sd || op == .Cvttss2si || op == .Cvttsd2si
-    || op == .Cvtss2si || op == .Cvtsd2si || op == .Cvtss2sd || op == .Cvtsd2ss
-    || op == .Cvtps2pd || op == .Cvtpd2ps || op == .Cvtdq2ps || op == .Cvtps2dq
-    || op == .Cvttps2dq || op == .Cvtdq2pd || op == .Cvtpd2dq || op == .Cvttpd2dq
-    || op == .Shufps || op == .Shufpd || op == .Unpcklps || op == .Unpckhps
-    || op == .Unpcklpd || op == .Unpckhpd || op == .Blendps || op == .Blendpd
-    || op == .Pshufd || op == .Pshufb || op == .Pshuflw || op == .Pshufhw
-    || op == .Punpcklbw || op == .Punpcklwd || op == .Punpckldq || op == .Punpcklqdq
-    || op == .Punpckhbw || op == .Punpckhwd || op == .Punpckhdq || op == .Punpckhqdq
-    || op == .Packsswb || op == .Packssdw || op == .Packuswb || op == .Packusdw
-    || op == .Pmovmskb || op == .Pminub || op == .Pmaxub || op == .Pminsw
-    || op == .Pmaxsw || op == .Paddb || op == .Paddw || op == .Paddd || op == .Paddq
-    || op == .Psubb || op == .Psubw || op == .Psubd || op == .Psubq
-    || op == .Pmullw || op == .Pmulld || op == .Pmuludq || op == .Pmaddwd
-    || op == .Pand || op == .Pandn || op == .Por || op == .Pxor
-    || op == .Pcmpeqb || op == .Pcmpeqw || op == .Pcmpeqd
-    || op == .Pcmpgtb || op == .Pcmpgtw || op == .Pcmpgtd
-    || op == .Pslld || op == .Psrld || op == .Psrad || op == .Pslldq || op == .Psrldq
-    || op == .Psllw || op == .Psrlw || op == .Psraw || op == .Psllq || op == .Psrlq
-    || op == .Palignr || op == .Pabsb || op == .Pabsw || op == .Pabsd
-    || op == .Pblendvb || op == .Pblendw || op == .Pinsrb || op == .Pinsrw
-    || op == .Pinsrd || op == .Pinsrq || op == .Pextrb || op == .Pextrw
-    || op == .Pextrd || op == .Pextrq
-    || op == .Pmovsxbw || op == .Pmovsxbd || op == .Pmovsxbq || op == .Pmovsxwd
-    || op == .Pmovsxwq || op == .Pmovsxdq || op == .Pmovzxbw || op == .Pmovzxbd
-    || op == .Pmovzxbq || op == .Pmovzxwd || op == .Pmovzxwq || op == .Pmovzxdq
+    match op {
+        .Mov
+        | .Movabs
+        | .Movzx
+        | .Movsx
+        | .Movsxd
+        | .Lea
+        | .Push
+        | .Pop
+        | .Nop
+        | .Endbr64
+        | .Pause
+        | .Cwd
+        | .Cdq
+        | .Cqo
+        | .Cbw
+        | .Cwde
+        | .Cdqe
+        | .Movaps
+        | .Movups
+        | .Movapd
+        | .Movupd
+        | .Movdqa
+        | .Movdqu
+        | .Movss
+        | .Movsd
+        | .Movd
+        | .Movq
+        | .Movlhps
+        | .Movhps
+        | .Movlps
+        | .Movhlps
+        | .Movmskps
+        | .Movmskpd
+        | .Movntdq
+        | .Movntps
+        | .Movnti
+        | .Lddqu
+        | .Movntdqa
+        | .Addps
+        | .Addpd
+        | .Addss
+        | .Addsd
+        | .Subps
+        | .Subpd
+        | .Subss
+        | .Subsd
+        | .Mulps
+        | .Mulpd
+        | .Mulss
+        | .Mulsd
+        | .Divps
+        | .Divpd
+        | .Divss
+        | .Divsd
+        | .Sqrtps
+        | .Sqrtpd
+        | .Sqrtss
+        | .Sqrtsd
+        | .Maxps
+        | .Maxpd
+        | .Maxss
+        | .Maxsd
+        | .Minps
+        | .Minpd
+        | .Minss
+        | .Minsd
+        | .Rcpps
+        | .Rcpss
+        | .Rsqrtps
+        | .Rsqrtss
+        | .Andps
+        | .Andpd
+        | .Andnps
+        | .Andnpd
+        | .Orps
+        | .Orpd
+        | .Xorps
+        | .Xorpd
+        | .Cmpps
+        | .Cmppd
+        | .Cmpss
+        | .Cmpsd
+        | .Cvtsi2ss
+        | .Cvtsi2sd
+        | .Cvttss2si
+        | .Cvttsd2si
+        | .Cvtss2si
+        | .Cvtsd2si
+        | .Cvtss2sd
+        | .Cvtsd2ss
+        | .Cvtps2pd
+        | .Cvtpd2ps
+        | .Cvtdq2ps
+        | .Cvtps2dq
+        | .Cvttps2dq
+        | .Cvtdq2pd
+        | .Cvtpd2dq
+        | .Cvttpd2dq
+        | .Shufps
+        | .Shufpd
+        | .Unpcklps
+        | .Unpckhps
+        | .Unpcklpd
+        | .Unpckhpd
+        | .Blendps
+        | .Blendpd
+        | .Pshufd
+        | .Pshufb
+        | .Pshuflw
+        | .Pshufhw
+        | .Punpcklbw
+        | .Punpcklwd
+        | .Punpckldq
+        | .Punpcklqdq
+        | .Punpckhbw
+        | .Punpckhwd
+        | .Punpckhdq
+        | .Punpckhqdq
+        | .Packsswb
+        | .Packssdw
+        | .Packuswb
+        | .Packusdw
+        | .Pmovmskb
+        | .Pminub
+        | .Pmaxub
+        | .Pminsw
+        | .Pmaxsw
+        | .Paddb
+        | .Paddw
+        | .Paddd
+        | .Paddq
+        | .Psubb
+        | .Psubw
+        | .Psubd
+        | .Psubq
+        | .Pmullw
+        | .Pmulld
+        | .Pmuludq
+        | .Pmaddwd
+        | .Pand
+        | .Pandn
+        | .Por
+        | .Pxor
+        | .Pcmpeqb
+        | .Pcmpeqw
+        | .Pcmpeqd
+        | .Pcmpgtb
+        | .Pcmpgtw
+        | .Pcmpgtd
+        | .Pslld
+        | .Psrld
+        | .Psrad
+        | .Pslldq
+        | .Psrldq
+        | .Psllw
+        | .Psrlw
+        | .Psraw
+        | .Psllq
+        | .Psrlq
+        | .Palignr
+        | .Pabsb
+        | .Pabsw
+        | .Pabsd
+        | .Pblendvb
+        | .Pblendw
+        | .Pinsrb
+        | .Pinsrw
+        | .Pinsrd
+        | .Pinsrq
+        | .Pextrb
+        | .Pextrw
+        | .Pextrd
+        | .Pextrq
+        | .Pmovsxbw
+        | .Pmovsxbd
+        | .Pmovsxbq
+        | .Pmovsxwd
+        | .Pmovsxwq
+        | .Pmovsxdq
+        | .Pmovzxbw
+        | .Pmovzxbd
+        | .Pmovzxbq
+        | .Pmovzxwd
+        | .Pmovzxwq
+        | .Pmovzxdq => true
+        _ => false
+    }
 }
 
 /// True when the instruction overwrites every x86 flag without reading any of them.
@@ -251,14 +392,53 @@ priv fn reads_flags(insn: lysis.ir.Insn) -> bool {
 
 /// True when the instruction writes any x86 flag.
 priv fn is_flag_writer(op: lysis.ir.OpKind) -> bool {
-    op == .Add || op == .Adc || op == .Sub || op == .Sbb || op == .And || op == .Or
-    || op == .Xor || op == .Neg || op == .Inc || op == .Dec || op == .Cmp || op == .Test
-    || op == .Mul || op == .Imul || op == .Div || op == .Idiv || op == .Shl || op == .Shr
-    || op == .Sar || op == .Sal || op == .Rol || op == .Ror || op == .Rcl || op == .Rcr
-    || op == .Shld || op == .Shrd || op == .Bt || op == .Bts || op == .Btr || op == .Btc
-    || op == .Bsf || op == .Bsr || op == .Popcnt || op == .Lzcnt || op == .Tzcnt
-    || op == .Blsi || op == .Blsmsk || op == .Blsr || op == .Bzhi
-    || op == .Comiss || op == .Ucomiss || op == .Comisd || op == .Ucomisd || op == .Ptest
+    match op {
+        .Add
+        | .Adc
+        | .Sub
+        | .Sbb
+        | .And
+        | .Or
+        | .Xor
+        | .Neg
+        | .Inc
+        | .Dec
+        | .Cmp
+        | .Test
+        | .Mul
+        | .Imul
+        | .Div
+        | .Idiv
+        | .Shl
+        | .Shr
+        | .Sar
+        | .Sal
+        | .Rol
+        | .Ror
+        | .Rcl
+        | .Rcr
+        | .Shld
+        | .Shrd
+        | .Bt
+        | .Bts
+        | .Btr
+        | .Btc
+        | .Bsf
+        | .Bsr
+        | .Popcnt
+        | .Lzcnt
+        | .Tzcnt
+        | .Blsi
+        | .Blsmsk
+        | .Blsr
+        | .Bzhi
+        | .Comiss
+        | .Ucomiss
+        | .Comisd
+        | .Ucomisd
+        | .Ptest => true
+        _ => false
+    }
 }
 
 /// True when the flags produced by the instruction before `start` are overwritten by a
@@ -368,6 +548,21 @@ priv fn insn_vec_mask(n: lysis.ir.Insn) -> u64 {
     used
 }
 
+priv fn blank_insn() -> lysis.ir.Insn {
+    lysis.ir.Insn {
+        len: 0
+        nops: 0
+        src_size: 0
+        op: .Invalid
+        cc: .O
+        prefix: lysis.isa.x86.Prefix.none()
+        ops: [.None, .None, .None, .None]
+        imm: 0
+        disp: 0
+        rip: 0
+    }
+}
+
 /// 32-bit mask of V registers (V0..V31) touched by the block's straight-line instructions.
 priv fn block_vec_mask(code: [u8], rip: u64) -> u64 needs { lysis.ffi.Libc } {
     let off: u64 = 0
@@ -439,7 +634,17 @@ pub fn translate_block_win_mode(code: [u8], rip: u64, mut buf: lysis.emit.CodeBu
     translate_block_abi(code, rip, mut buf, true, tso)
 }
 
-priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, win_abi: bool, tso: bool) -> BlockResult needs { lysis.ffi.Libc } {
+pub fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, win_abi: bool, tso: bool) -> BlockResult needs { lysis.ffi.Libc } {
+    let restart: [bool; 1] = [false]
+    let first = translate_block_stream(code, rip, mut buf, win_abi, tso, false, mut restart)
+    if restart[0] {
+        restart[0] = false
+        return translate_block_stream(code, rip, mut buf, win_abi, tso, true, mut restart)
+    }
+    first
+}
+
+priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, win_abi: bool, tso: bool, use_vec: bool, mut restart: [bool; 1]) -> BlockResult needs { lysis.ffi.Libc } {
     buf.clear()
     buf.tso = tso
     let st = TrState {
@@ -459,9 +664,9 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
         chain_fall: false
         fall_rip: 0
     }
-    let vmask = block_vec_mask(code, rip)
+    let vmask: u64 = if use_vec { block_vec_mask(code, rip) } else { 0 }
     let needs_vec = vmask != 0
-    let vhint = vec_hint(vmask)
+    let vhint: u64 = if vmask != 0 { vec_hint(vmask) } else { 0 }
     emit_prologue(mut buf, win_abi)
     // W2-9: chained blocks enter here with guest state live in X0..X15/NZCV/X28.
     let body_at = buf.len()
@@ -472,6 +677,9 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
     st.vec_mask = vmask
     let off: u64 = 0
     let count: u64 = 0
+    let peek_off: u64 = 0
+    let peek_valid: bool = false
+    let peek_insn: lysis.ir.Insn = blank_insn()
     while !st.terminated {
         if off >= code.len() {
             if count == 0 {
@@ -481,17 +689,33 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
             flush_vec_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
-        } else if off > 0 && buf.remaining() < 2048 {
+        } else if off > 0 && buf.len > 2048 {
             flush_gpr_dirty(mut buf, mut st)
             flush_vec_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else {
-        let sub = code[off..code.len()]
-        match lysis.decode.decode_one(sub, rip + off) {
+        let dec_res = lysis.ir.DecodeResult.Ok(blank_insn())
+        if peek_valid && peek_off == off {
+            dec_res = lysis.ir.DecodeResult.Ok(peek_insn)
+            peek_valid = false
+        } else {
+            dec_res = lysis.decode.decode_one(code[off..code.len()], rip + off)
+        }
+        match dec_res {
             .Ok(insn) => {
-                track_gpr_writes(mut st, insn)
-                if is_gpr_term(insn.op) {
+                let term = false
+                let no_gpr_track = false
+                match insn.op {
+                    .Jmp | .Jcc | .Call | .Ret => { term = true; no_gpr_track = true }
+                    .Jrcxz | .Jecxz | .Loop | .Loope | .Loopne | .Hlt | .Syscall => { term = true }
+                    .Cmp | .Test | .Nop | .Endbr64 | .Pause => { no_gpr_track = true }
+                    _ => {}
+                }
+                if !no_gpr_track {
+                    track_gpr_writes(mut st, insn)
+                }
+                if term {
                     flush_gpr_dirty(mut buf, mut st)
                     flush_vec_dirty(mut buf, mut st)
                 }
@@ -500,10 +724,60 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     .Inc | .Dec => st.nzcv_valid && !insn.prefix.lock
                     _ => false
                 }
-                let dead = if (st.fl_pending || is_flag_writer(insn.op)) && !is_gpr_term(insn.op) && !reads_flags(insn) {
-                    flags_dead_after(code, rip, off + insn.len.to_u64())
-                } else {
-                    false
+                let dead = false
+                if (st.fl_pending || is_flag_writer(insn.op)) && !term && !reads_flags(insn) {
+                    let scan_off = off + insn.len.to_u64()
+                    let scanning = scan_off < code.len()
+                    let first_scan = true
+                    while scanning {
+                        let si: lysis.ir.Insn = blank_insn()
+                        if peek_valid && peek_off == scan_off {
+                            si = peek_insn
+                            peek_valid = false
+                        } else {
+                            match lysis.decode.decode_one(code[scan_off..code.len()], rip + scan_off) {
+                                .Ok(ni) => {
+                                    si = ni
+                                    if first_scan {
+                                        peek_off = scan_off
+                                        peek_valid = true
+                                        peek_insn = ni
+                                    }
+                                }
+                                .Err(_) => {}
+                            }
+                        }
+                        if si.prefix.lock {
+                            break
+                        }
+                        let op2 = si.op
+                        let kind: u8 = 0
+                        if op2 == .Mov || op2 == .Movzx || op2 == .Movsx || op2 == .Movsxd
+                            || op2 == .Lea || op2 == .Push || op2 == .Pop || op2 == .Nop
+                            || op2 == .Inc || op2 == .Dec {
+                            kind = 1
+                        } else if op2 == .Add || op2 == .Sub || op2 == .And || op2 == .Or
+                            || op2 == .Xor || op2 == .Cmp || op2 == .Test {
+                            kind = 2
+                        } else if is_flag_killer_insn(si) {
+                            kind = 2
+                        } else if is_flag_neutral(op2) {
+                            kind = 1
+                        }
+                        if kind == 2 {
+                            dead = true
+                            break
+                        }
+                        if kind == 1 {
+                            scan_off += si.len.to_u64()
+                            first_scan = false
+                            if scan_off >= code.len() {
+                                break
+                            }
+                        } else {
+                            break
+                        }
+                    }
                 }
                 st.flags_dead = dead
                 st.dead_done = false
@@ -533,9 +807,9 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                         lysis.translate.int.flush_pending(mut buf, mut st)
                     }
                 }
-                let handled = lysis.translate.syscall.translate_syscall(insn, mut buf, mut st)
-                if !handled {
-                    handled = lysis.translate.x87.translate_x87_mode(insn, mut buf, tso)
+                let handled = false
+                if insn.op == .Syscall {
+                    handled = lysis.translate.syscall.translate_syscall(insn, mut buf, mut st)
                 }
                 if !handled && insn.op == .Jcc {
                     handled = lysis.translate.int.fast_jcc(insn, mut buf, mut st)
@@ -553,8 +827,18 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                         _ => {}
                     }
                 }
-                if !handled {
+                if !handled && term {
                     handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
+                }
+                if !handled {
+                    let mem_only = match insn.op {
+                        .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Leave
+                        | .Xchg | .Cmpxchg | .Xadd | .Movs | .Stos | .Lods | .Scas | .Cmps => true
+                        _ => false
+                    }
+                    if mem_only {
+                        handled = lysis.translate.mem.translate_mem_mode(insn, mut buf, tso)
+                    }
                 }
                 if !handled {
                     handled = lysis.translate.int.translate_int_ex(insn, mut buf, mut st)
@@ -563,6 +847,15 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     handled = lysis.translate.mem.translate_mem_mode(insn, mut buf, tso)
                 }
                 if !handled {
+                    handled = lysis.translate.x87.translate_x87_mode(insn, mut buf, tso)
+                }
+                if !handled {
+                    if !use_vec {
+                        if insn_vec_mask(insn) != 0 {
+                            restart[0] = true
+                            return BlockResult.Err(.NoTerminator)
+                        }
+                    }
                     if insn_uses_vec(insn) {
                         st.vec_touched = true
                     }
@@ -575,52 +868,54 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     }
                 }
                 // W4-2: track a constant RAX for the inline syscall fast path.
-                if insn.op == .Mov {
-                    match insn.ops[0] {
-                        .Reg(rd) => {
-                            if rd.code() == 0 {
-                                let w = insn.prefix.op_size
-                                match insn.ops[1] {
-                                    .Imm(v) => {
-                                        if w == 4 || w == 8 {
-                                            st.rax_known = true
-                                            st.rax_val = if w == 4 { v.to_u64() & 0xFFFF_FFFF } else { v.to_u64() }
-                                        } else {
-                                            st.rax_known = false
+                if st.rax_known || insn.op == .Mov || insn.op == .Xor {
+                    if insn.op == .Mov {
+                        match insn.ops[0] {
+                            .Reg(rd) => {
+                                if rd.code() == 0 {
+                                    let w = insn.prefix.op_size
+                                    match insn.ops[1] {
+                                        .Imm(v) => {
+                                            if w == 4 || w == 8 {
+                                                st.rax_known = true
+                                                st.rax_val = if w == 4 { v.to_u64() & 0xFFFF_FFFF } else { v.to_u64() }
+                                            } else {
+                                                st.rax_known = false
+                                            }
                                         }
+                                        _ => { st.rax_known = false }
                                     }
-                                    _ => { st.rax_known = false }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
-                    }
-                } else if insn.op == .Xor {
-                    match insn.ops[0] {
-                        .Reg(rd) => {
-                            if rd.code() == 0 {
-                                match insn.ops[1] {
-                                    .Reg(rs) => {
-                                        if rs.code() == 0 && (insn.prefix.op_size == 4 || insn.prefix.op_size == 8) {
-                                            st.rax_known = true
-                                            st.rax_val = 0
-                                        } else {
-                                            st.rax_known = false
+                    } else if insn.op == .Xor {
+                        match insn.ops[0] {
+                            .Reg(rd) => {
+                                if rd.code() == 0 {
+                                    match insn.ops[1] {
+                                        .Reg(rs) => {
+                                            if rs.code() == 0 && (insn.prefix.op_size == 4 || insn.prefix.op_size == 8) {
+                                                st.rax_known = true
+                                                st.rax_val = 0
+                                            } else {
+                                                st.rax_known = false
+                                            }
                                         }
+                                        _ => { st.rax_known = false }
                                     }
-                                    _ => { st.rax_known = false }
                                 }
                             }
+                            _ => { st.rax_known = false }
                         }
-                        _ => { st.rax_known = false }
+                    } else {
+                        let reads_only = match insn.op {
+                            .Cmp | .Test | .Nop | .Endbr64 | .Pause | .Jcc | .Jmp | .Call | .Ret
+                            | .Push | .Syscall => true
+                            _ => false
+                        }
+                        if !reads_only { st.rax_known = false }
                     }
-                } else {
-                    let reads_only = match insn.op {
-                        .Cmp | .Test | .Nop | .Endbr64 | .Pause | .Jcc | .Jmp | .Call | .Ret
-                        | .Push | .Syscall => true
-                        _ => false
-                    }
-                    if !reads_only { st.rax_known = false }
                 }
                 if insn.op == .Syscall && !st.terminated {
                     st.gpr_dirty = 0xFFFF
@@ -633,7 +928,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     if is_comi {
                         st.nzcv_valid = true
                         st.cf_pos = false
-                    } else {
+                    } else if st.nzcv_valid || st.cf_pos {
                         let preserves = match insn.op {
                             .Mov | .Movzx | .Movsx | .Movsxd | .Lea | .Push | .Pop | .Jmp | .Jcc
                             | .Call | .Ret | .Nop | .Endbr64 | .Pause | .Xchg | .Jrcxz | .Jecxz

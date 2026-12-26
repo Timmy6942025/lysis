@@ -319,7 +319,7 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
 }
 
 pub fn translate_control(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) -> bool {
-    if b.remaining() < 512 {
+    if b.len > 3584 {
         return false
     }
     let x4 = sp_reg()

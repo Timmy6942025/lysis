@@ -1407,7 +1407,7 @@ pub fn translate_x87(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf) -> bool {
 
 pub fn translate_x87_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, tso: bool) -> bool {
     if !supported(insn.op) { return false }
-    if b.remaining() < 1500 { return false }
+    if b.len > 2596 { return false }
     let nc = false
     let nd = false
     let nf = false
