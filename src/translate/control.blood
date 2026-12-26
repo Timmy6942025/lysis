@@ -290,22 +290,20 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
     let x4 = rx(4)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), fall)
     lysis.emit.arm64.str_x_pre(mut b, rx(16), x4, -8)
-    let i: u64 = 0
-    while i < 16 {
-        lysis.emit.arm64.stp_x(mut b, rx(i), rx(i + 1), x28, (i * 8).to_i64())
-        i += 2
-    }
+    // The block loop already flushed dirty GPRs to Cpu before the call; only the
+    // pushed RSP changed after that flush, so sync word 4 for stack arguments.
+    lysis.emit.arm64.str_x(mut b, x4, x28, lysis.runtime.W_RSP * 8)
     lysis.emit.arm64.mrs_nzcv(mut b, x19)
     lysis.emit.arm64.mov_reg_x(mut b, x20, rx(30))
     if st.vec_touched {
-        lysis.translate.sse.emit_v_epilogue(mut b)
+        lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF_FFFF, st.vec_mask >> 32)
     }
     lysis.emit.arm64.mov_reg_x(mut b, rx(0), x28)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), arm)
     lysis.emit.arm64.blr(mut b, rx(16))
     lysis.emit.arm64.mov_reg_x(mut b, rx(30), x20)
     if st.vec_needed {
-        lysis.translate.sse.emit_v_prologue(mut b)
+        lysis.translate.sse.emit_v_prologue_mask(mut b, st.vec_mask & 0xFFFF_FFFF, st.vec_mask >> 32)
     }
     let i: u64 = 0
     while i < 16 {
@@ -314,8 +312,9 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
     }
     lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
     lysis.emit.arm64.msr_nzcv(mut b, x19)
+    // After the reload every GPR matches Cpu except RSP (popped back above Cpu word 4).
+    st.gpr_dirty = 1u64 << 4
     let _ = rel
-    let _ = st
     true
 }
 

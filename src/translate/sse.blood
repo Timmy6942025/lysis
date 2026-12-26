@@ -635,13 +635,13 @@ priv fn simple_ea_impl(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, r
                 none
             }
         } else {
+            if !aligned && d > 4095 { return none }
             let base = lysis.isa.x86.XReg.code(m.base)
             let idx = lysis.isa.x86.XReg.code(m.index)
             lysis.emit.arm64.add_reg_lsl_x(mut b, rx(16), rx(base), rx(idx), m.scale.to_u64())
             if aligned {
                 SimpleEa { ok: true, rn: 16, off: d.to_u64() }
             } else {
-                if d > 4095 { return none }
                 if d > 0 {
                     lysis.emit.arm64.add_imm_x(mut b, rx(17), rx(16), d.to_u64())
                 } else {
@@ -837,14 +837,24 @@ priv fn src_reg(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.isa.x86.O
         .Xmm(r) => { let v: u64 = r; half_reg(v, half) }
         .Ymm(r) => { let v: u64 = r; half_reg(v, half) }
         .Mem(m) => {
-            ea16(mut b, n, m)
-            let off = mem_base_off + half * 16
-            if kind == 0 {
-                e_ldr_q(mut b, scratch, 16, off)
-            } else if kind == 1 {
-                e_ldr_d(mut b, scratch, 16, off)
+            let step: u64 = if kind == 0 { 16 } else if kind == 1 { 8 } else { 4 }
+            let max_off: u64 = if kind == 0 { 65520 } else if kind == 1 { 32760 } else { 16380 }
+            let extra = mem_base_off + half * 16
+            let ea = simple_ea_impl(mut b, m, 0, step, max_off)
+            let fit = ea.ok && ea.off + extra <= max_off
+            let rn: u64 = if fit {
+                ea.rn
             } else {
-                e_ldr_s(mut b, scratch, 16, off)
+                ea16(mut b, n, m)
+                16
+            }
+            let off: u64 = if fit { ea.off + extra } else { extra }
+            if kind == 0 {
+                e_ldr_q(mut b, scratch, rn, off)
+            } else if kind == 1 {
+                e_ldr_d(mut b, scratch, rn, off)
+            } else {
+                e_ldr_s(mut b, scratch, rn, off)
             }
             scratch
         }
@@ -1600,8 +1610,15 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
             let d: u64 = r
             match n.ops[1] {
                 .Mem(m) => {
-                    ea16(mut b, n, m)
-                    if dbl { e_ldr_d(mut b, d, 16, 0) } else { e_ldr_s(mut b, d, 16, 0) }
+                    let step: u64 = if dbl { 8 } else { 4 }
+                    let max_off: u64 = if dbl { 32760 } else { 16380 }
+                    let ea = simple_ea_impl(mut b, m, 0, step, max_off)
+                    if ea.ok {
+                        if dbl { e_ldr_d(mut b, d, ea.rn, ea.off) } else { e_ldr_s(mut b, d, ea.rn, ea.off) }
+                    } else {
+                        ea16(mut b, n, m)
+                        if dbl { e_ldr_d(mut b, d, 16, 0) } else { e_ldr_s(mut b, d, 16, 0) }
+                    }
                     vex_zero_upper(mut b, d, is_vex, false)
                     true
                 }
@@ -1632,8 +1649,15 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
             match n.ops[1] {
                 .Xmm(r2) => {
                     let s: u64 = r2
-                    ea16(mut b, n, m)
-                    if dbl { e_str_d(mut b, s, 16, 0) } else { e_str_s(mut b, s, 16, 0) }
+                    let step: u64 = if dbl { 8 } else { 4 }
+                    let max_off: u64 = if dbl { 32760 } else { 16380 }
+                    let ea = simple_ea_impl(mut b, m, 0, step, max_off)
+                    if ea.ok {
+                        if dbl { e_str_d(mut b, s, ea.rn, ea.off) } else { e_str_s(mut b, s, ea.rn, ea.off) }
+                    } else {
+                        ea16(mut b, n, m)
+                        if dbl { e_str_d(mut b, s, 16, 0) } else { e_str_s(mut b, s, 16, 0) }
+                    }
                     true
                 }
                 _ => false
