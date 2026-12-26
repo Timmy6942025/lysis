@@ -3371,9 +3371,28 @@ priv fn base_fold_plan(mut cfg: lysis.opt.ir.Cfg, skip_blocks: u64) -> BaseFold 
         let folded = false
         if cnt >= 2 {
             {
+                let bases = 0u64
+                let jb: u64 = 0
+                while jb < cnt - 1 {
+                    let ib = cfg.blocks[bi].insns[jb].insn
+                    let kb: u64 = 0
+                    while kb < ib.nops.to_u64() {
+                        match ib.ops[kb] {
+                            .Mem(m) => {
+                                if m.has_base && !m.has_index && !m.rip_rel && !m.vsib
+                                    && lysis.isa.x86.Segment.code(m.seg) == 0 && m.disp < 0 {
+                                    bases |= 1u64 << lysis.isa.x86.XReg.code(m.base)
+                                }
+                            }
+                            _ => {}
+                        }
+                        kb += 1
+                    }
+                    jb += 1
+                }
                 let b: u64 = 0
                 while b < 16 && !folded {
-                    if b != 4 {
+                    if ((bases >> b) & 1) != 0 && b != 4 {
                         if true {
 
                             let n: u64 = 0
