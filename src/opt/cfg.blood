@@ -398,8 +398,17 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         used[pick] = true
         done_n += 1
         let s = pick_s
-        let b = lysis.opt.ir.BlockIr.blank()
-        b.guest_rip = s
+        let bi0 = out.nblocks
+        out.blocks[bi0].guest_rip = s
+        out.blocks[bi0].count = 0
+        out.blocks[bi0].succ[0] = lysis.opt.ir.NO_BLOCK
+        out.blocks[bi0].succ[1] = lysis.opt.ir.NO_BLOCK
+        out.blocks[bi0].nsucc = 0
+        out.blocks[bi0].end = .Fallthrough
+        out.blocks[bi0].target_rip = 0
+        out.blocks[bi0].fall_rip = 0
+        out.blocks[bi0].in_loop = false
+        out.blocks[bi0].is_header = false
         let o = s - start_rip
         let n: u64 = 0
         let done = false
@@ -414,7 +423,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                     if insn.len == 0 {
                         return false
                     }
-                    b.insns[n] = lysis.opt.ir.IrInsn.from(insn)
+                    out.blocks[bi0].insns[n] = lysis.opt.ir.IrInsn.from(insn)
                     n += 1
                     o += insn.len.to_u64()
                     let next = cur + insn.len.to_u64()
@@ -422,40 +431,40 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                         .Jmp => {
                             match insn.ops[0] {
                                 .Rel(rel) => {
-                                    b.target_rip = (next.to_i64() + rel).to_u64()
-                                    b.end = .Jump(b.target_rip)
-                                    add_fn_start(mut starts, mut ns, b.target_rip, start_rip, end_rip)
+                                    out.blocks[bi0].target_rip = (next.to_i64() + rel).to_u64()
+                                    out.blocks[bi0].end = .Jump(out.blocks[bi0].target_rip)
+                                    add_fn_start(mut starts, mut ns, out.blocks[bi0].target_rip, start_rip, end_rip)
                                 }
                                 _ => { return false }
                             }
-                            b.nsucc = 1
+                            out.blocks[bi0].nsucc = 1
                             done = true
                         }
                         .Jcc => {
-                            b.fall_rip = next
+                            out.blocks[bi0].fall_rip = next
                             match insn.ops[0] {
                                 .Rel(rel) => {
-                                    b.target_rip = (next.to_i64() + rel).to_u64()
-                                    b.end = .Branch(b.target_rip, b.fall_rip)
-                                    add_fn_start(mut starts, mut ns, b.target_rip, start_rip, end_rip)
-                                    add_fn_start(mut starts, mut ns, b.fall_rip, start_rip, end_rip)
+                                    out.blocks[bi0].target_rip = (next.to_i64() + rel).to_u64()
+                                    out.blocks[bi0].end = .Branch(out.blocks[bi0].target_rip, out.blocks[bi0].fall_rip)
+                                    add_fn_start(mut starts, mut ns, out.blocks[bi0].target_rip, start_rip, end_rip)
+                                    add_fn_start(mut starts, mut ns, out.blocks[bi0].fall_rip, start_rip, end_rip)
                                 }
                                 _ => { return false }
                             }
-                            b.nsucc = 2
+                            out.blocks[bi0].nsucc = 2
                             done = true
                         }
                         .Call => {
                             match insn.ops[0] {
                                 .Rel(rel) => {
-                                    b.target_rip = (next.to_i64() + rel).to_u64()
-                                    b.end = .Call(b.target_rip, next)
-                                    if b.target_rip == start_rip {
-                                        b.fall_rip = next
-                                        b.nsucc = 1
+                                    out.blocks[bi0].target_rip = (next.to_i64() + rel).to_u64()
+                                    out.blocks[bi0].end = .Call(out.blocks[bi0].target_rip, next)
+                                    if out.blocks[bi0].target_rip == start_rip {
+                                        out.blocks[bi0].fall_rip = next
+                                        out.blocks[bi0].nsucc = 1
                                         add_fn_start(mut starts, mut ns, next, start_rip, end_rip)
                                     } else {
-                                        b.nsucc = 0
+                                        out.blocks[bi0].nsucc = 0
                                     }
                                 }
                                 _ => { return false }
@@ -463,18 +472,18 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
                             done = true
                         }
                         .Ret => {
-                            b.end = .Ret
-                            b.nsucc = 0
+                            out.blocks[bi0].end = .Ret
+                            out.blocks[bi0].nsucc = 0
                             done = true
                         }
                         .Hlt => {
-                            b.end = .Halt
-                            b.nsucc = 0
+                            out.blocks[bi0].end = .Halt
+                            out.blocks[bi0].nsucc = 0
                             done = true
                         }
                         .Syscall => {
-                            b.end = .Halt
-                            b.nsucc = 0
+                            out.blocks[bi0].end = .Halt
+                            out.blocks[bi0].nsucc = 0
                             done = true
                         }
                         _ => {}
@@ -486,8 +495,7 @@ pub fn build_fn(code: [u8], start_rip: u64, mut out: lysis.opt.ir.Cfg) -> bool {
         if n == 0 {
             return false
         }
-        b.count = n
-        out.blocks[out.nblocks] = b
+        out.blocks[bi0].count = n
         out.nblocks += 1
     }
     // Order blocks by guest address so fallthrough paths stay adjacent in emitted code.

@@ -191,6 +191,33 @@ priv fn reads_gpr(i: lysis.ir.Insn, r: u64) -> bool {
     false
 }
 
+/// Bitmask of all GPRs read by this instruction (operands and implicit reads).
+priv fn reads_gpr_mask(i: lysis.ir.Insn) -> u64 {
+    let mask = implicit_reads(i)
+    let n = i.nops.to_u64()
+    let start: u64 = if i.op is .Mov || i.op is .Movzx || i.op is .Movsx || i.op is .Movsxd || i.op is .Lea {
+        match i.ops[0] {
+            .Reg(_) => 1
+            _ => 0
+        }
+    } else {
+        0
+    }
+    let k = start
+    while k < n {
+        match i.ops[k] {
+            .Reg(rr) => { mask |= 1u64 << lysis.isa.x86.XReg.code(rr) }
+            .Mem(m) => {
+                if m.has_base { mask |= 1u64 << lysis.isa.x86.XReg.code(m.base) }
+                if m.has_index { mask |= 1u64 << lysis.isa.x86.XReg.code(m.index) }
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    mask
+}
+
 /// Replace every read occurrence of GPR `from` with GPR `to` in `i`.
 priv fn subst_reads(mut i: lysis.ir.Insn, from: u64, to: u64) -> bool {
     let .Some(tr) = lysis.isa.x86.XReg.from_code(to) else { return false }
@@ -386,7 +413,7 @@ priv fn eval_cmp_cc(cc: lysis.isa.x86.CondCode, a: u64, b: u64, w: u8) -> bool {
 pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
     let b: u64 = 0
     while b < cfg.nblocks {
-        let known: [bool; 16] = [false; 16]
+        let known_mask = 0u64
         let vals: [u64; 16] = [0; 16]
         let prev: [u64; 16] = [0; 16]
         let cnt = cfg.blocks[b].count
@@ -403,7 +430,7 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                     .Imm(v) => {
                         if lysis.opt.ir.op_reg(cfg.blocks[b].insns[i].insn.ops[0]) is .Some(rd) {
                             if w == 4 || w == 8 {
-                                known[rd] = true
+                                known_mask |= 1u64 << rd
                                 vals[rd] = mask_width(v.to_u64(), w)
                                 prev[rd] = i + 1
                             }
@@ -411,14 +438,9 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                     }
                     _ => {
                         if dest_reg(cfg.blocks[b].insns[i].insn) is .Some(rd) {
-                            known[rd] = false
+                            known_mask &= ~(1u64 << rd)
                         }
-                        let iw = implicit_writes(cfg.blocks[b].insns[i].insn)
-                        let rw: u64 = 0
-                        while rw < 16 {
-                            if ((iw >> rw) & 1) != 0 { known[rw] = false }
-                            rw += 1
-                        }
+                        known_mask &= ~implicit_writes(cfg.blocks[b].insns[i].insn)
                     }
                 }
                 i += 1
@@ -428,7 +450,7 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                 if lysis.opt.ir.op_reg(cfg.blocks[b].insns[i].insn.ops[0]) is .Some(rd) {
                     match cfg.blocks[b].insns[i].insn.ops[1] {
                         .Imm(v) => {
-                            if known[rd] && cfg.blocks[b].insns[i].flags_dead {
+                            if ((known_mask >> rd) & 1) != 0 && cfg.blocks[b].insns[i].flags_dead {
                                 let folded = mask_width(alu_const(op, vals[rd], v.to_u64()), w)
                                 cfg.blocks[b].insns[i].insn.op = .Mov
                                 cfg.blocks[b].insns[i].insn.ops[1] = .Imm(folded.to_i64())
@@ -444,11 +466,11 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                                 }
                                 prev[rd] = i + 1
                             } else {
-                                known[rd] = false
+                                known_mask &= ~(1u64 << rd)
                             }
                         }
                         _ => {
-                            known[rd] = false
+                            known_mask &= ~(1u64 << rd)
                         }
                     }
                 }
@@ -463,7 +485,7 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                 match m {
                     .Reg(r) => {
                         let rc = lysis.isa.x86.XReg.code(r)
-                        if known[rc] {
+                        if ((known_mask >> rc) & 1) != 0 {
                             lhs_known = true
                             lhs_val = vals[rc]
                         }
@@ -496,27 +518,14 @@ pub fn const_fold(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                 continue
             }
             if dest_reg(cfg.blocks[b].insns[i].insn) is .Some(rd) {
-                known[rd] = false
+                known_mask &= ~(1u64 << rd)
             }
-            let iw2 = implicit_writes(cfg.blocks[b].insns[i].insn)
-            let rw2: u64 = 0
-            while rw2 < 16 {
-                if ((iw2 >> rw2) & 1) != 0 { known[rw2] = false }
-                rw2 += 1
-            }
+            known_mask &= ~implicit_writes(cfg.blocks[b].insns[i].insn)
             if op_accesses_mem(op, cfg.blocks[b].insns[i].insn) {
-                let k: u64 = 0
-                while k < 16 {
-                    known[k] = false
-                    k += 1
-                }
+                known_mask = 0
             }
             if op is .Call || op is .Ret {
-                let k: u64 = 0
-                while k < 16 {
-                    known[k] = false
-                    k += 1
-                }
+                known_mask = 0
             }
             i += 1
         }
@@ -739,27 +748,13 @@ priv fn compute_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
         while i < cnt {
             if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i].hoisted {
                 let ins = cfg.blocks[b].insns[i].insn
-                let r: u64 = 0
-                while r < 16 {
-                    if reads_gpr(ins, r) {
-                        if ((defn[b] >> r) & 1) == 0 { use[b] |= (1 << r) }
-                    }
-                    r += 1
-                }
+                let rm = reads_gpr_mask(ins)
+                use[b] |= rm & ~defn[b]
                 match dest_reg(ins) {
                     .Some(d) => { defn[b] |= (1 << d) }
                     .None => {}
                 }
-                let iw = implicit_writes(ins)
-                let ir = implicit_reads(ins)
-                let r2: u64 = 0
-                while r2 < 16 {
-                    if ((ir >> r2) & 1) != 0 {
-                        if ((defn[b] >> r2) & 1) == 0 { use[b] |= (1 << r2) }
-                    }
-                    if ((iw >> r2) & 1) != 0 { defn[b] |= (1 << r2) }
-                    r2 += 1
-                }
+                defn[b] |= implicit_writes(ins)
             }
             i += 1
         }
@@ -916,7 +911,7 @@ pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
         return stats
     }
     let writes: [u64; 16] = [0; 16]
-    let reads: [u64; 16] = [0; 16]
+    let block_reads: [u64; 96] = [0; 96]
     let mem_write = false
     let b: u64 = 0
     while b < cfg.nblocks {
@@ -937,13 +932,7 @@ pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
                 if ((iw >> rw) & 1) != 0 { writes[rw] += 1 }
                 rw += 1
             }
-            let r: u64 = 0
-            while r < 16 {
-                if reads_gpr(ins, r) {
-                    reads[r] += 1
-                }
-                r += 1
-            }
+            block_reads[b] |= reads_gpr_mask(ins)
             if op_writes_mem(ins.op, ins) {
                 mem_write = true
             }
@@ -1021,17 +1010,8 @@ pub fn licm(mut cfg: lysis.opt.ir.Cfg, mut stats: OptStats) -> OptStats {
             }
             let ob: u64 = 0
             while ob < cfg.nblocks {
-                if ob != h {
-                    let oi: u64 = 0
-                    let ocount = cfg.blocks[ob].count
-                    while oi < ocount {
-                        if !cfg.blocks[ob].insns[oi].removed && !cfg.blocks[ob].insns[oi].hoisted {
-                            if reads_gpr(cfg.blocks[ob].insns[oi].insn, dv) {
-                                earlier_read = true
-                            }
-                        }
-                        oi += 1
-                    }
+                if ob != h && ((block_reads[ob] >> dv) & 1) != 0 {
+                    earlier_read = true
                 }
                 ob += 1
             }
@@ -1417,6 +1397,52 @@ priv fn mark_zero_src(mut cfg: lysis.opt.ir.Cfg) -> u64 {
 
 pub fn fuse_shift_logic(mut cfg: lysis.opt.ir.Cfg) -> OptStats {
     let stats = OptStats.zero()
+    let any = false
+    let ab: u64 = 0
+    while ab < cfg.nblocks && !any {
+        let ac = cfg.blocks[ab].count
+        let sh4 = 0u64
+        let sh8 = 0u64
+        let ai: u64 = 0
+        while ai < ac && !any {
+            let al = cfg.blocks[ab].insns[ai]
+            if !al.removed && !al.hoisted {
+                let sz = al.insn.prefix.op_size
+                let is_shift = al.insn.nops >= 2 && al.insn.nops <= 3
+                    && (al.insn.op is .Shl || al.insn.op is .Shr || al.insn.op is .Sar || al.insn.op is .Ror || al.insn.op is .Rol)
+                if is_shift && (sz == 4 || sz == 8) {
+                    match al.insn.ops[0] {
+                        .Reg(sr) => {
+                            if sz == 4 { sh4 |= 1u64 << lysis.isa.x86.XReg.code(sr) }
+                            else { sh8 |= 1u64 << lysis.isa.x86.XReg.code(sr) }
+                        }
+                        _ => {}
+                    }
+                }
+                if ai >= 1 && al.sh_kind == 0
+                    && (al.insn.op is .Xor || al.insn.op is .Or || al.insn.op is .And)
+                    && al.insn.nops == 2 && (sz == 4 || sz == 8) {
+                    match al.insn.ops[0] {
+                        .Reg(ld) => {
+                            let sm = if sz == 4 { sh4 } else { sh8 }
+                            if ((sm >> lysis.isa.x86.XReg.code(ld)) & 1) != 0 {
+                                match al.insn.ops[1] {
+                                    .Reg(lr) => {
+                                        if ((sm >> lysis.isa.x86.XReg.code(lr)) & 1) != 0 { any = true }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ai += 1
+        }
+        ab += 1
+    }
+    if !any { return stats }
     let live_out = compute_live_out(cfg)
     let b: u64 = 0
     while b < cfg.nblocks {
@@ -1619,11 +1645,19 @@ pub fn compute_xmm_live_out(cfg: lysis.opt.ir.Cfg) -> [u64; 96] {
         while i < cnt {
             if !cfg.blocks[b].insns[i].removed && !cfg.blocks[b].insns[i].hoisted {
                 let n = cfg.blocks[b].insns[i].insn
-                let r: u64 = 0
-                while r < 16 {
-                    if xmm_uses(n, r) && ((defn[b] >> r) & 1) == 0 { use[b] |= 1u64 << r }
-                    if xmm_defs(n, r) { defn[b] |= 1u64 << r }
-                    r += 1
+                let total = n.nops.to_u64()
+                if total >= 1 {
+                    let um = 0u64
+                    let k0: u64 = if xmm_pure_write(n.op) { 1 } else { 0 }
+                    let k = k0
+                    while k < total {
+                        let u = xmm_of(n.ops[k])
+                        if u < 16 { um |= 1u64 << u }
+                        k += 1
+                    }
+                    use[b] |= um & ~defn[b]
+                    let d = xmm_of(n.ops[0])
+                    if d < 16 { defn[b] |= 1u64 << d }
                 }
             }
             i += 1
