@@ -5755,11 +5755,7 @@ let cpool = build_pool(cfg, 6)
         if bfold.has_any {
             lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
         }
-        for i in 0..16 {
-            if ((gmask >> i) & 1) != 0 {
-                lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
-            }
-        }
+        emit_gpr_stores(mut buf, gmask)
         lysis.emit.arm64.mrs_nzcv(mut buf, x17)
         lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
         lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
@@ -5793,11 +5789,7 @@ let cpool = build_pool(cfg, 6)
     if bfold.has_any {
         lysis.emit.arm64.ldr_x_post(mut buf, rx(29), lysis.isa.arm64.sp(), 16)
     }
-    for i in 0..16 {
-        if ((gmask >> i) & 1) != 0 {
-            lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
-        }
-    }
+    emit_gpr_stores(mut buf, gmask)
     lysis.emit.arm64.mrs_nzcv(mut buf, x17)
     lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
@@ -6254,6 +6246,21 @@ pub fn compile_fn(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut
 /// the runtime's function-tier promotion for straight-line functions.
 pub fn compile_fn_acyclic(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, tso: bool) -> CompileInfo {
     compile_fn_mode(code, rip, shadow_base, shadow_limit, mut buf, tso, true)
+}
+
+priv fn emit_gpr_stores(mut buf: lysis.emit.CodeBuf, mask: u64) {
+    let i: u64 = 0
+    while i < 16 {
+        if ((mask >> i) & 1) != 0 {
+            if i + 1 < 16 && ((mask >> (i + 1)) & 1) != 0 {
+                lysis.emit.arm64.stp_x(mut buf, rx(i), rx(i + 1), rx(28), (i * 8).to_i64())
+                i += 2
+                continue
+            }
+            lysis.emit.arm64.str_x(mut buf, rx(i), rx(28), i * 8)
+        }
+        i += 1
+    }
 }
 
 pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64, mut buf: lysis.emit.CodeBuf, tso: bool, allow_acyclic: bool) -> CompileInfo {
@@ -7083,11 +7090,7 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
         let vm = cfg_v_write_mask(cfg)
         lysis.translate.sse.emit_v_epilogue_mask(mut buf, vm & 0xFFFF_FFFF, vm >> 32)
     }
-    for i in 0..16 {
-        if ((gmask >> i) & 1) != 0 {
-            lysis.emit.arm64.str_x(mut buf, rx(i), x28, i * 8)
-        }
-    }
+    emit_gpr_stores(mut buf, gmask)
     lysis.emit.arm64.mrs_nzcv(mut buf, x17)
     lysis.emit.arm64.str_x(mut buf, x17, x28, lysis.runtime.OFF_NZCV)
     lysis.emit.arm64.str_x(mut buf, x16, x28, lysis.runtime.OFF_RIP)
