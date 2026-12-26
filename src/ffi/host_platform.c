@@ -46,22 +46,53 @@
 
 #define LYSIS_MAP_FAILED ((uint64_t)-1)
 
+#define LYSIS_UNALIGN_ARENA_MAX 64
+#define LYSIS_UNALIGN_ARENA_BYTES (64u * 1024u)
+
+typedef struct {
+    uint32_t state; // 0 empty, 1 claiming, 2 ready
+    uint64_t base;
+    uint64_t len;
+    uint64_t next;  // atomic byte offset
+} LysisUnalignArena;
+
+static LysisUnalignArena g_unalign_arenas[LYSIS_UNALIGN_ARENA_MAX];
+
+LYSIS_ARM64_BASELINE static void lysis_unalign_register_arena(uint64_t base, uint64_t len) {
+    for (int i = 0; i < LYSIS_UNALIGN_ARENA_MAX; i++) {
+        uint32_t expected = 0;
+        if (__atomic_compare_exchange_n(&g_unalign_arenas[i].state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            g_unalign_arenas[i].base = base;
+            g_unalign_arenas[i].len = len;
+            __atomic_store_n(&g_unalign_arenas[i].next, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_unalign_arenas[i].state, 2, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+}
+
 uint64_t lysis_host_jit_alloc(uint64_t len) {
+    uint64_t total = len + LYSIS_UNALIGN_ARENA_BYTES;
 #ifdef _WIN32
-    void *p = VirtualAlloc(NULL, (SIZE_T)len, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    return p ? (uint64_t)(uintptr_t)p : LYSIS_MAP_FAILED;
+    void *p = VirtualAlloc(NULL, (SIZE_T)total, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!p) return LYSIS_MAP_FAILED;
+    lysis_unalign_register_arena((uint64_t)(uintptr_t)p + len, LYSIS_UNALIGN_ARENA_BYTES);
+    return (uint64_t)(uintptr_t)p;
 #elif defined(__APPLE__)
-    void *p = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE | PROT_EXEC,
+    void *p = mmap(NULL, (size_t)total, PROT_READ | PROT_WRITE | PROT_EXEC,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
-    return p == MAP_FAILED ? LYSIS_MAP_FAILED : (uint64_t)(uintptr_t)p;
+    if (p == MAP_FAILED) return LYSIS_MAP_FAILED;
+    lysis_unalign_register_arena((uint64_t)(uintptr_t)p + len, LYSIS_UNALIGN_ARENA_BYTES);
+    return (uint64_t)(uintptr_t)p;
 #else
-    void *p = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE | PROT_EXEC,
+    void *p = mmap(NULL, (size_t)total, PROT_READ | PROT_WRITE | PROT_EXEC,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) {
-        p = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE,
+        p = mmap(NULL, (size_t)total, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return LYSIS_MAP_FAILED;
     }
+    lysis_unalign_register_arena((uint64_t)(uintptr_t)p + len, LYSIS_UNALIGN_ARENA_BYTES);
     return (uint64_t)(uintptr_t)p;
 #endif
 }
@@ -232,8 +263,6 @@ int32_t lysis_host_has_sha2(void) {
 
 #define LYSIS_UNALIGN_TABLE_CAP 8192u
 #define LYSIS_UNALIGN_TABLE_MASK (LYSIS_UNALIGN_TABLE_CAP - 1u)
-#define LYSIS_UNALIGN_ARENA_MAX 4
-#define LYSIS_UNALIGN_ARENA_BYTES (64u * 1024u)
 #define LYSIS_UNALIGN_STUB_BYTES 12u
 #define LYSIS_BRANCH_MARGIN 0x07FF0000LL
 
@@ -244,15 +273,7 @@ typedef struct {
     uint32_t pad;
 } LysisUnalignEntry;
 
-typedef struct {
-    uint32_t state; // 0 empty, 1 claiming, 2 ready
-    uint64_t base;
-    uint64_t len;
-    uint64_t next;  // atomic byte offset
-} LysisUnalignArena;
-
 static LysisUnalignEntry g_unalign_table[LYSIS_UNALIGN_TABLE_CAP];
-static LysisUnalignArena g_unalign_arenas[LYSIS_UNALIGN_ARENA_MAX];
 static uint64_t g_unalign_faults;
 static uint64_t g_unalign_stubs;
 static uint64_t g_unalign_direct;
@@ -451,6 +472,7 @@ LYSIS_ARM64_BASELINE static uint64_t lysis_unalign_lookup_or_install(uint64_t pc
                     __atomic_store_n(&g_unalign_table[i].key, pc | 2ULL, __ATOMIC_RELEASE);
                     return new_stub;
                 }
+                __atomic_store_n(&g_unalign_table[i].key, 0, __ATOMIC_RELEASE);
                 return 0;
             }
             return 0;
@@ -471,6 +493,7 @@ LYSIS_ARM64_BASELINE static uint64_t lysis_unalign_lookup_or_install(uint64_t pc
                     __atomic_store_n(&g_unalign_table[i].key, pc | 2ULL, __ATOMIC_RELEASE);
                     return new_stub;
                 }
+                __atomic_store_n(&g_unalign_table[i].key, 0, __ATOMIC_RELEASE);
                 return 0;
             }
             key = __atomic_load_n(&g_unalign_table[i].key, __ATOMIC_ACQUIRE);
