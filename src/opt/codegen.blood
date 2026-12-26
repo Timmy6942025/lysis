@@ -4539,6 +4539,9 @@ priv fn match3_apply(mut cfg: lysis.opt.ir.Cfg, m3: Match3) {
 priv struct Matmul2 {
     ok: bool
     blk_mask: u64
+    peel_mask: u64
+    entry2: u64
+    peel_at: [u64; 96]
     a_base: u64
     a_idx: u64
     a_scale: u64
@@ -4553,7 +4556,7 @@ priv struct Matmul2 {
 
 priv fn m2_empty() -> Matmul2 {
     Matmul2 {
-        ok: false, blk_mask: 0,
+        ok: false, blk_mask: 0, peel_mask: 0, entry2: 0, peel_at: [0; 96],
         a_base: 64, a_idx: 64, a_scale: 0, b_base: 64, bound: 0,
         step_idx: 0, step_b: 0, acc0: 64, acc1: 64, bt: [99; 8]
     }
@@ -4587,14 +4590,20 @@ priv fn m2_tag_of_disp(d: i64) -> u64 {
 /// Each half of the vector build becomes two 2-lane `mla.2s` accumulators,
 /// fed by direct lane loads instead of 6 zip1 shuffles.
 priv fn m2_match_block(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64) -> Matmul2 {
+    m2_match_block_from(cfg, xlive, b, 0, true)
+}
+
+priv fn m2_match_block_from(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64, from: u64, loop_chk: bool) -> Matmul2 {
     let out = m2_empty()
     if b >= cfg.nblocks { return out }
     let cnt = cfg.blocks[b].count
     if cnt < 8 { return out }
-    let term = cfg.blocks[b].insns[cnt - 1].insn
-    if term.op != .Jcc { return out }
-    if term_target(term) != cfg.blocks[b].guest_rip { return out }
-    if ((xlive[b] >> 4) & 0xF) != 0 { return out }
+    if loop_chk {
+        let term = cfg.blocks[b].insns[cnt - 1].insn
+        if term.op != .Jcc { return out }
+        if term_target(term) != cfg.blocks[b].guest_rip { return out }
+        if ((xlive[b] >> 4) & 0xF) != 0 { return out }
+    }
     let a_base: u64 = 64
     let a_idx: u64 = 64
     let a_scale: u64 = 0
@@ -4621,7 +4630,7 @@ priv fn m2_match_block(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64) -> Matmu
     let pend = false
     let pend_dst: u64 = 64
     let pend_a: u64 = 64
-    let i: u64 = 0
+    let i: u64 = from
     while i < cnt - 1 {
         let e = cfg.blocks[b].insns[i]
         if e.removed || e.hoisted { i += 1; continue }
@@ -4818,6 +4827,74 @@ priv fn m2_match_block(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64) -> Matmu
     out
 }
 
+priv fn m2_same(a: Matmul2, b: Matmul2) -> bool {
+    if !a.ok || !b.ok { return false }
+    if a.a_base != b.a_base || a.a_idx != b.a_idx || a.a_scale != b.a_scale { return false }
+    if a.b_base != b.b_base || a.bound != b.bound { return false }
+    if a.step_idx != b.step_idx || a.step_b != b.step_b { return false }
+    if a.acc0 != b.acc0 || a.acc1 != b.acc1 { return false }
+    let k: u64 = 0
+    while k < 8 {
+        if a.bt[k] != b.bt[k] { return false }
+        k += 1
+    }
+    true
+}
+
+priv fn m2_pred_edge(cfg: lysis.opt.ir.Cfg, p: u64, lb: u64, peel_mask: u64) -> bool {
+    if p == lb { return true }
+    if ((peel_mask >> p) & 1) != 0 { return true }
+    false
+}
+
+priv fn m2_all_preds_peel(cfg: lysis.opt.ir.Cfg, lb: u64, peel_mask: u64) -> bool {
+    if lb == 0 { return false }
+    let p: u64 = 0
+    while p < cfg.nblocks {
+        let cnt = cfg.blocks[p].count
+        if cnt > 0 {
+            let last = cfg.blocks[p].insns[cnt - 1].insn
+            if last.op is .Jcc {
+                match find_block(cfg, term_target(last)) {
+                    .Some(k) => if k == lb && !m2_pred_edge(cfg, p, lb, peel_mask) { return false }
+                    .None => {}
+                }
+                let fall = last.rip + last.len.to_u64()
+                match find_block(cfg, fall) {
+                    .Some(k) => if k == lb && !m2_pred_edge(cfg, p, lb, peel_mask) { return false }
+                    .None => {}
+                }
+            } else if last.op is .Jmp {
+                match find_block(cfg, term_target(last)) {
+                    .Some(k) => if k == lb && !m2_pred_edge(cfg, p, lb, peel_mask) { return false }
+                    .None => {}
+                }
+            }
+        }
+        p += 1
+    }
+    true
+}
+
+priv fn m2_peel_start(cfg: lysis.opt.ir.Cfg, xlive: [u64; 96], b: u64, want: Matmul2) -> u64 {
+    let cnt = cfg.blocks[b].count
+    if cnt < 9 { return 9999 }
+    let term = cfg.blocks[b].insns[cnt - 1].insn
+    if term.op != .Jcc { return 9999 }
+    if lysis.isa.x86.CondCode.code(term.cc) != 5 { return 9999 }
+    match find_block(cfg, term_target(term)) {
+        .Some(k) => if k >= cfg.nblocks || ((want.blk_mask >> k) & 1) == 0 { return 9999 }
+        .None => return 9999
+    }
+    let s: u64 = 0
+    while s < cnt - 1 {
+        let m = m2_match_block_from(cfg, xlive, b, s, false)
+        if m.ok && m2_same(m, want) { return s }
+        s += 1
+    }
+    9999
+}
+
 priv fn matmul2_plan(cfg: lysis.opt.ir.Cfg) -> Matmul2 {
     let xlive = lysis.opt.pass.compute_xmm_live_out(cfg)
     let out = m2_empty()
@@ -4859,6 +4936,50 @@ priv fn matmul2_plan(cfg: lysis.opt.ir.Cfg) -> Matmul2 {
         b += 1
     }
     if nfound == 0 { return m2_empty() }
+    if !out.ok || out.bound == 0 || out.step_idx == 0 { return m2_empty() }
+    if (out.bound % out.step_idx) != 0 { return m2_empty() }
+    let cand: u64 = 0
+    let pb: u64 = 0
+    while pb < cfg.nblocks {
+        if ((out.blk_mask >> pb) & 1) == 0 {
+            let st = m2_peel_start(cfg, xlive, pb, out)
+            if st != 9999 {
+                cand |= 1u64 << pb
+                out.peel_at[pb] = st
+            }
+        }
+        pb += 1
+    }
+    let e2: u64 = 0
+    let lb: u64 = 0
+    while lb < cfg.nblocks {
+        if ((out.blk_mask >> lb) & 1) != 0 && m2_all_preds_peel(cfg, lb, cand) {
+            e2 |= 1u64 << lb
+        }
+        lb += 1
+    }
+    let pm: u64 = 0
+    let p2: u64 = 0
+    while p2 < cfg.nblocks {
+        if ((cand >> p2) & 1) != 0 {
+            let cnt2 = cfg.blocks[p2].count
+            let t2 = cfg.blocks[p2].insns[cnt2 - 1].insn
+            match find_block(cfg, term_target(t2)) {
+                .Some(k) => if ((e2 >> k) & 1) != 0 { pm |= 1u64 << p2 }
+                .None => {}
+            }
+        }
+        p2 += 1
+    }
+    out.peel_mask = pm
+    out.entry2 = 0
+    let lb2: u64 = 0
+    while lb2 < cfg.nblocks {
+        if ((out.blk_mask >> lb2) & 1) != 0 && m2_all_preds_peel(cfg, lb2, pm) {
+            out.entry2 |= 1u64 << lb2
+        }
+        lb2 += 1
+    }
     out
 }
 
@@ -4912,13 +5033,15 @@ priv fn m2_sub_const(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: 
     }
 }
 
-priv fn emit_m2_body(mut b: lysis.emit.CodeBuf, m2: Matmul2) {
+priv fn emit_m2_body(mut b: lysis.emit.CodeBuf, m2: Matmul2, skip_entry: bool) {
     // Migrate any guest-lane partial sums accumulated by a preheader block's copy
     // of the loop body into private 2-lane accumulators.
-    lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
-    lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(17), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
-    lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
-    lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(19), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
+    if !skip_entry {
+        lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(16), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
+        lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(17), lysis.emit.arm64.vreg(m2.acc0), lysis.emit.arm64.vreg(m2.acc0))
+        lysis.emit.arm64.vzip1(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(18), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
+        lysis.emit.arm64.vzip2(mut b, true, lysis.emit.arm64.VSize.D, lysis.emit.arm64.vreg(19), lysis.emit.arm64.vreg(m2.acc1), lysis.emit.arm64.vreg(m2.acc1))
+    }
     let a_step = m2.step_idx * 4
     let post_a = a_step <= 504 && (a_step & 7) == 0
     // Pre-loop setup, kept off the back-edge: A walks as a post-indexed pointer,
@@ -6461,13 +6584,14 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
         let last = cfg.blocks[bi].insns[cnt - 1].insn
         let has_term = last.op is .Jmp || last.op is .Jcc || last.op is .Call || last.op is .Ret || last.op is .Hlt || last.op is .Syscall
         let m2on = m2.ok && ((m2.blk_mask >> bi) & 1) != 0
+        let peel_on = m2.ok && ((m2.peel_mask >> bi) & 1) != 0
         let body_end0 = if has_term { cnt - 1 } else { cnt }
-        let body_end = if m2on { 0 } else { body_end0 }
+        let body_end = if peel_on { m2.peel_at[bi] } else if m2on { 0 } else { body_end0 }
         let c16: u64 = in_cache[bi] & 0xFFFF_FFFF
         let c17: u64 = in_cache[bi] >> 32
         let cfl: u8 = cf_in[bi]
         if m2on {
-            emit_m2_body(mut buf, m2)
+            emit_m2_body(mut buf, m2, ((m2.entry2 >> bi) & 1) != 0)
             cfl = 0
             c16 = 0
             c17 = 0
@@ -6633,6 +6757,16 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
         if bfold.active[bi] && !bfold_loop {
             if bfold.save_ptr[bi] { lysis.emit.arm64.mov_reg_x(mut buf, rx(bfold.ptr_reg[bi]), rx(29)) }
         }
+        if peel_on {
+            let z16 = lysis.emit.arm64.vreg(16)
+            let z17 = lysis.emit.arm64.vreg(17)
+            let z18 = lysis.emit.arm64.vreg(18)
+            let z19 = lysis.emit.arm64.vreg(19)
+            lysis.emit.arm64.veor(mut buf, true, z16, z16, z16)
+            lysis.emit.arm64.veor(mut buf, true, z17, z17, z17)
+            lysis.emit.arm64.veor(mut buf, true, z18, z18, z18)
+            lysis.emit.arm64.veor(mut buf, true, z19, z19, z19)
+        }
         let term = last
         let handled = true
         match term.op {
@@ -6662,7 +6796,22 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
             }
             .Jcc => {
                 let fall = term.rip + term.len.to_u64()
-                if !m2on {
+                if peel_on {
+                    let t = term_target(term)
+                    match find_block(cfg, t) {
+                        .Some(k) => {
+                            if k != next_ord {
+                                pat_at[pon] = buf.len()
+                                pat_blk[pon] = k
+                                pat_cond[pon] = 255
+                                lysis.emit.arm64.b_here(mut buf, 0)
+                                pon += 1
+                            }
+                        }
+                        .None => { return CompileInfo.fail2(rip, 4, term.rip) }
+                    }
+                }
+                if !m2on && !peel_on {
                     let .Some(cond) = cf_cond_of_x86(lysis.isa.x86.CondCode.code(term.cc), cfl) else {
                         return CompileInfo.fail2(rip, 4, term.rip)
                     }
@@ -6717,21 +6866,23 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
                     lysis.emit.arm64.mov_imm_x(mut buf, rx(ldwn.idx[bi]), ldwn.bound[bi])
                     lysis.emit.arm64.ldr_x(mut buf, rx(lc_reg), x28, lc_reg * 8)
                 }
-                match find_block(cfg, fall) {
-                    .Some(k) => {
-                        if k != next_ord {
-                            pat_at[pon] = buf.len()
-                            pat_blk[pon] = k
-                            pat_cond[pon] = 255
-                            lysis.emit.arm64.b_here(mut buf, 0)
-                            pon += 1
+                if !peel_on {
+                    match find_block(cfg, fall) {
+                        .Some(k) => {
+                            if k != next_ord {
+                                pat_at[pon] = buf.len()
+                                pat_blk[pon] = k
+                                pat_cond[pon] = 255
+                                lysis.emit.arm64.b_here(mut buf, 0)
+                                pon += 1
+                            }
                         }
-                    }
-                    .None => {
-                        lit_n = emit_lit_x(mut buf, x16, fall, mut lit_at, mut lit_val, mut lit_rd, lit_n)
-                        epi_patch[epon] = buf.len()
-                        lysis.emit.arm64.b_here(mut buf, 0)
-                        epon += 1
+                        .None => {
+                            lit_n = emit_lit_x(mut buf, x16, fall, mut lit_at, mut lit_val, mut lit_rd, lit_n)
+                            epi_patch[epon] = buf.len()
+                            lysis.emit.arm64.b_here(mut buf, 0)
+                            epon += 1
+                        }
                     }
                 }
             }
