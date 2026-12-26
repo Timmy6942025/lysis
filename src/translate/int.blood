@@ -1814,18 +1814,20 @@ priv fn bit_scan_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8) -> bo
 // ---------------------------------------------------------------------------
 
 @overflow(wrap)
-priv fn set_cf_bit(mut b: lysis.emit.CodeBuf, bitreg: lysis.isa.arm64.ArmReg) {
-    lysis.emit.arm64.mov_reg_x(mut b, x20(), bitreg)
-    lysis.translate.flags.store_rflags(mut b)
-    lysis.emit.arm64.ldr_x(mut b, x16(), lysis.isa.arm64.r(28), lysis.runtime.OFF_RFLAGS)
-    lysis.emit.arm64.lsr_imm_x(mut b, x16(), x16(), 1)
-    lysis.emit.arm64.lsl_imm_x(mut b, x16(), x16(), 1)
-    lysis.emit.arm64.orr_reg_x(mut b, x16(), x16(), x20())
-    lysis.emit.arm64.str_x(mut b, x16(), lysis.isa.arm64.r(28), lysis.runtime.OFF_RFLAGS)
-    lysis.translate.flags.load_rflags(mut b)
+priv fn set_cf_lazy(mut b: lysis.emit.CodeBuf, bitreg: lysis.isa.arm64.ArmReg, w: u8, mut st: lysis.translate.TrState) {
+    // Kind NONE convention: ARM C = !CF. N/Z/V are architecturally undefined after BT.
+    lysis.emit.arm64.eor_imm_w(mut b, x16(), bitreg, 1)
+    lysis.emit.arm64.cmp_imm_x(mut b, x16(), 1)
+    lysis.emit.arm64.str_x(mut b, lysis.isa.arm64.xzr(), lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
+    st.fl_pending = true
+    st.fl_recorded = true
+    st.fl_op = 0
+    st.fl_w = w
+    st.nzcv_valid = true
+    st.cf_pos = false
 }
 
-priv fn bit_test_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8) -> bool {
+priv fn bit_test_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8, mut st: lysis.translate.TrState) -> bool {
     let w = n.prefix.op_size
     if w != 2 && w != 4 && w != 8 {
         return false
@@ -1881,7 +1883,7 @@ priv fn bit_test_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8) -> bo
                 }
                 write_reg(mut b, d, x16(), w)
             }
-            set_cf_bit(mut b, x20())
+            set_cf_lazy(mut b, x20(), w, mut st)
         }
         .Mem(m) => {
             match n.ops[1] {
@@ -1932,11 +1934,10 @@ priv fn bit_test_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8) -> bo
                 store_at(mut b, x19(), x16(), w)
             }
             lysis.emit.arm64.cset_w(mut b, x17(), lysis.isa.arm64.Cond.Ne)
-            set_cf_bit(mut b, x17())
+            set_cf_lazy(mut b, x17(), w, mut st)
         }
         _ => { restore_r20(mut b); restore_r19(mut b); return false }
     }
-    clear_kind(mut b)
     restore_r20(mut b)
     restore_r19(mut b)
     true
@@ -2166,14 +2167,6 @@ priv fn shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8, dead: bo
             _ => false
         }
     } else {
-    let reg_count = match n.ops[1] {
-        .Reg(_) => true
-        _ => false
-    }
-    if reg_count {
-        lysis.translate.flags.store_rflags(mut b)
-        lysis.translate.flags.load_rflags(mut b)
-    }
     let skip_zero = false
     let is_zero_imm = false
     if !shift_count(mut b, n, w, mut skip_zero, mut is_zero_imm) {
@@ -2181,6 +2174,10 @@ priv fn shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8, dead: bo
     }
     if is_zero_imm {
         return true
+    }
+    let skip_at = b.len()
+    if skip_zero {
+        b.emit32(0xB400_0000 | rb(x16()))
     }
     match n.ops[0] {
         .Reg(rd) => { read_reg(mut b, x17(), xr(rd), w) }
@@ -2275,10 +2272,6 @@ priv fn shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8, dead: bo
         }
         _ => {}
     }
-    if skip_zero {
-        b.emit32(0xB400_0000 | rb(x16()))
-    }
-    let cbz_at = if skip_zero { b.len() - 4 } else { 0 }
     if kind == 1 {
         lysis.emit.arm64.cmp_imm_w(mut b, x16(), 1)
         lysis.emit.arm64.cset_w(mut b, x16(), lysis.isa.arm64.Cond.Eq)
@@ -2305,10 +2298,10 @@ priv fn shift_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, kind: u8, dead: bo
     let _ = lysis.emit.arm64.and_imm_w(mut b, x19(), x19(), 0xFFFFFFFB)
     lysis.emit.arm64.orr_reg_x(mut b, x19(), x19(), x16())
     lysis.emit.arm64.str_x(mut b, x19(), lysis.isa.arm64.r(28), lysis.runtime.OFF_RFLAGS)
-    if skip_zero {
-        patch_cbz(mut b, cbz_at, x16(), b.len())
-    }
     clear_kind(mut b)
+    if skip_zero {
+        patch_cbz(mut b, skip_at, x16(), b.len())
+    }
     true
     }
 }
@@ -3600,10 +3593,6 @@ priv fn translate_int_slow(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, tso: 
         .Ror => rotate_op(mut b, insn, false, dead),
         .Rcl => rotate_carry_op(mut b, insn, true),
         .Rcr => rotate_carry_op(mut b, insn, false),
-        .Bt => bit_test_op(mut b, insn, 0),
-        .Bts => bit_test_op(mut b, insn, 1),
-        .Btr => bit_test_op(mut b, insn, 2),
-        .Btc => bit_test_op(mut b, insn, 3),
         .Bsf => bit_scan_op(mut b, insn, 0),
         .Bsr => bit_scan_op(mut b, insn, 1),
         .Tzcnt => bit_scan_op(mut b, insn, 2),
@@ -4340,22 +4329,29 @@ priv fn fast_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
     let rhs_imm: u64 = 0
     let pos = !(op == .Sub || op == .Cmp)
     let k = flag_kind(op)
+    let logic = op == .And || op == .Or || op == .Xor
     read_reg(mut b, a, d, w)
-    lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
+    if !logic {
+        lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
+    }
     match n.ops[1] {
         .Reg(rs) => {
             if rs == rd || lysis.isa.x86.XReg.high_byte(rs) {
                 return false
             }
             read_reg(mut b, c, xr(rs), w)
-            lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
+            if !logic {
+                lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
+            }
             let sv: u64 = xr(rs)
             rhs_reg = sv
         }
         .Imm(v) => {
             let uv = mask_w(v.to_u64(), w)
             lysis.emit.arm64.mov_imm_w(mut b, c, uv.to_u32())
-            lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
+            if !logic {
+                lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
+            }
             rhs_imm = uv
         }
         _ => return false
@@ -4368,19 +4364,21 @@ priv fn fast_alu_small(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir
         lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
     } else if op == .Cmp {
         lysis.emit.arm64.subs_reg_w(mut b, c, a, c)
-    } else if op == .And {
-        lysis.emit.arm64.ands_reg_w(mut b, a, a, c)
-        lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
     } else if op == .Test {
         lysis.emit.arm64.ands_reg_w(mut b, c, a, c)
-    } else if op == .Or {
-        lysis.emit.arm64.orr_reg_w(mut b, a, a, c)
-        lysis.emit.arm64.tst_reg_w(mut b, a, a)
-        lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
     } else {
-        lysis.emit.arm64.eor_reg_w(mut b, a, a, c)
+        if op == .And {
+            lysis.emit.arm64.and_reg_w(mut b, a, a, c)
+        } else if op == .Or {
+            lysis.emit.arm64.orr_reg_w(mut b, a, a, c)
+        } else {
+            lysis.emit.arm64.eor_reg_w(mut b, a, a, c)
+        }
+        lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
         lysis.emit.arm64.tst_reg_w(mut b, a, a)
-        lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
+        lysis.emit.arm64.bfxil_x(mut b, d, a, sh, w.to_u64() * 8)
+        set_pending(mut st, k, w, d, rhs_reg, rhs_imm, pos)
+        return true
     }
     if op != .Cmp && op != .Test {
         write_reg(mut b, d, a, w)
@@ -4485,7 +4483,6 @@ priv fn fast_alu_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.
 priv fn fast_alu_small_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, w: u8, d: lysis.isa.arm64.ArmReg) -> bool {
     let a = x16()
     let c = x17()
-    let sh: u64 = if w == 1 { 24 } else { 16 }
     if op == .Cmp || op == .Test {
         match n.ops[1] {
             .Mem(m) => { load_mem(mut b, m, n.rip, n.len, c, w) }
@@ -4507,8 +4504,6 @@ priv fn fast_alu_small_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lys
         }
         _ => return false
     }
-    lysis.emit.arm64.lsl_imm_w(mut b, a, a, sh)
-    lysis.emit.arm64.lsl_imm_w(mut b, c, c, sh)
     if op == .Add {
         lysis.emit.arm64.add_reg_w(mut b, a, a, c)
     } else if op == .Sub {
@@ -4522,7 +4517,6 @@ priv fn fast_alu_small_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lys
     } else {
         return false
     }
-    lysis.emit.arm64.lsr_imm_w(mut b, a, a, sh)
     write_reg(mut b, d, a, w)
     true
 }
@@ -4546,11 +4540,8 @@ priv fn incdec_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_dec: bool) -
     } else if w == 4 {
         if is_dec { lysis.emit.arm64.sub_imm_w(mut b, d, d, 1) } else { lysis.emit.arm64.add_imm_w(mut b, d, d, 1) }
     } else {
-        let s = wshift(w)
         read_reg(mut b, x16(), d, w)
         if is_dec { lysis.emit.arm64.sub_imm_w(mut b, x16(), x16(), 1) } else { lysis.emit.arm64.add_imm_w(mut b, x16(), x16(), 1) }
-        lysis.emit.arm64.lsl_imm_w(mut b, x16(), x16(), s)
-        lysis.emit.arm64.lsr_imm_w(mut b, x16(), x16(), s)
         write_reg(mut b, d, x16(), w)
     }
     true
@@ -4825,6 +4816,10 @@ pub fn translate_int_ex(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: 
         .Neg => { if fast_neg(mut b, insn, mut st) { return true } }
         .Setcc => { if fast_setcc(mut b, insn, mut st) { return true } }
         .Cmov => { if fast_cmov(mut b, insn, st) { return true } }
+        .Bt => { if bit_test_op(mut b, insn, 0, mut st) { return true } }
+        .Bts => { if bit_test_op(mut b, insn, 1, mut st) { return true } }
+        .Btr => { if bit_test_op(mut b, insn, 2, mut st) { return true } }
+        .Btc => { if bit_test_op(mut b, insn, 3, mut st) { return true } }
         _ => {}
     }
     translate_int_slow(insn, mut b, st.tso, st.flags_dead)

@@ -224,7 +224,8 @@ priv fn is_flag_neutral(op: lysis.ir.OpKind) -> bool {
 priv fn is_flag_killer_insn(insn: lysis.ir.Insn) -> bool {
     match insn.op {
         .Add | .Sub | .And | .Or | .Xor | .Cmp | .Test | .Neg | .Mul | .Imul
-        | .Div | .Idiv | .Comiss | .Ucomiss | .Comisd | .Ucomisd | .Ptest => true
+        | .Div | .Idiv | .Comiss | .Ucomiss | .Comisd | .Ucomisd | .Ptest
+        | .Bt | .Bts | .Btr | .Btc => true
         .Shl | .Shr | .Sar | .Sal | .Rol | .Ror => {
             match insn.ops[1] {
                 .Imm(v) => {
@@ -621,7 +622,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     }
                     if !reads_only { st.rax_known = false }
                 }
-                if (insn.op == .Syscall || insn.op == .Call) && !st.terminated {
+                if insn.op == .Syscall && !st.terminated {
                     st.gpr_dirty = 0xFFFF
                 }
                 if !st.fl_pending {
