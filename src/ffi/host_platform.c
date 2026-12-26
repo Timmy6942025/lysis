@@ -54,7 +54,7 @@ typedef struct {
 
 static LysisUnalignArena g_unalign_arenas[LYSIS_UNALIGN_ARENA_MAX];
 
-static void lysis_unalign_register_arena(uint64_t base, uint64_t len) {
+LYSIS_ARM64_BASELINE static void lysis_unalign_register_arena(uint64_t base, uint64_t len) {
     for (int i = 0; i < LYSIS_UNALIGN_ARENA_MAX; i++) {
         uint32_t expected = 0;
         if (__atomic_compare_exchange_n(&g_unalign_arenas[i].state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
