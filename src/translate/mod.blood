@@ -47,6 +47,12 @@ pub struct TrState {
     pub fl_pos: bool = false
     pub nzcv_valid: bool = false
     pub cf_pos: bool = false
+    // Intra-block dead flags: the current instruction's flag result is overwritten by a
+    // later flag killer before any consumer, so flag computation can be skipped.
+    pub flags_dead: bool = false
+    // Set by a dead-flag lowering that skipped the flag write, so the post-instruction
+    // state update leaves the live NZCV validity untouched.
+    pub dead_done: bool = false
     // W4-2: last known constant in guest RAX (for inline syscall number matching).
     pub rax_known: bool = false
     pub rax_val: u64 = 0
@@ -167,11 +173,119 @@ priv fn is_flag_neutral(op: lysis.ir.OpKind) -> bool {
     || op == .Lea || op == .Push || op == .Pop || op == .Nop || op == .Endbr64
     || op == .Pause || op == .Cwd || op == .Cdq || op == .Cqo || op == .Cbw
     || op == .Cwde || op == .Cdqe
+    || op == .Movaps || op == .Movups || op == .Movapd || op == .Movupd
+    || op == .Movdqa || op == .Movdqu || op == .Movss || op == .Movsd
+    || op == .Movd || op == .Movq || op == .Movlhps || op == .Movhps
+    || op == .Movlps || op == .Movhlps || op == .Movmskps || op == .Movmskpd
+    || op == .Movntdq || op == .Movntps || op == .Movnti || op == .Lddqu
+    || op == .Movntdqa
+    || op == .Addps || op == .Addpd || op == .Addss || op == .Addsd
+    || op == .Subps || op == .Subpd || op == .Subss || op == .Subsd
+    || op == .Mulps || op == .Mulpd || op == .Mulss || op == .Mulsd
+    || op == .Divps || op == .Divpd || op == .Divss || op == .Divsd
+    || op == .Sqrtps || op == .Sqrtpd || op == .Sqrtss || op == .Sqrtsd
+    || op == .Maxps || op == .Maxpd || op == .Maxss || op == .Maxsd
+    || op == .Minps || op == .Minpd || op == .Minss || op == .Minsd
+    || op == .Rcpps || op == .Rcpss || op == .Rsqrtps || op == .Rsqrtss
+    || op == .Andps || op == .Andpd || op == .Andnps || op == .Andnpd
+    || op == .Orps || op == .Orpd || op == .Xorps || op == .Xorpd
+    || op == .Cmpps || op == .Cmppd || op == .Cmpss || op == .Cmpsd
+    || op == .Cvtsi2ss || op == .Cvtsi2sd || op == .Cvttss2si || op == .Cvttsd2si
+    || op == .Cvtss2si || op == .Cvtsd2si || op == .Cvtss2sd || op == .Cvtsd2ss
+    || op == .Cvtps2pd || op == .Cvtpd2ps || op == .Cvtdq2ps || op == .Cvtps2dq
+    || op == .Cvttps2dq || op == .Cvtdq2pd || op == .Cvtpd2dq || op == .Cvttpd2dq
+    || op == .Shufps || op == .Shufpd || op == .Unpcklps || op == .Unpckhps
+    || op == .Unpcklpd || op == .Unpckhpd || op == .Blendps || op == .Blendpd
+    || op == .Pshufd || op == .Pshufb || op == .Pshuflw || op == .Pshufhw
+    || op == .Punpcklbw || op == .Punpcklwd || op == .Punpckldq || op == .Punpcklqdq
+    || op == .Punpckhbw || op == .Punpckhwd || op == .Punpckhdq || op == .Punpckhqdq
+    || op == .Packsswb || op == .Packssdw || op == .Packuswb || op == .Packusdw
+    || op == .Pmovmskb || op == .Pminub || op == .Pmaxub || op == .Pminsw
+    || op == .Pmaxsw || op == .Paddb || op == .Paddw || op == .Paddd || op == .Paddq
+    || op == .Psubb || op == .Psubw || op == .Psubd || op == .Psubq
+    || op == .Pmullw || op == .Pmulld || op == .Pmuludq || op == .Pmaddwd
+    || op == .Pand || op == .Pandn || op == .Por || op == .Pxor
+    || op == .Pcmpeqb || op == .Pcmpeqw || op == .Pcmpeqd
+    || op == .Pcmpgtb || op == .Pcmpgtw || op == .Pcmpgtd
+    || op == .Pslld || op == .Psrld || op == .Psrad || op == .Pslldq || op == .Psrldq
+    || op == .Psllw || op == .Psrlw || op == .Psraw || op == .Psllq || op == .Psrlq
+    || op == .Palignr || op == .Pabsb || op == .Pabsw || op == .Pabsd
+    || op == .Pblendvb || op == .Pblendw || op == .Pinsrb || op == .Pinsrw
+    || op == .Pinsrd || op == .Pinsrq || op == .Pextrb || op == .Pextrw
+    || op == .Pextrd || op == .Pextrq
+    || op == .Pmovsxbw || op == .Pmovsxbd || op == .Pmovsxbq || op == .Pmovsxwd
+    || op == .Pmovsxwq || op == .Pmovsxdq || op == .Pmovzxbw || op == .Pmovzxbd
+    || op == .Pmovzxbq || op == .Pmovzxwd || op == .Pmovzxwq || op == .Pmovzxdq
 }
 
-priv fn is_flag_killer(op: lysis.ir.OpKind) -> bool {
-    op == .Add || op == .Sub || op == .And || op == .Or || op == .Xor
-    || op == .Cmp || op == .Test
+/// True when the instruction overwrites every x86 flag without reading any of them.
+/// Register-count shifts/rotates preserve flags when the count is zero, so only
+/// immediate counts (masked non-zero) qualify.
+priv fn is_flag_killer_insn(insn: lysis.ir.Insn) -> bool {
+    match insn.op {
+        .Add | .Sub | .And | .Or | .Xor | .Cmp | .Test | .Neg | .Mul | .Imul
+        | .Div | .Idiv | .Comiss | .Ucomiss | .Comisd | .Ucomisd | .Ptest => true
+        .Shl | .Shr | .Sar | .Sal | .Rol | .Ror => {
+            match insn.ops[1] {
+                .Imm(v) => {
+                    let w = insn.prefix.op_size
+                    let mask: u64 = if w == 8 { 63 } else { 31 }
+                    (v.to_u64() & mask) != 0
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+/// True when the instruction reads the previous flags (so a pending record must be
+/// materialized before it, and its own flag result cannot be skipped).
+priv fn reads_flags(insn: lysis.ir.Insn) -> bool {
+    match insn.op {
+        .Adc | .Sbb | .Rcl | .Rcr | .Jcc | .Setcc | .Cmov | .Pushf | .Lahf => true
+        _ => false
+    }
+}
+
+/// True when the instruction writes any x86 flag.
+priv fn is_flag_writer(op: lysis.ir.OpKind) -> bool {
+    op == .Add || op == .Adc || op == .Sub || op == .Sbb || op == .And || op == .Or
+    || op == .Xor || op == .Neg || op == .Inc || op == .Dec || op == .Cmp || op == .Test
+    || op == .Mul || op == .Imul || op == .Div || op == .Idiv || op == .Shl || op == .Shr
+    || op == .Sar || op == .Sal || op == .Rol || op == .Ror || op == .Rcl || op == .Rcr
+    || op == .Shld || op == .Shrd || op == .Bt || op == .Bts || op == .Btr || op == .Btc
+    || op == .Bsf || op == .Bsr || op == .Popcnt || op == .Lzcnt || op == .Tzcnt
+    || op == .Blsi || op == .Blsmsk || op == .Blsr || op == .Bzhi
+    || op == .Comiss || op == .Ucomiss || op == .Comisd || op == .Ucomisd || op == .Ptest
+}
+
+/// True when the flags produced by the instruction before `start` are overwritten by a
+/// later flag killer before any flag consumer or control transfer. INC/DEC overwrite
+/// every flag except CF, so the earlier CF stays live across them until a full killer.
+priv fn flags_dead_after(code: [u8], rip: u64, start: u64) -> bool {
+    let off = start
+    while off < code.len() {
+        let sub = code[off..code.len()]
+        match lysis.decode.decode_one(sub, rip + off) {
+            .Ok(insn) => {
+                if insn.prefix.lock {
+                    return false
+                }
+                if is_flag_neutral(insn.op) {
+                    off += insn.len.to_u64()
+                } else if insn.op == .Inc || insn.op == .Dec {
+                    off += insn.len.to_u64()
+                } else if is_flag_killer_insn(insn) {
+                    return true
+                } else {
+                    return false
+                }
+            }
+            .Err(_) => { return false }
+        }
+    }
+    false
 }
 
 /// True when a flag-neutral instruction leaves every guest register the pending lazy
@@ -207,30 +321,6 @@ priv fn pending_regs_preserved(insn: lysis.ir.Insn, st: lysis.translate.TrState)
         _ => { return false }
     }
     !touches
-}
-
-/// True when the next flag-relevant instruction overwrites all flags without reading them.
-priv fn flags_dead_before_use(code: [u8], rip: u64, start: u64) -> bool {
-    let off = start
-    while off < code.len() {
-        let sub = code[off..code.len()]
-        match lysis.decode.decode_one(sub, rip + off) {
-            .Ok(insn) => {
-                if insn.prefix.lock {
-                    return false
-                }
-                if is_flag_killer(insn.op) {
-                    return true
-                }
-                if !is_flag_neutral(insn.op) {
-                    return false
-                }
-                off += insn.len.to_u64()
-            }
-            .Err(_) => { return false }
-        }
-    }
-    false
 }
 
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
@@ -399,16 +489,20 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     .Inc | .Dec => st.nzcv_valid && !insn.prefix.lock
                     _ => false
                 }
+                let dead = if (st.fl_pending || is_flag_writer(insn.op)) && !is_gpr_term(insn.op) && !reads_flags(insn) {
+                    flags_dead_after(code, rip, off + insn.len.to_u64())
+                } else {
+                    false
+                }
+                st.flags_dead = dead
+                st.dead_done = false
                 if st.fl_pending {
-                    if kill {
+                    if kill || dead {
                         st.fl_pending = false
                         st.fl_recorded = false
                     } else if insn.op == .Jcc && !lysis.translate.int.can_fast_jcc(insn.cc, st) {
                         lysis.translate.int.flush_pending_lazy(mut buf, mut st)
                     } else if insn.op == .Setcc && lysis.translate.int.can_fast_cc(insn.cc, st) {
-                    } else if is_flag_neutral(insn.op) && flags_dead_before_use(code, rip, off + insn.len.to_u64()) {
-                        st.fl_pending = false
-                        st.fl_recorded = false
                     } else if !st.fl_recorded && is_flag_neutral(insn.op) && pending_regs_preserved(insn, st) {
                     } else if insn.op == .Cmov && lysis.translate.int.can_fast_cc(insn.cc, st) && lysis.translate.int.cmov_preserves_pending(insn, st) {
                     } else {
@@ -524,7 +618,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                             | .Movlpd | .Movhpd => true
                             _ => false
                         }
-                        if !preserves {
+                        if !preserves && !st.dead_done {
                             st.nzcv_valid = false
                             st.cf_pos = false
                         }
@@ -541,6 +635,7 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                         }
                         flush_gpr_dirty(mut buf, mut st)
                         flush_vec_dirty(mut buf, mut st)
+                        lysis.translate.int.flush_pending(mut buf, mut st)
                         emit_fallthrough(mut buf, mut st, rip + off)
                     }
                     _ => { return BlockResult.Err(.Decode(e)) }
