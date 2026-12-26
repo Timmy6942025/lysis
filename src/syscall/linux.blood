@@ -1330,14 +1330,14 @@ priv fn run_guest_thread(idx: u64) -> () needs { lysis.ffi.Libc, Host, lysis.ffi
                     let clen = blk.code_len.to_u64()
                     if clen == 0 || clen > reg.len { break }
                     if off + clen > reg.len { off = 0 }
-                    lysis.ffi.Libc.pthread_jit_write_protect_np(0)
+                    lysis.ffi.Libc.lysis_host_jit_writable(reg.base + off, clen)
                     let k: u64 = 0
                     while k < clen {
                         lysis.ffi.GuestMem.lysis_mem_write8(reg.base + off + k, lysis.emit.CodeBuf.byte_at(buf, k).to_u64())
                         k += 1
                     }
-                    lysis.ffi.Libc.pthread_jit_write_protect_np(1)
-                    lysis.ffi.Libc.sys_icache_invalidate(reg.base + off, clen)
+                    lysis.ffi.Libc.lysis_host_jit_executable(reg.base + off, clen)
+                    lysis.ffi.Libc.lysis_host_icache_flush(reg.base + off, clen)
                     hostv = reg.base + off
                     off += ((clen + 15) / 16) * 16
                     hints[slot] = rip

@@ -489,7 +489,7 @@ pub fn run_pe(mut rt: lysis.runtime.Runtime, mut cpu: lysis.runtime.Cpu, tramp_b
             }
             if slot < 8 {
                 let sz: u64 = 1024 * 1024
-                let sbase = lysis.ffi.HostMem.mmap(0, sz, 3, 0x1002, -1, 0)
+                let sbase = lysis.ffi.Libc.lysis_host_anon_map(0, sz, lysis.runtime.PROT_RW)
                 if sbase != 0 && sbase != 0xFFFF_FFFF_FFFF_FFFF {
                     let top = sbase + sz
                     let sp = (top & 0xFFFF_FFFF_FFFF_FFF0) - 8
