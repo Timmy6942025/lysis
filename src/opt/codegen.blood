@@ -1964,7 +1964,47 @@ priv fn insn_vmask(n: lysis.ir.Insn) -> u64 {
     used
 }
 
-priv fn region_hint(cfg: lysis.opt.ir.Cfg) -> u64 {
+priv fn v_prologue_insn_mask(n: lysis.ir.Insn) -> u64 {
+    let used: u64 = 0
+    let k: u64 = 0
+    while k < n.nops.to_u64() {
+        match n.ops[k] {
+            .Xmm(r) => {
+                let v: u64 = r
+                used |= 1u64 << v
+            }
+            .Ymm(r) => {
+                let v: u64 = r
+                used |= (1u64 << v) | (1u64 << (v + 16))
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    used
+}
+
+priv fn cfg_v_prologue_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < cfg.pre_n {
+        used |= v_prologue_insn_mask(cfg.pre[i].insn)
+        i += 1
+    }
+    let b: u64 = 0
+    while b < cfg.nblocks {
+        let cnt = cfg.blocks[b].count
+        let j: u64 = 0
+        while j < cnt {
+            used |= v_prologue_insn_mask(cfg.blocks[b].insns[j].insn)
+            j += 1
+        }
+        b += 1
+    }
+    used
+}
+
+priv fn cfg_v_used_mask(cfg: lysis.opt.ir.Cfg) -> u64 {
     let used: u64 = 0
     let i: u64 = 0
     while i < cfg.pre_n {
@@ -1981,6 +2021,11 @@ priv fn region_hint(cfg: lysis.opt.ir.Cfg) -> u64 {
         }
         b += 1
     }
+    used
+}
+
+priv fn region_hint(cfg: lysis.opt.ir.Cfg) -> u64 {
+    let used = cfg_v_used_mask(cfg)
     let r: u64 = 0
     let first: u64 = 64
     let second: u64 = 64
@@ -4992,6 +5037,8 @@ priv fn emit_t2_cold_exit(mut buf: lysis.emit.CodeBuf, x16: lysis.isa.arm64.ArmR
     lysis.emit.arm64.ret_default(mut buf)
 }
 
+
+
 pub fn compile(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf) -> CompileInfo {
     compile_hint(code, rip, mut buf, false)
 }
@@ -6117,12 +6164,14 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
     // then Tier-2's own X22-X27 save and vector state load.
     let planregs = plan_reg_mask(cfg, bfold, pfold, vpost, ldwn, m3, m2)
     let gmask = gwrite0 | cfg_g_write_mask(cfg) | planregs
+    let has_vec = cfg_has_vec(cfg)
     lysis.translate.emit_prologue(mut buf, false)
     lysis.emit.arm64.stp_x_pre(mut buf, rx(22), rx(23), lysis.isa.arm64.sp(), -48)
     lysis.emit.arm64.stp_x(mut buf, rx(24), rx(25), lysis.isa.arm64.sp(), 16)
     lysis.emit.arm64.stp_x(mut buf, rx(26), rx(27), lysis.isa.arm64.sp(), 32)
-    if cfg_has_vec(cfg) {
-        lysis.translate.sse.emit_v_prologue(mut buf)
+    if has_vec {
+        let vused = cfg_v_prologue_mask(cfg)
+        lysis.translate.sse.emit_v_prologue_mask(mut buf, vused & 0xFFFF, (vused >> 16) & 0xFFFF)
     }
     let pshuf_use = cfg_pshuf_consts(cfg)
     if pshuf_use {
