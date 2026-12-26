@@ -61,6 +61,58 @@ def cmd_time(args):
     })
 
 
+def cmd_pair(args):
+    native = [args.native]
+    lysis = [args.lysis, "run", args.elf]
+
+    def capture_once(argv):
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return p.returncode, p.stdout
+
+    nrc, nout = capture_once(native)
+    lrc, lout = capture_once(lysis)
+    ndigest = hashlib.sha256(nout).hexdigest()
+    ldigest = hashlib.sha256(lout).hexdigest()
+    exit_ok = nrc == 0 and lrc == 0
+    ns = []
+    ls = []
+    for i in range(max(1, args.reps)):
+        order = (native, lysis) if i % 2 == 0 else (lysis, native)
+        for cmd in order:
+            t0 = time.perf_counter_ns()
+            p = subprocess.run(cmd, stdout=RUN_DEVNULL, stderr=RUN_DEVNULL)
+            dt = (time.perf_counter_ns() - t0) / 1e6
+            if p.returncode != 0:
+                exit_ok = False
+            if cmd is native:
+                ns.append(dt)
+            else:
+                ls.append(dt)
+    nmin = min(ns)
+    lmin = min(ls)
+    bp = 0 if lmin <= 0 else int(round(nmin * 10000.0 / lmin))
+    json_print({
+        "native_cmd": native,
+        "lysis_cmd": lysis,
+        "exit_ok": exit_ok,
+        "reps": len(ns),
+        "native_min_ms": round(nmin, 3),
+        "native_median_ms": round(statistics.median(ns), 3),
+        "native_max_ms": round(max(ns), 3),
+        "lysis_min_ms": round(lmin, 3),
+        "lysis_median_ms": round(statistics.median(ls), 3),
+        "lysis_max_ms": round(max(ls), 3),
+        "native_samples_ms": [round(x, 3) for x in ns],
+        "lysis_samples_ms": [round(x, 3) for x in ls],
+        "native_stdout_sha256": ndigest,
+        "lysis_stdout_sha256": ldigest,
+        "native_stdout_bytes": len(nout),
+        "lysis_stdout_bytes": len(lout),
+        "speed_bp": bp,
+        "speed_pct": round(bp / 100.0, 2),
+    })
+
+
 def cmd_rss(args):
     cmd = args.cmd
     if cmd and cmd[0] == "--":
@@ -163,6 +215,13 @@ def main():
     t.add_argument("--reps", type=int, default=5)
     t.add_argument("cmd", nargs=argparse.REMAINDER)
     t.set_defaults(func=cmd_time)
+
+    pr = sub.add_parser("pair")
+    pr.add_argument("--reps", type=int, default=5)
+    pr.add_argument("--native", required=True)
+    pr.add_argument("--lysis", required=True)
+    pr.add_argument("--elf", required=True)
+    pr.set_defaults(func=cmd_pair)
 
     r = sub.add_parser("rss")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
