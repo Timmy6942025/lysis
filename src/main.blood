@@ -57,12 +57,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             prog_args.push(argv[i].clone())
             i += 1
         }
-        let file_bytes: Vec<u8> = if cmd == "run-pe" { Vec.new<u8>() } else {
-            try { std.sys.Fs.read(path)? } catch {
-                std.sys.IoError { .. } => { say("lysis: cannot load ELF: $path\n"); return 1 }
+        let file_buf: [u8; 4096] = [0; 4096]
+        let file_vec: Vec<u8> = Vec.new<u8>()
+        let file_slice: [u8] = file_buf[0..0]
+        if cmd != "run-pe" {
+            let path_b: [u8] = path
+            let n = provide { lysis.ffi.Libc } { lysis.ffi.Libc.lysis_host_read_file(path_b, file_buf) }
+            if n >= 0 {
+                file_slice = file_buf[0..n.to_u64()]
+            } else {
+                file_vec = try { std.sys.Fs.read(path)? } catch {
+                    std.sys.IoError { .. } => { say("lysis: cannot load ELF: $path\n"); return 1 }
+                }
+                file_slice = file_vec.view_of()
             }
         }
-        let is_pe = cmd == "run-pe" || lysis.win32.is_pe_bytes(file_bytes.view_of())
+        let is_pe = cmd == "run-pe" || (file_slice.len() >= 2 && file_slice[0] == 'M' && file_slice[1] == 'Z' && lysis.win32.is_pe_bytes(file_slice))
         if is_pe {
             let pe_loaded = false
             let pe_exit: i32 = 1
@@ -101,6 +111,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
                 say("pe: base=${pe_base} size=${pe_size} resolved=${pe_resolved} unresolved=${pe_unresolved} steps=${pe_steps} blocks=${pe_blocks} api_calls=${pe_api_calls} fault=${pe_fault} fault_rip=${pe_fault_rip}\n")
             }
             if pe_exited {
+                provide { lysis.ffi.Libc } { let _ = lysis.ffi.Libc.fflush(0) }
+                provide { std.os.Libc } { std.os.exit(pe_exit.to_u8()) }
                 return pe_exit.to_u8()
             }
             if pe_unresolved > 0 {
@@ -113,7 +125,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         let ran_ok = false
         provide { std.Unsafe } {
             provide { lysis.ffi.Libc, lysis.ffi.Jit, lysis.syscall.Host } {
-                let img = try { lysis.loader.elf.load_elf_bytes(file_bytes.view_of(), path, prog_args)? } catch {
+                let img = try { lysis.loader.elf.load_elf_bytes(file_slice, path, prog_args)? } catch {
                     _ => { say("lysis: cannot load ELF: $path\n"); return 1 }
                 }
                 let cpu = lysis.loader.elf.init_cpu(img)
@@ -131,6 +143,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             }
         }
         if exited {
+            provide { lysis.ffi.Libc } { let _ = lysis.ffi.Libc.fflush(0) }
+            provide { std.os.Libc } { std.os.exit(exit_code.to_u8()) }
             return exit_code.to_u8()
         }
         if ran_ok { return 0 }

@@ -23,6 +23,10 @@ pub const FAULT_SLOTS_FULL: u8 = 6
 /// exit decrements the counter (no flags touched); at zero it returns to the runtime so
 /// step limits, hotness accounting and Tier-2 promotion still fire.
 pub const CHAIN_BUDGET: u64 = 1024
+/// Short first chain budget for self-loop blocks and the very first call, so hotness
+/// accounting and Tier-2 promotion fire before a long interpreted warmup.
+pub const SELF_LOOP_PROBE: u64 = 128
+pub const FIRST_PROBE: u64 = 128
 pub const CHAIN_CACHE_ENTRIES: u64 = 4096
 /// W2-9: capacity of the pending chain-edge table (3 u64 words per entry).
 pub const PENDING_CAP: u64 = 1024
@@ -104,13 +108,17 @@ pub struct Runtime {
     pub ibtc_stub_pc: u64
     // W2-9: pending chain edges waiting for their target block to be translated.
     pub pending: Region
+    pub pending_n: u64
     // W2-9: observed backward-edge targets (candidate loop headers) for Tier-2 promotion.
     pub loops: Region
+    pub loops_n: u64
     // W3-2: direct call targets (candidate function entries) and shadow return stack.
     pub fns: Region
+    pub fns_n: u64
     pub shadow: Region
     pub t2cache: Region
     pub chain: Region
+    pub scratch: Region
     pub tso: bool
     pub dyn: bool
 }
@@ -120,66 +128,33 @@ pub fn Runtime.open() -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
 }
 
 pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) -> Option<Runtime> needs { lysis.ffi.Libc, std.Unsafe } {
-    let .Some(cache0) = Cache.open(CacheConfig { code_bytes: code_bytes }) else { return .None }
+    let pending_len: u64 = PENDING_CAP * 24
+    let loops_len: u64 = LOOP_CAND_CAP * 16
+    let fns_len: u64 = FN_CAND_CAP * 8
+    let t2cache_len: u64 = T2_CACHE_CAP * T2_CACHE_STRIDE
+    let chain_len: u64 = CHAIN_CACHE_ENTRIES * 24
+    let scratch_size = pending_len + loops_len + fns_len + SHADOW_BYTES + t2cache_len + chain_len
+    let .Some(scratch) = alloc_data(scratch_size) else { return .None }
+    let pending = Region { base: scratch.base, len: pending_len }
+    let loops = Region { base: pending.base + pending_len, len: loops_len }
+    let fns = Region { base: loops.base + loops_len, len: fns_len }
+    let shadow = Region { base: fns.base + fns_len, len: SHADOW_BYTES }
+    let t2cache = Region { base: shadow.base + SHADOW_BYTES, len: t2cache_len }
+    let chain = Region { base: t2cache.base + t2cache_len, len: chain_len }
+    let .Some(cache0) = Cache.open(CacheConfig { code_bytes: code_bytes }) else {
+        free_region(scratch)
+        return .None
+    }
     let cache = cache0
     let .Some(meta) = Meta.open(meta_slots) else {
         Cache.close(cache)
+        free_region(scratch)
         return .None
     }
     let .Some(ibtc) = Ibtc.open(ibtc_entries) else {
-        Cache.close(cache)
-        Meta.close(meta)
-        return .None
-    }
-    let .Some(pending) = alloc_data(PENDING_CAP * 24) else {
-        Ibtc.close(ibtc)
         Meta.close(meta)
         Cache.close(cache)
-        return .None
-    }
-    let .Some(loops) = alloc_data(LOOP_CAND_CAP * 16) else {
-        free_region(pending)
-        Ibtc.close(ibtc)
-        Meta.close(meta)
-        Cache.close(cache)
-        return .None
-    }
-    let .Some(fns) = alloc_data(FN_CAND_CAP * 8) else {
-        free_region(loops)
-        free_region(pending)
-        Ibtc.close(ibtc)
-        Meta.close(meta)
-        Cache.close(cache)
-        return .None
-    }
-    let .Some(shadow) = alloc_data(SHADOW_BYTES) else {
-        free_region(fns)
-        free_region(loops)
-        free_region(pending)
-        Ibtc.close(ibtc)
-        Meta.close(meta)
-        Cache.close(cache)
-        return .None
-    }
-    let .Some(t2cache) = alloc_data(T2_CACHE_CAP * T2_CACHE_STRIDE) else {
-        free_region(shadow)
-        free_region(fns)
-        free_region(loops)
-        free_region(pending)
-        Ibtc.close(ibtc)
-        Meta.close(meta)
-        Cache.close(cache)
-        return .None
-    }
-    let .Some(chain) = alloc_data(CHAIN_CACHE_ENTRIES * 24) else {
-        free_region(t2cache)
-        free_region(shadow)
-        free_region(fns)
-        free_region(loops)
-        free_region(pending)
-        Ibtc.close(ibtc)
-        Meta.close(meta)
-        Cache.close(cache)
+        free_region(scratch)
         return .None
     }
     match install_stubs(mut cache, ibtc) {
@@ -195,24 +170,23 @@ pub fn Runtime.open_with(code_bytes: u64, meta_slots: u64, ibtc_entries: u64) ->
             ret_stub_pc: stubs.ret_pc
             ibtc_stub_pc: stubs.ibtc_pc
             pending: pending
+            pending_n: 0
             loops: loops
+            loops_n: 0
             fns: fns
+            fns_n: 0
             shadow: shadow
             t2cache: t2cache
             chain: chain
+            scratch: scratch
             tso: false
             dyn: false
         })
         .None => {
-            free_region(chain)
-            free_region(t2cache)
-            free_region(shadow)
-            free_region(fns)
-            free_region(loops)
-            free_region(pending)
             Ibtc.close(ibtc)
             Meta.close(meta)
             Cache.close(cache)
+            free_region(scratch)
             .None
         }
     }
@@ -288,21 +262,17 @@ priv fn emit_ibtc_stub(mut b: lysis.emit.CodeBuf, ibtc: Ibtc, stub_off: u64) {
 }
 
 priv fn install_stubs(mut cache: Cache, ibtc: Ibtc) -> Option<StubAddrs> needs { lysis.ffi.Libc, std.Unsafe } {
-    let eb = lysis.emit.CodeBuf.new()
-    emit_exit_stub(mut eb)
-    let exit_len = lysis.emit.CodeBuf.len(eb)
-    let fb = lysis.emit.CodeBuf.new()
-    emit_ret_stub(mut fb)
-    let ret_len = lysis.emit.CodeBuf.len(fb)
-    let ib = lysis.emit.CodeBuf.new()
-    emit_ibtc_stub(mut ib, ibtc, exit_len + ret_len)
-    let total = exit_len + ret_len + lysis.emit.CodeBuf.len(ib)
+    let b = lysis.emit.CodeBuf.new()
+    emit_exit_stub(mut b)
+    let exit_len = lysis.emit.CodeBuf.len(b)
+    emit_ret_stub(mut b)
+    let ret_len = lysis.emit.CodeBuf.len(b) - exit_len
+    emit_ibtc_stub(mut b, ibtc, 0)
+    let total = lysis.emit.CodeBuf.len(b)
     if total > cache.mem.len {
         return .None
     }
-    Cache.write_block(cache, 0, eb)
-    Cache.write_block(cache, exit_len, fb)
-    Cache.write_block(cache, exit_len + ret_len, ib)
+    Cache.write_block(cache, 0, b)
     if !Cache.reserve_prefix(mut cache, total) {
         return .None
     }
@@ -349,9 +319,9 @@ priv fn patch_for_rip(rt: Runtime, slot: u64, off: u64, rip: u64) -> bool needs 
 }
 
 /// W2-9: record a backward branch target as a candidate loop header.
-priv fn loop_add(rt: Runtime, target: u64, end: u64) needs { std.Unsafe } {
+priv fn loop_add(mut rt: Runtime, target: u64, end: u64) needs { std.Unsafe } {
     let i: u64 = 0
-    while i < LOOP_CAND_CAP {
+    while i < rt.loops_n {
         let v = read_u64(rt.loops, i * 16)
         if v == target {
             if end > read_u64(rt.loops, i * 16 + 8) {
@@ -359,28 +329,27 @@ priv fn loop_add(rt: Runtime, target: u64, end: u64) needs { std.Unsafe } {
             }
             return
         }
-        if v == 0 {
-            write_u64(rt.loops, i * 16, target)
-            write_u64(rt.loops, i * 16 + 8, end)
-            return
-        }
         i += 1
+    }
+    if rt.loops_n < LOOP_CAND_CAP {
+        write_u64(rt.loops, rt.loops_n * 16, target)
+        write_u64(rt.loops, rt.loops_n * 16 + 8, end)
+        rt.loops_n += 1
     }
 }
 
 /// W3-2: record a direct call target as a candidate function entry.
-priv fn fn_add(rt: Runtime, target: u64) needs { std.Unsafe } {
+priv fn fn_add(mut rt: Runtime, target: u64) needs { std.Unsafe } {
     let i: u64 = 0
-    while i < FN_CAND_CAP {
-        let v = read_u64(rt.fns, i * 8)
-        if v == target {
-            return
-        }
-        if v == 0 {
-            write_u64(rt.fns, i * 8, target)
+    while i < rt.fns_n {
+        if read_u64(rt.fns, i * 8) == target {
             return
         }
         i += 1
+    }
+    if rt.fns_n < FN_CAND_CAP {
+        write_u64(rt.fns, rt.fns_n * 8, target)
+        rt.fns_n += 1
     }
 }
 
@@ -388,7 +357,7 @@ priv fn fn_add(rt: Runtime, target: u64) needs { std.Unsafe } {
 priv fn fn_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
     let best: u64 = 0
     let i: u64 = 0
-    while i < FN_CAND_CAP {
+    while i < rt.fns_n {
         let v = read_u64(rt.fns, i * 8)
         if v != 0 && v <= rip && v > best {
             best = v
@@ -402,7 +371,7 @@ priv fn fn_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
 priv fn loop_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
     let best: u64 = 0
     let i: u64 = 0
-    while i < LOOP_CAND_CAP {
+    while i < rt.loops_n {
         let v = read_u64(rt.loops, i * 16)
         let e = read_u64(rt.loops, i * 16 + 8)
         if v != 0 && v <= rip && rip <= e && v > best {
@@ -414,49 +383,55 @@ priv fn loop_pick(rt: Runtime, rip: u64) -> u64 needs { std.Unsafe } {
 }
 
 /// W2-9: remember an edge that could not be patched yet (target not translated).
-priv fn pending_add(rt: Runtime, target_rip: u64, slot: u64, off: u64) needs { std.Unsafe } {
+priv fn pending_add(mut rt: Runtime, target_rip: u64, slot: u64, off: u64) needs { std.Unsafe } {
     let i: u64 = 0
-    while i < PENDING_CAP {
+    while i < rt.pending_n {
         let base = i * 24
-        let r = read_u64(rt.pending, base)
-        if r == 0 {
-            write_u64(rt.pending, base, target_rip)
-            write_u64(rt.pending, base + 8, slot)
-            write_u64(rt.pending, base + 16, off)
-            return
-        }
-        if r == target_rip && read_u64(rt.pending, base + 8) == slot && read_u64(rt.pending, base + 16) == off {
+        if read_u64(rt.pending, base) == target_rip && read_u64(rt.pending, base + 8) == slot && read_u64(rt.pending, base + 16) == off {
             return
         }
         i += 1
+    }
+    if rt.pending_n < PENDING_CAP {
+        let base = rt.pending_n * 24
+        write_u64(rt.pending, base, target_rip)
+        write_u64(rt.pending, base + 8, slot)
+        write_u64(rt.pending, base + 16, off)
+        rt.pending_n += 1
     }
 }
 
 /// W2-9: drop every pending edge (used when the code ring wraps and metadata is cleared).
-priv fn pending_clear(rt: Runtime) needs { std.Unsafe } {
-    let i: u64 = 0
-    while i < PENDING_CAP {
-        write_u64(rt.pending, i * 24, 0)
-        i += 1
-    }
+priv fn pending_clear(mut rt: Runtime) needs { std.Unsafe } {
+    rt.pending_n = 0
 }
 
 /// W2-9: patch every pending edge whose target is the just-installed `rip`.
 priv fn pending_flush(mut rt: Runtime, rip: u64) needs { lysis.ffi.Libc, std.Unsafe } {
+    if rt.pending_n == 0 {
+        return
+    }
     let body = block_body(rt, rip)
     if body == 0 {
         return
     }
     let i: u64 = 0
-    while i < PENDING_CAP {
+    while i < rt.pending_n {
         let base = i * 24
         if read_u64(rt.pending, base) == rip {
             let s = read_u64(rt.pending, base + 8)
             let off = read_u64(rt.pending, base + 16)
             let _ = patch_slot_to(rt, s, off, body)
-            write_u64(rt.pending, base, 0)
+            rt.pending_n -= 1
+            let last = rt.pending_n * 24
+            if i != rt.pending_n {
+                write_u64(rt.pending, base, read_u64(rt.pending, last))
+                write_u64(rt.pending, base + 8, read_u64(rt.pending, last + 8))
+                write_u64(rt.pending, base + 16, read_u64(rt.pending, last + 16))
+            }
+        } else {
+            i += 1
         }
-        i += 1
     }
 }
 
@@ -472,10 +447,10 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
         _ => 0
     }
     if (ek == END_BRANCH || ek == END_JUMP) && tgt != 0 && tgt < blk.guest_rip {
-        loop_add(rt, tgt, blk.guest_rip)
+        loop_add(mut rt, tgt, blk.guest_rip)
     }
     if ek == END_CALL && tgt != 0 {
-        fn_add(rt, tgt)
+        fn_add(mut rt, tgt)
     }
     let fall: u64 = match blk.end {
         .Branch(_, f) => f
@@ -483,24 +458,27 @@ priv fn arm_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) needs { lysis
         _ => 0
     }
     rt.meta.set_patch(slot, blk.body_at.to_u64(), blk.exit_at.to_u64(), blk.taken_at.to_u64(), ek, tgt, fall)
+    if (ek == END_BRANCH || ek == END_JUMP) && tgt == blk.guest_rip {
+        rt.meta.mark_self_loop(slot)
+    }
     let exit_off = blk.exit_at.to_u64()
     let taken_off = blk.taken_at.to_u64()
     if ek == END_RET || ek == END_INDIRECT {
         let _ = patch_slot_to(rt, slot, exit_off, rt.ibtc_stub_pc)
     } else if ek == END_JUMP || ek == END_CALL {
         if exit_off != 0 && tgt != 0 && !patch_for_rip(rt, slot, exit_off, tgt) {
-            pending_add(rt, tgt, slot, exit_off)
+            pending_add(mut rt, tgt, slot, exit_off)
         }
     } else if ek == END_BRANCH {
         if taken_off != 0 && tgt != 0 && !patch_for_rip(rt, slot, taken_off, tgt) {
-            pending_add(rt, tgt, slot, taken_off)
+            pending_add(mut rt, tgt, slot, taken_off)
         }
         if exit_off != 0 && fall != 0 && !patch_for_rip(rt, slot, exit_off, fall) {
-            pending_add(rt, fall, slot, exit_off)
+            pending_add(mut rt, fall, slot, exit_off)
         }
     } else if ek == END_OTHER && blk.fall_rip != 0 {
         if exit_off != 0 && !patch_for_rip(rt, slot, exit_off, blk.fall_rip) {
-            pending_add(rt, blk.fall_rip, slot, exit_off)
+            pending_add(mut rt, blk.fall_rip, slot, exit_off)
         }
     }
     pending_flush(mut rt, blk.guest_rip)
@@ -519,8 +497,8 @@ pub fn arm_installed_block(mut rt: Runtime, slot: u64, blk: lysis.ir.Block) need
 }
 
 /// W2-9: drop every pending chain edge (a cache wrap invalidates all of them).
-pub fn clear_pending_edges(rt: Runtime) needs { std.Unsafe } {
-    pending_clear(rt)
+pub fn clear_pending_edges(mut rt: Runtime) needs { std.Unsafe } {
+    pending_clear(mut rt)
 }
 
 /// W2-9: Tier-2 promotion. Compile the hot loop region at `rip` and redirect the block's
@@ -741,7 +719,7 @@ priv fn maybe_tier2(mut rt: Runtime, slot: u64, rip: u64, code: [u8], base_rip: 
         let next_span: u64 = 0xFFFF_FFFF_FFFF_FFFF
         let covered = false
         let lc: u64 = 0
-        while lc < LOOP_CAND_CAP {
+        while lc < rt.loops_n {
             let v = read_u64(rt.loops, lc * 16)
             let e = read_u64(rt.loops, lc * 16 + 8)
             if v != 0 && v < rip && rip <= e && rip - v <= LOOP_BACK_MAX {
@@ -860,12 +838,7 @@ priv fn install_tier2(mut rt: Runtime, slot: u64, clen: u64, buf: lysis.emit.Cod
 }
 
 pub fn Runtime.close(rt: Runtime) needs { lysis.ffi.Libc } {
-    free_region(rt.chain)
-    free_region(rt.t2cache)
-    free_region(rt.shadow)
-    free_region(rt.fns)
-    free_region(rt.loops)
-    free_region(rt.pending)
+    free_region(rt.scratch)
     Ibtc.close(rt.ibtc)
     Meta.close(rt.meta)
     Cache.close(rt.cache)
@@ -1047,7 +1020,7 @@ priv fn run_kernel(mut rt: Runtime, code: [u8], base_rip: u64, has_code: bool, m
                                 let _ = rt.meta.clear_generation(gen.to_u32())
                                 rt.ibtc.clear()
                                 chain_cache_clear(rt)
-                                pending_clear(rt)
+                                pending_clear(mut rt)
                                 evictions += 1
                             }
                             match rt.meta.reserve(rip, clen.to_u32()) {
@@ -1263,7 +1236,7 @@ pub fn enable_tso(mut rt: Runtime) needs { std.Unsafe } {
     let _ = rt.meta.clear_generation(gen)
     rt.ibtc.clear()
     chain_cache_clear(rt)
-    pending_clear(rt)
+    pending_clear(mut rt)
 }
 
 /// Run an ELF guest from `cpu.rip()` with syscall dispatch between blocks.
@@ -1378,7 +1351,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                                 let _ = rt.meta.clear_generation(gen.to_u32())
                                 rt.ibtc.clear()
                                 chain_cache_clear(rt)
-                                pending_clear(rt)
+                                pending_clear(mut rt)
                                 evictions += 1
                             }
                             match rt.meta.reserve(rip, clen.to_u32()) {
@@ -1434,7 +1407,16 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                 if trace {
                     trace_line(true, "CALL rip=$rip host_off=${host - rt.cache.mem.base} steps=$steps\n")
                 }
+                let fl = rt.meta.flags_of(slot)
                 let bud = CHAIN_BUDGET - rot
+                if (fl & FLAG_HOT) == 0 {
+                    if (fl & FLAG_SELF_LOOP) != 0 && bud > SELF_LOOP_PROBE {
+                        bud = SELF_LOOP_PROBE
+                    }
+                    if steps == 0 && bud > FIRST_PROBE {
+                        bud = FIRST_PROBE
+                    }
+                }
                 rot = (rot + 17) & 63
                 cpu.words[W_CHAIN_BUDGET] = bud
                 let next = call_block(rt.cache.mem, host - rt.cache.mem.base, mut cpu)
@@ -1450,7 +1432,7 @@ pub fn run_elf_inner(mut rt: Runtime, mut cpu: Cpu, mut st: lysis.syscall.Syscal
                     }
                     tso_check = true
                 }
-                if !rt.meta.is_hot(slot) {
+                if (fl & FLAG_HOT) == 0 {
                     let h_old = rt.meta.hotness(slot)
                     let h_new = rt.meta.bump_hotness_n(slot, elapsed)
                     if h_old <= HOT_THRESHOLD && h_new > HOT_THRESHOLD {

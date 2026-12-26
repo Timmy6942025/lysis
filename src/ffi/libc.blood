@@ -12,6 +12,7 @@ pub shareable extern service Libc {
     fn dlsym(handle: u64, sym: std.ffi.CStr) -> u64 = "dlsym"
     fn write(fd: i32, buf: [u8]) -> i64 = "write"
     fn memcpy(dst: u64, src: [u8], n: u64) -> u64 = "memcpy"
+    fn fflush(stream: u64) -> i32 = "fflush"
     fn lysis_dyn_thread_count() -> u64 = "lysis_dyn_thread_count"
     fn lysis_host_thread_count() -> i32 = "lysis_host_thread_count"
     fn lysis_dyn_thunk_for_idx(idx: u64) -> u64 = "lysis_dyn_thunk_for_idx"
@@ -22,6 +23,14 @@ pub shareable extern service Libc {
     fn lysis_host_jit_writable(addr: u64, len: u64) = "lysis_host_jit_writable"
     fn lysis_host_jit_executable(addr: u64, len: u64) = "lysis_host_jit_executable"
     fn lysis_host_icache_flush(addr: u64, len: u64) = "lysis_host_icache_flush"
+    fn lysis_host_jit_copy(addr: u64, src: [u8]) = "lysis_host_jit_copy"
+    fn lysis_host_jit_patch_u32(addr: u64, word: u32) = "lysis_host_jit_patch_u32"
+    fn lysis_host_read_bytes(src: u64, dst: [u8]) = "lysis_host_read_bytes"
+    fn lysis_host_random(dst: u64, len: u64) -> i32 = "lysis_host_random"
+    fn lysis_host_read_file(path: [u8], dst: [u8]) -> i64 = "lysis_host_read_file"
+    fn lysis_host_copy(dst: u64, src: u64, len: u64) = "lysis_host_copy"
+    fn lysis_host_zero(dst: u64, len: u64) = "lysis_host_zero"
+    fn lysis_host_write_from_slice(dst: u64, src: [u8], src_off: u64, len: u64) = "lysis_host_write_from_slice"
     fn lysis_host_has_lse() -> i32 = "lysis_host_has_lse"
     fn lysis_host_has_aes() -> i32 = "lysis_host_has_aes"
     fn lysis_host_has_sha2() -> i32 = "lysis_host_has_sha2"
@@ -91,41 +100,21 @@ pub fn raw_write_u64(p: u64, x: u64) needs { std.Unsafe } {
     v.write(x)
 }
 
-pub fn raw_copy(dst: u64, src: u64, n: u64) needs { std.Unsafe } {
-    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
-    let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(src)
-    let i: u64 = 0
-    while i < n {
-        d.byte_add(i).write(s.byte_add(i).read())
-        i += 1
-    }
+pub fn raw_copy(dst: u64, src: u64, n: u64) needs { lysis.ffi.Libc, std.Unsafe } {
+    lysis.ffi.Libc.lysis_host_copy(dst, src, n)
 }
 
-pub fn raw_zero(dst: u64, n: u64) needs { std.Unsafe } {
-    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
-    let i: u64 = 0
-    while i < n {
-        d.byte_add(i).write(0)
-        i += 1
-    }
+pub fn raw_zero(dst: u64, n: u64) needs { lysis.ffi.Libc, std.Unsafe } {
+    lysis.ffi.Libc.lysis_host_zero(dst, n)
 }
 
-pub fn raw_write_from_slice(dst: u64, src: [u8], src_off: u64, n: u64) needs { std.Unsafe } {
-    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(dst)
-    let i: u64 = 0
-    while i < n {
-        d.byte_add(i).write(src[src_off + i])
-        i += 1
-    }
+pub fn raw_write_from_slice(dst: u64, src: [u8], src_off: u64, n: u64) needs { lysis.ffi.Libc, std.Unsafe } {
+    lysis.ffi.Libc.lysis_host_write_from_slice(dst, src, src_off, n)
 }
 
-pub fn raw_read_into_slice(src: u64, mut out: [u8], n: u64) needs { std.Unsafe } {
-    let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(src)
-    let i: u64 = 0
-    while i < n {
-        out[i] = s.byte_add(i).read()
-        i += 1
-    }
+pub fn raw_read_into_slice(src: u64, mut out: [u8], n: u64) needs { lysis.ffi.Libc, std.Unsafe } {
+    let m = std.num.min(n, out.len())
+    lysis.ffi.Libc.lysis_host_read_bytes(src, out[0..m])
 }
 
 /// Read a NUL-terminated UTF-8 string from raw memory into an owned `str` (max `max_len` bytes).

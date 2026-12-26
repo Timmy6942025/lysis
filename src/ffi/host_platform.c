@@ -11,6 +11,9 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 
 #include "arm64_baseline.h"
 
@@ -27,6 +30,7 @@
 #ifdef __linux__
 #include <sys/auxv.h>
 #include <fcntl.h>
+#include <sys/random.h>
 #endif
 #endif
 
@@ -110,6 +114,77 @@ void lysis_host_icache_flush(uint64_t addr, uint64_t len) {
 #else
     __builtin___clear_cache((char *)(uintptr_t)addr, (char *)(uintptr_t)(addr + len));
 #endif
+}
+
+void lysis_host_jit_copy(uint64_t addr, const uint8_t *src, uint64_t len) {
+    lysis_host_jit_writable(addr, len);
+    memcpy((void *)(uintptr_t)addr, src, (size_t)len);
+    lysis_host_jit_executable(addr, len);
+    lysis_host_icache_flush(addr, len);
+}
+
+void lysis_host_jit_patch_u32(uint64_t addr, uint32_t word) {
+    lysis_host_jit_writable(addr, 4);
+    *(volatile uint32_t *)(uintptr_t)addr = word;
+    lysis_host_jit_executable(addr, 4);
+    lysis_host_icache_flush(addr, 4);
+}
+
+int64_t lysis_host_read_file(const uint8_t *path, uint64_t path_len, uint8_t *dst, uint64_t cap) {
+#ifdef _WIN32
+    (void)path; (void)path_len; (void)dst; (void)cap;
+    return -1;
+#else
+    if (path_len == 0 || path_len >= 4096) return -1;
+    char p[4096];
+    memcpy(p, path, (size_t)path_len);
+    p[path_len] = 0;
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) return -1;
+    uint64_t total = 0;
+    while (total < cap) {
+        ssize_t n = read(fd, dst + total, (size_t)(cap - total));
+        if (n < 0) { close(fd); return -1; }
+        if (n == 0) break;
+        total += (uint64_t)n;
+    }
+    if (total == cap) {
+        uint8_t extra;
+        ssize_t n = read(fd, &extra, 1);
+        if (n > 0) { close(fd); return -2; }
+    }
+    close(fd);
+    return (int64_t)total;
+#endif
+}
+
+int32_t lysis_host_random(uint64_t dst, uint64_t len) {
+#if defined(__APPLE__)
+    arc4random_buf((void *)(uintptr_t)dst, (size_t)len);
+    return 1;
+#elif defined(_WIN32)
+    (void)dst; (void)len;
+    return 0;
+#else
+    return getentropy((void *)(uintptr_t)dst, (size_t)len) == 0 ? 1 : 0;
+#endif
+}
+
+void lysis_host_read_bytes(uint64_t src, uint8_t *dst, uint64_t len) {
+    memcpy(dst, (const void *)(uintptr_t)src, (size_t)len);
+}
+
+void lysis_host_copy(uint64_t dst, uint64_t src, uint64_t len) {
+    memcpy((void *)(uintptr_t)dst, (const void *)(uintptr_t)src, (size_t)len);
+}
+
+void lysis_host_zero(uint64_t dst, uint64_t len) {
+    memset((void *)(uintptr_t)dst, 0, (size_t)len);
+}
+
+void lysis_host_write_from_slice(uint64_t dst, const uint8_t *src, uint64_t src_len, uint64_t src_off, uint64_t len) {
+    if (src_off > src_len || len > src_len - src_off) return;
+    memcpy((void *)(uintptr_t)dst, src + src_off, (size_t)len);
 }
 
 int32_t lysis_host_has_lse(void) {

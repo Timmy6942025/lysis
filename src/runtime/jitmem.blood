@@ -54,10 +54,7 @@ pub fn free_region(regv: Region) needs { lysis.ffi.Libc } {
 /// the instruction cache.
 pub fn write_code_buf(regv: Region, off: u64, b: lysis.emit.CodeBuf) needs { lysis.ffi.Libc, std.Unsafe } {
     let n = lysis.emit.CodeBuf.len(b)
-    lysis.ffi.Libc.lysis_host_jit_writable(regv.base, regv.len)
-    let _ = lysis.ffi.Libc.memcpy(regv.base + off, b.bytes[0..n], n)
-    lysis.ffi.Libc.lysis_host_jit_executable(regv.base, regv.len)
-    lysis.ffi.Libc.lysis_host_icache_flush(regv.base + off, n)
+    lysis.ffi.Libc.lysis_host_jit_copy(regv.base + off, b.bytes[0..n])
 }
 
 /// Call the block at `regv.base + off` with the CPU state pointer in X0.
@@ -85,37 +82,16 @@ pub fn write_byte(regv: Region, off: u64, v: u8) needs { std.Unsafe } {
 
 // W1-11 additions: byte/u32 accessors for guest memory, SoA metadata and code patching.
 /// Copy `out.len()` bytes from raw host/guest address `addr` into `out`; returns the count.
-pub fn read_bytes(addr: u64, mut out: [u8]) -> u64 needs { std.Unsafe } {
-    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+pub fn read_bytes(addr: u64, mut out: [u8]) -> u64 needs { lysis.ffi.Libc, std.Unsafe } {
     let n = out.len()
-    for i in 0..n {
-        out[i] = p.byte_add(i).read()
-    }
+    lysis.ffi.Libc.lysis_host_read_bytes(addr, out[0..n])
     n
 }
 
 /// Copy up to `n` bytes from `addr` into `out` (bounded by `out.len()`).
-pub fn read_bytes_upto(addr: u64, mut out: [u8], n: u64) -> u64 needs { std.Unsafe } {
-    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
-    let q: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+pub fn read_bytes_upto(addr: u64, mut out: [u8], n: u64) -> u64 needs { lysis.ffi.Libc, std.Unsafe } {
     let m = std.num.min(n, out.len())
-    let i: u64 = 0
-    while i + 8 <= m {
-        let v = q.byte_add(i).read()
-        out[i] = (v & 0xFF).to_u8()
-        out[i + 1] = ((v >> 8) & 0xFF).to_u8()
-        out[i + 2] = ((v >> 16) & 0xFF).to_u8()
-        out[i + 3] = ((v >> 24) & 0xFF).to_u8()
-        out[i + 4] = ((v >> 32) & 0xFF).to_u8()
-        out[i + 5] = ((v >> 40) & 0xFF).to_u8()
-        out[i + 6] = ((v >> 48) & 0xFF).to_u8()
-        out[i + 7] = ((v >> 56) & 0xFF).to_u8()
-        i += 8
-    }
-    while i < m {
-        out[i] = p.byte_add(i).read()
-        i += 1
-    }
+    lysis.ffi.Libc.lysis_host_read_bytes(addr, out[0..m])
     m
 }
 
@@ -133,11 +109,7 @@ pub fn write_u32(regv: Region, off: u64, v: u32) needs { std.Unsafe } {
 
 /// Patch one 32-bit instruction word in a MAP_JIT code region (W^X toggle + icache flush).
 pub fn patch_code_u32(regv: Region, off: u64, w: u32) needs { lysis.ffi.Libc, std.Unsafe } {
-    lysis.ffi.Libc.lysis_host_jit_writable(regv.base, regv.len)
-    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(regv.base)
-    p.byte_add(off).write(w)
-    lysis.ffi.Libc.lysis_host_jit_executable(regv.base, regv.len)
-    lysis.ffi.Libc.lysis_host_icache_flush(regv.base + off, 4)
+    lysis.ffi.Libc.lysis_host_jit_patch_u32(regv.base + off, w)
 }
 
 // ---- W1-13 additions: guest memory access for the loaders ----
