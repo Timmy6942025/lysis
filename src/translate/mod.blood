@@ -323,6 +323,16 @@ priv fn pending_regs_preserved(insn: lysis.ir.Insn, st: lysis.translate.TrState)
     !touches
 }
 
+/// True when the target address starts with flag-killing instructions, using the
+/// code window already fetched for this translation. Shares flags_dead_after so
+/// INC/DEC CF preservation, register-count shifts, and lock prefixes stay identical.
+priv fn flags_dead_at(code: [u8], base_rip: u64, addr: u64) -> bool {
+    if addr < base_rip || addr >= base_rip + code.len() {
+        return false
+    }
+    flags_dead_after(code, base_rip, addr - base_rip)
+}
+
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.ArmReg(lysis.isa.x86.XReg.code(r))
 }
@@ -496,6 +506,16 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                 }
                 st.flags_dead = dead
                 st.dead_done = false
+                let exit_flags_dead = false
+                if st.fl_pending && !st.fl_recorded && insn.op == .Jmp {
+                    match insn.ops[0] {
+                        .Rel(rel) => {
+                            let target = (insn.rip.to_i64() + insn.len.to_i64() + rel).to_u64()
+                            exit_flags_dead = flags_dead_at(code, rip, target)
+                        }
+                        _ => {}
+                    }
+                }
                 if st.fl_pending {
                     if kill || dead {
                         st.fl_pending = false
@@ -505,6 +525,9 @@ priv fn translate_block_abi(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf, w
                     } else if insn.op == .Setcc && lysis.translate.int.can_fast_cc(insn.cc, st) {
                     } else if !st.fl_recorded && is_flag_neutral(insn.op) && pending_regs_preserved(insn, st) {
                     } else if insn.op == .Cmov && lysis.translate.int.can_fast_cc(insn.cc, st) && lysis.translate.int.cmov_preserves_pending(insn, st) {
+                    } else if exit_flags_dead {
+                        st.fl_pending = false
+                        st.fl_recorded = false
                     } else {
                         lysis.translate.int.flush_pending(mut buf, mut st)
                     }
