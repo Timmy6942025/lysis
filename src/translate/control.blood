@@ -45,8 +45,17 @@ priv fn rel_target(n: lysis.ir.Insn, rel: i64) -> u64 {
     (n.rip.to_i64() + n.len.to_i64() + rel).to_u64()
 }
 
+/// Restore the block's return address saved by the first inlined import call. Every
+/// exit path (chained, epilogue, IBTC) must run this before leaving the block body.
+pub fn restore_import_x30(mut b: lysis.emit.CodeBuf, st: lysis.translate.TrState) {
+    if st.import_x30 {
+        lysis.emit.arm64.ldr_x(mut b, rx(30), lysis.isa.arm64.sp(), 40)
+    }
+}
+
 /// Emit the unconditional exit: a patchable `B` placeholder at `st.exit_at`.
 priv fn emit_exit(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, end: lysis.ir.EndKind) {
+    restore_import_x30(mut b, st)
     st.exit_at = b.len()
     lysis.emit.arm64.b_here(mut b, 0)
     st.has_exit = true
@@ -66,6 +75,7 @@ priv fn emit_chain_exit(
     let x17 = rx(17)
     let x28 = rx(28)
     let x23 = rx(23)
+    restore_import_x30(mut b, st)
     if st.win_abi {
         lysis.emit.arm64.ldr_x(mut b, x17, x28, lysis.runtime.OFF_CHAIN_BUDGET)
         lysis.emit.arm64.sub_imm_x(mut b, x17, x17, 1)
@@ -100,6 +110,7 @@ priv fn emit_cond_exit(
     let x28 = rx(28)
     let x23 = rx(23)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    restore_import_x30(mut b, st)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
     lysis.emit.arm64.msr_nzcv(mut b, rx(20))
@@ -166,6 +177,7 @@ priv fn emit_count_zero(
         lysis.emit.arm64.cmp_imm_w(mut b, rcx, 0)
     }
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    restore_import_x30(mut b, st)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Eq, 0)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
@@ -196,6 +208,7 @@ priv fn emit_loop(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState, us
     }
     lysis.emit.arm64.str_x(mut b, rcx, rx(28), lysis.runtime.W_RCX * 8)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    restore_import_x30(mut b, st)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
@@ -242,6 +255,7 @@ priv fn emit_loop_cc(
     lysis.emit.arm64.csel_w(mut b, x16, zr, x16, lysis.isa.arm64.Cond.Eq)
     lysis.emit.arm64.cmp_imm_w(mut b, x16, 0)
     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+    restore_import_x30(mut b, st)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, lysis.isa.arm64.Cond.Ne, 0)
     lysis.emit.arm64.msr_nzcv(mut b, x17)
@@ -286,22 +300,27 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
     let fall = insn.rip + insn.len.to_u64()
     let x28 = rx(28)
     let x19 = rx(19)
-    let x20 = rx(20)
     let x4 = rx(4)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), fall)
     lysis.emit.arm64.str_x_pre(mut b, rx(16), x4, -8)
     // The block loop already flushed dirty GPRs to Cpu before the call; only the
     // pushed RSP changed after that flush, so sync word 4 for stack arguments.
     lysis.emit.arm64.str_x(mut b, x4, x28, lysis.runtime.W_RSP * 8)
-    lysis.emit.arm64.mrs_nzcv(mut b, x19)
-    lysis.emit.arm64.mov_reg_x(mut b, x20, rx(30))
+    if !st.flags_dead {
+        lysis.emit.arm64.mrs_nzcv(mut b, x19)
+    }
+    if !st.import_x30 {
+        // Save the block's return address in the free frame slot once per block; the
+        // host thunk clobbers X30 and every exit path restores it from [sp, #40].
+        lysis.emit.arm64.str_x(mut b, rx(30), lysis.isa.arm64.sp(), 40)
+        st.import_x30 = true
+    }
     if st.vec_touched {
         lysis.translate.sse.emit_v_epilogue_mask(mut b, st.vec_mask & 0xFFFF, (st.vec_mask >> 16) & 0xFFFF)
     }
     lysis.emit.arm64.mov_reg_x(mut b, rx(0), x28)
     lysis.emit.arm64.mov_imm_x(mut b, rx(16), arm)
     lysis.emit.arm64.blr(mut b, rx(16))
-    lysis.emit.arm64.mov_reg_x(mut b, rx(30), x20)
     if st.vec_needed {
         lysis.translate.sse.emit_v_prologue_mask(mut b, st.vec_mask & 0xFFFF, (st.vec_mask >> 16) & 0xFFFF)
     }
@@ -311,7 +330,13 @@ pub fn translate_call_import(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut
         i += 2
     }
     lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
-    lysis.emit.arm64.msr_nzcv(mut b, x19)
+    if st.flags_dead {
+        // The host thunk clobbers NZCV; the flags are dead (overwritten before any read).
+        st.nzcv_valid = false
+        st.cf_pos = false
+    } else {
+        lysis.emit.arm64.msr_nzcv(mut b, x19)
+    }
     // After the reload every GPR matches Cpu except RSP (popped back above Cpu word 4).
     st.gpr_dirty = 1u64 << 4
     let _ = rel

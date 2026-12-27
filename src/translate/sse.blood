@@ -14,6 +14,54 @@ pub const OFF_VSCRATCH0: u64 = 768
 pub const OFF_SCALAR_TMP: u64 = 800
 pub const OFF_VSCRATCH1: u64 = 784
 
+/// Per-block knowledge of XMM registers whose upper lanes are known zero.
+/// `hi32_zero` bit r: bits 32..127 of V_r are zero, so a single-precision scalar write
+/// (which zeroes bits 32..127) is exact. `hi64_zero` bit r: bits 64..127 are zero, so a
+/// double-precision scalar write is exact. Scalar FP instructions zero the upper bits of
+/// their destination vector register, so a direct write preserves the known-zero state.
+@derive(Copy)
+pub struct SseState {
+    pub hi32_zero: u64 = 0
+    pub hi64_zero: u64 = 0
+}
+
+@inline
+priv fn sst_keep(mut sst: SseState, old: SseState, d: u64) {
+    let bit = 1u64 << d
+    sst.hi32_zero |= old.hi32_zero & bit
+    sst.hi64_zero |= old.hi64_zero & bit
+}
+
+@inline
+priv fn sst_copy(mut sst: SseState, old: SseState, d: u64, s: u64) {
+    let bit = 1u64 << d
+    let sbit = 1u64 << s
+    if (old.hi32_zero & sbit) != 0 { sst.hi32_zero |= bit }
+    if (old.hi64_zero & sbit) != 0 { sst.hi64_zero |= bit }
+}
+
+@inline
+priv fn sst_zero32(mut sst: SseState, d: u64) {
+    let bit = 1u64 << d
+    sst.hi32_zero |= bit
+    sst.hi64_zero |= bit
+}
+
+@inline
+priv fn sst_zero64(mut sst: SseState, d: u64) {
+    sst.hi64_zero |= 1u64 << d
+}
+
+@inline
+priv fn sst_hi32(old: SseState, r: u64) -> bool {
+    (old.hi32_zero & (1u64 << r)) != 0
+}
+
+@inline
+priv fn sst_hi64(old: SseState, r: u64) -> bool {
+    (old.hi64_zero & (1u64 << r)) != 0
+}
+
 // ---------------------------------------------------------------------------
 // Raw NEON emitters (all words verified with clang 21 / otool on arm64)
 // ---------------------------------------------------------------------------
@@ -894,14 +942,17 @@ priv fn fp_minmax_x86(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: b
 /// Scalar FP operation: low lane of dst gets `low(a) op low(bb)`; the upper bits of dst
 /// are preserved (legacy SSE and VEX src1-copy semantics both keep them in dst).
 /// `op`: 0 add, 1 sub, 2 mul, 3 div, 4 sqrt(unary, b ignored), 5 max, 6 min.
-priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bool, op: u32, s0: u64) {
+/// When `direct` is true the destination's upper lanes are known zero, so the scalar op
+/// writes `d` itself (ARM64 zeroes the upper bits) and the insert is skipped.
+priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bool, op: u32, s0: u64, direct: bool) {
+    let dst: u64 = if direct { d } else { s0 }
     if op == 4 {
-        e_vfsqrt(mut b, false, dbl, s0, bb)
+        e_vfsqrt(mut b, false, dbl, dst, bb)
     } else if op == 5 || op == 6 {
         // x86 max: (a > b) ? a : b ; min: (a < b) ? a : b ; ordered compare selects b on NaN/equal.
         e_fcmp_scalar(mut b, dbl, a, bb)
         let cond: lysis.isa.arm64.Cond = if op == 5 { .Gt } else { .Lt }
-        e_fcsel_scalar(mut b, dbl, s0, a, bb, cond)
+        e_fcsel_scalar(mut b, dbl, dst, a, bb, cond)
     } else {
         let armop: u32 = match op {
             0 => 2
@@ -909,9 +960,9 @@ priv fn fp_scalar_op(mut b: lysis.emit.CodeBuf, d: u64, a: u64, bb: u64, dbl: bo
             2 => 0
             _ => 1
         }
-        e_fadd_s(mut b, dbl, s0, a, bb, armop)
+        e_fadd_s(mut b, dbl, dst, a, bb, armop)
     }
-    e_ins_elt0(mut b, dbl, d, s0)
+    if !direct { e_ins_elt0(mut b, dbl, d, s0) }
 }
 
 // ---------------------------------------------------------------------------
@@ -974,24 +1025,48 @@ pub fn translate_sse_h(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64
 }
 
 pub fn translate_sse_h_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64, eaf: u64, tso: bool) -> bool {
+    let sst = SseState { hi32_zero: 0, hi64_zero: 0 }
+    translate_sse_h_state(insn, mut b, hint, eaf, tso, mut sst)
+}
+
+/// Stateful entry point used by the Tier-1 block translator: `sst` carries the known-zero
+/// upper-lane state across instructions in a block so scalar SSE ops can write their
+/// destination directly instead of going through a scratch register and lane insert.
+pub fn translate_sse_h_state(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint: u64, eaf: u64, tso: bool, mut sst: SseState) -> bool {
     let is256 = insn_is256(insn)
     let is_vex = insn_is_vex(insn)
     let cop = canon(insn.op)
+    let old = sst
+    // Any instruction that writes an XMM/YMM destination invalidates the known-zero
+    // upper-lane state for that register unless a tracked handler below re-establishes it.
+    let writes_dest = match cop {
+        .Comiss | .Ucomiss | .Comisd | .Ucomisd | .Ptest | .Movmskps | .Movmskpd | .Pmovmskb
+        | .Pextrb | .Pextrw | .Pextrd | .Pextrq | .Extractps | .Stmxcsr | .Ldmxcsr | .Prefetch
+        | .Vzeroupper | .Vzeroall => false,
+        _ => true
+    }
+    if writes_dest {
+        match insn.ops[0] {
+            .Xmm(r) => { let d: u64 = r; sst.hi32_zero = sst.hi32_zero & ~(1u64 << d); sst.hi64_zero = sst.hi64_zero & ~(1u64 << d) }
+            .Ymm(r) => { let d: u64 = r; sst.hi32_zero = sst.hi32_zero & ~(1u64 << d); sst.hi64_zero = sst.hi64_zero & ~(1u64 << d) }
+            _ => {}
+        }
+    }
     match cop {
-        .Movaps => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movups => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movapd => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movupd => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movdqa => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movdqu => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Lddqu => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movntdq => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movntps => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movntdqa => handle_mov16(mut b, insn, is256, is_vex, hint, eaf),
-        .Movss => handle_mov_scalar(mut b, insn, is_vex, false, hint),
-        .Movsd => handle_mov_scalar(mut b, insn, is_vex, true, hint),
-        .Movd => handle_movd_movq(mut b, insn, is_vex, false, eaf),
-        .Movq => handle_movd_movq(mut b, insn, is_vex, true, eaf),
+        .Movaps => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movups => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movapd => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movupd => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movdqa => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movdqu => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Lddqu => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movntdq => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movntps => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movntdqa => handle_mov16(mut b, insn, is256, is_vex, hint, eaf, old, mut sst),
+        .Movss => handle_mov_scalar(mut b, insn, is_vex, false, hint, old, mut sst),
+        .Movsd => handle_mov_scalar(mut b, insn, is_vex, true, hint, old, mut sst),
+        .Movd => handle_movd_movq(mut b, insn, is_vex, false, eaf, mut sst),
+        .Movq => handle_movd_movq(mut b, insn, is_vex, true, eaf, mut sst),
         .Movlhps => handle_mov_hps(mut b, insn, 0),
         .Movhlps => handle_mov_hps(mut b, insn, 1),
         .Movlps => handle_mov_hps(mut b, insn, 2),
@@ -1008,34 +1083,34 @@ pub fn translate_sse_h_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint
         .Maxpd => handle_fp_bin(mut b, insn, is256, is_vex, 4, true, false, hint, eaf),
         .Minps => handle_fp_bin(mut b, insn, is256, is_vex, 5, false, false, hint, eaf),
         .Minpd => handle_fp_bin(mut b, insn, is256, is_vex, 5, true, false, hint, eaf),
-        .Addss => handle_fp_scalar(mut b, insn, is_vex, 0, false, hint),
-        .Addsd => handle_fp_scalar(mut b, insn, is_vex, 0, true, hint),
-        .Subss => handle_fp_scalar(mut b, insn, is_vex, 1, false, hint),
-        .Subsd => handle_fp_scalar(mut b, insn, is_vex, 1, true, hint),
-        .Mulss => handle_fp_scalar(mut b, insn, is_vex, 2, false, hint),
-        .Mulsd => handle_fp_scalar(mut b, insn, is_vex, 2, true, hint),
-        .Divss => handle_fp_scalar(mut b, insn, is_vex, 3, false, hint),
-        .Divsd => handle_fp_scalar(mut b, insn, is_vex, 3, true, hint),
+        .Addss => handle_fp_scalar(mut b, insn, is_vex, 0, false, hint, old, mut sst),
+        .Addsd => handle_fp_scalar(mut b, insn, is_vex, 0, true, hint, old, mut sst),
+        .Subss => handle_fp_scalar(mut b, insn, is_vex, 1, false, hint, old, mut sst),
+        .Subsd => handle_fp_scalar(mut b, insn, is_vex, 1, true, hint, old, mut sst),
+        .Mulss => handle_fp_scalar(mut b, insn, is_vex, 2, false, hint, old, mut sst),
+        .Mulsd => handle_fp_scalar(mut b, insn, is_vex, 2, true, hint, old, mut sst),
+        .Divss => handle_fp_scalar(mut b, insn, is_vex, 3, false, hint, old, mut sst),
+        .Divsd => handle_fp_scalar(mut b, insn, is_vex, 3, true, hint, old, mut sst),
         .Sqrtps => handle_fp_unary(mut b, insn, is256, is_vex, 4, false, hint),
         .Sqrtpd => handle_fp_unary(mut b, insn, is256, is_vex, 4, true, hint),
-        .Sqrtss => handle_fp_scalar(mut b, insn, is_vex, 4, false, hint),
-        .Sqrtsd => handle_fp_scalar(mut b, insn, is_vex, 4, true, hint),
-        .Maxss => handle_fp_scalar(mut b, insn, is_vex, 5, false, hint),
-        .Maxsd => handle_fp_scalar(mut b, insn, is_vex, 5, true, hint),
-        .Minss => handle_fp_scalar(mut b, insn, is_vex, 6, false, hint),
-        .Minsd => handle_fp_scalar(mut b, insn, is_vex, 6, true, hint),
-        .Andps => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint),
-        .Andpd => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint),
-        .Orps => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint),
-        .Orpd => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint),
-        .Xorps => handle_bitwise(mut b, insn, is256, is_vex, 4, false, hint),
-        .Xorpd => handle_bitwise(mut b, insn, is256, is_vex, 4, false, hint),
-        .Andnps => handle_bitwise(mut b, insn, is256, is_vex, 0, true, hint),
-        .Andnpd => handle_bitwise(mut b, insn, is256, is_vex, 0, true, hint),
-        .Pand => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint),
-        .Por => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint),
-        .Pxor => handle_bitwise(mut b, insn, is256, is_vex, 4, false, hint),
-        .Pandn => handle_bitwise(mut b, insn, is256, is_vex, 0, true, hint),
+        .Sqrtss => handle_fp_scalar(mut b, insn, is_vex, 4, false, hint, old, mut sst),
+        .Sqrtsd => handle_fp_scalar(mut b, insn, is_vex, 4, true, hint, old, mut sst),
+        .Maxss => handle_fp_scalar(mut b, insn, is_vex, 5, false, hint, old, mut sst),
+        .Maxsd => handle_fp_scalar(mut b, insn, is_vex, 5, true, hint, old, mut sst),
+        .Minss => handle_fp_scalar(mut b, insn, is_vex, 6, false, hint, old, mut sst),
+        .Minsd => handle_fp_scalar(mut b, insn, is_vex, 6, true, hint, old, mut sst),
+        .Andps => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint, old, mut sst),
+        .Andpd => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint, old, mut sst),
+        .Orps => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint, old, mut sst),
+        .Orpd => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint, old, mut sst),
+        .Xorps => handle_bitwise(mut b, insn, is256, is_vex, 4, false, hint, old, mut sst),
+        .Xorpd => handle_bitwise(mut b, insn, is256, is_vex, 4, false, hint, old, mut sst),
+        .Andnps => handle_bitwise(mut b, insn, is256, is_vex, 0, true, hint, old, mut sst),
+        .Andnpd => handle_bitwise(mut b, insn, is256, is_vex, 0, true, hint, old, mut sst),
+        .Pand => handle_bitwise(mut b, insn, is256, is_vex, 0, false, hint, old, mut sst),
+        .Por => handle_bitwise(mut b, insn, is256, is_vex, 2, false, hint, old, mut sst),
+        .Pxor => handle_bitwise(mut b, insn, is256, is_vex, 4, false, hint, old, mut sst),
+        .Pandn => handle_bitwise(mut b, insn, is256, is_vex, 0, true, hint, old, mut sst),
         .Cmpps => handle_cmpps(mut b, insn, is256, is_vex, false, false),
         .Cmppd => handle_cmpps(mut b, insn, is256, is_vex, true, false),
         .Cmpss => handle_cmpps(mut b, insn, false, is_vex, false, true),
@@ -1044,14 +1119,14 @@ pub fn translate_sse_h_mode(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, hint
         .Ucomiss => handle_comi(mut b, insn, false, hint),
         .Comisd => handle_comi(mut b, insn, true, hint),
         .Ucomisd => handle_comi(mut b, insn, true, hint),
-        .Cvtsi2ss => handle_cvtsi2f(mut b, insn, is_vex, false, hint),
-        .Cvtsi2sd => handle_cvtsi2f(mut b, insn, is_vex, true, hint),
+        .Cvtsi2ss => handle_cvtsi2f(mut b, insn, is_vex, false, hint, old, mut sst),
+        .Cvtsi2sd => handle_cvtsi2f(mut b, insn, is_vex, true, hint, old, mut sst),
         .Cvttss2si => handle_cvtf2si(mut b, insn, false, true, hint),
         .Cvttsd2si => handle_cvtf2si(mut b, insn, true, true, hint),
         .Cvtss2si => handle_cvtf2si(mut b, insn, false, false, hint),
         .Cvtsd2si => handle_cvtf2si(mut b, insn, true, false, hint),
-        .Cvtss2sd => handle_cvt_fp(mut b, insn, is_vex, false, hint),
-        .Cvtsd2ss => handle_cvt_fp(mut b, insn, is_vex, true, hint),
+        .Cvtss2sd => handle_cvt_fp(mut b, insn, is_vex, false, hint, old, mut sst),
+        .Cvtsd2ss => handle_cvt_fp(mut b, insn, is_vex, true, hint, old, mut sst),
         .Cvtps2pd => handle_cvt_widen2(mut b, insn, is256, is_vex, false),
         .Cvtdq2pd => handle_cvt_widen2(mut b, insn, is256, is_vex, true),
         .Cvtdq2ps => handle_cvt_dq_ps(mut b, insn, is256, is_vex, 0),
@@ -1214,7 +1289,7 @@ priv fn handle_vzeroupper(mut b: lysis.emit.CodeBuf, all: bool) -> bool {
     true
 }
 
-priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool, hint: u64, eaf: u64) -> bool {
+priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool, hint: u64, eaf: u64, old: SseState, mut sst: SseState) -> bool {
     let _ = hint
     let ex = operand_ex(n, is256)
     let s0 = pick_scratch(ex, 31)
@@ -1240,10 +1315,12 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
                     }
                 }
             } else {
+                let .Some(s) = reg_index(n.ops[1]) else { return false }
                 for h in 0..halves {
                     let part = src_reg(mut b, n, n.ops[1], is256, h, s0, 0, 0)
-                    e_vmov(mut b, half_reg(d, h), part)
+                    if half_reg(d, h) != part { e_vmov(mut b, half_reg(d, h), part) }
                 }
+                sst_copy(mut sst, old, d, s)
             }
             if is_vex && !is256 {
                 e_vmovi_zero(mut b, d + 16)
@@ -1266,10 +1343,12 @@ priv fn handle_mov16(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, i
                     e_ldr_q(mut b, d + 16, 16, 16)
                 }
             } else {
+                let .Some(s) = reg_index(n.ops[1]) else { return false }
                 for h in 0..2 {
                     let part = src_reg(mut b, n, n.ops[1], true, h, s0, 0, 0)
-                    e_vmov(mut b, half_reg(d, h), part)
+                    if half_reg(d, h) != part { e_vmov(mut b, half_reg(d, h), part) }
                 }
+                sst_copy(mut sst, old, d, s)
             }
             true
         }
@@ -1561,7 +1640,7 @@ priv fn handle_fp_unary(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool
     }
 }
 
-priv fn handle_fp_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, op: u32, dbl: bool, hint: u64) -> bool {
+priv fn handle_fp_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, op: u32, dbl: bool, hint: u64, old: SseState, mut sst: SseState) -> bool {
     let ex = operand_ex(n, false)
     let h1: u64 = hint & 255
     let h2: u64 = (hint >> 8) & 255
@@ -1576,13 +1655,31 @@ priv fn handle_fp_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bo
             let srcop: lysis.isa.x86.Operand = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
             if !free0 { spill_v(mut b, s0, OFF_VSCRATCH0) }
             if !free1 { spill_v(mut b, s1, OFF_VSCRATCH1) }
+            let direct = false
+            let a: u64 = d
             if is_vex && n.nops >= 3 {
                 let c1 = src_reg(mut b, n, n.ops[1], false, 0, s0, scalar_kind, 0)
-                e_vmov(mut b, d, c1)
+                if c1 == d {
+                    sst_keep(mut sst, old, d)
+                } else if (if dbl { sst_hi64(old, c1) } else { sst_hi32(old, c1) }) {
+                    direct = true
+                    a = c1
+                } else {
+                    e_vmov(mut b, d, c1)
+                    sst_copy(mut sst, old, d, c1)
+                }
+            } else if (if dbl { sst_hi64(old, d) } else { sst_hi32(old, d) }) {
+                direct = true
+                a = d
+            } else {
+                sst_keep(mut sst, old, d)
             }
             let bb = src_reg(mut b, n, srcop, false, 0, s1, scalar_kind, 0)
-            let a: u64 = if op == 4 { bb } else { d }
-            fp_scalar_op(mut b, d, a, bb, dbl, op, s0)
+            let src_a: u64 = if op == 4 { bb } else { a }
+            fp_scalar_op(mut b, d, src_a, bb, dbl, op, s0, direct)
+            if direct {
+                if dbl { sst_zero64(mut sst, d) } else { sst_zero32(mut sst, d) }
+            }
             if is_vex { e_vmovi_zero(mut b, d + 16) }
             if !free1 { restore_v(mut b, s1, OFF_VSCRATCH1) }
             if !free0 { restore_v(mut b, s0, OFF_VSCRATCH0) }
@@ -1603,7 +1700,7 @@ priv fn vex_zero_upper(mut b: lysis.emit.CodeBuf, d: u64, is_vex: bool, is256: b
 }
 
 /// MOVSS / MOVSD.
-priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, dbl: bool, hint: u64) -> bool {
+priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, dbl: bool, hint: u64, old: SseState, mut sst: SseState) -> bool {
     let sz: u32 = if dbl { 1 } else { 2 }
     match n.ops[0] {
         .Xmm(r) => {
@@ -1620,6 +1717,8 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
                         if dbl { e_ldr_d(mut b, d, 16, 0) } else { e_ldr_s(mut b, d, 16, 0) }
                     }
                     vex_zero_upper(mut b, d, is_vex, false)
+                    // LDR S zeroes bits 32..127; LDR D zeroes bits 64..127.
+                    if dbl { sst_zero64(mut sst, d) } else { sst_zero32(mut sst, d) }
                     true
                 }
                 .Xmm(r2) => {
@@ -1631,13 +1730,16 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
                     if is_vex && n.nops >= 3 {
                         if !free { spill_v(mut b, s0, OFF_VSCRATCH0) }
                         let s2 = src_reg(mut b, n, n.ops[2], false, 0, s0, sz, 0)
-                        e_vmov(mut b, d, s)
+                        if d != s { e_vmov(mut b, d, s) }
                         e_ins_elt0(mut b, dbl, d, s2)
                         if !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
+                        sst_copy(mut sst, old, d, s)
                     } else if is_vex {
-                        e_vmov(mut b, d, s)
+                        if d != s { e_vmov(mut b, d, s) }
+                        sst_copy(mut sst, old, d, s)
                     } else {
-                        e_ins_elt0(mut b, dbl, d, s)
+                        if d != s { e_ins_elt0(mut b, dbl, d, s) }
+                        sst_keep(mut sst, old, d)
                     }
                     vex_zero_upper(mut b, d, is_vex, false)
                     true
@@ -1668,7 +1770,7 @@ priv fn handle_mov_scalar(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: b
 }
 
 /// MOVD / MOVQ (between XMM and GPR/memory, and XMM↔XMM low lane).
-priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, is64: bool, eaf: u64) -> bool {
+priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, is64: bool, eaf: u64, mut sst: SseState) -> bool {
     let esize: u32 = if is64 { 64 } else { 32 }
     match n.ops[0] {
         .Xmm(r) => {
@@ -1685,6 +1787,7 @@ priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bo
                         if is64 { e_ldr_d(mut b, d, 16, 0) } else { e_ldr_s(mut b, d, 16, 0) }
                     }
                     if is_vex { e_vmovi_zero(mut b, d + 16) }
+                    if is64 { sst_zero64(mut sst, d) } else { sst_zero32(mut sst, d) }
                     true
                 }
                 .Reg(r2) => {
@@ -1692,6 +1795,7 @@ priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bo
                     e_vmovi_zero(mut b, d)
                     e_ins_gen(mut b, esize, 0, d, src)
                     vex_zero_upper(mut b, d, is_vex, false)
+                    sst_zero32(mut sst, d)
                     true
                 }
                 .Xmm(r2) => {
@@ -1700,6 +1804,7 @@ priv fn handle_movd_movq(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bo
                     e_umov(mut b, esize, 0, 16, s)
                     e_ins_gen(mut b, esize, 0, d, 16)
                     vex_zero_upper(mut b, d, is_vex, false)
+                    sst_zero32(mut sst, d)
                     true
                 }
                 _ => false
@@ -1805,7 +1910,44 @@ priv fn handle_mov_hps(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, which: u32) 
 // Bitwise vector ops
 // ---------------------------------------------------------------------------
 
-priv fn handle_bitwise(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool, kind: u32, andn: bool, hint: u64) -> bool {
+/// True when the operand is an XMM register whose known-zero upper lanes are set in `mask`.
+priv fn op_hi_zero(op: lysis.isa.x86.Operand, mask: u64) -> bool {
+    match op {
+        .Xmm(r) => { let v: u64 = r; (mask & (1u64 << v)) != 0 }
+        _ => false
+    }
+}
+
+/// Propagate known-zero upper lanes through a bitwise vector op.
+priv fn bitwise_sst(mut sst: SseState, old: SseState, d: u64, op1: lysis.isa.x86.Operand, op2: lysis.isa.x86.Operand, kind: u32, andn: bool) {
+    let a32 = op_hi_zero(op1, old.hi32_zero)
+    let b32 = op_hi_zero(op2, old.hi32_zero)
+    let a64 = op_hi_zero(op1, old.hi64_zero)
+    let b64 = op_hi_zero(op2, old.hi64_zero)
+    let z32 = false
+    let z64 = false
+    if kind == 4 && !andn {
+        let same = match op1 {
+            .Xmm(r1) => match op2 { .Xmm(r2) => r1 == r2, _ => false }
+            _ => false
+        }
+        if same { z32 = true; z64 = true } else { z32 = a32 && b32; z64 = a64 && b64 }
+    } else if andn {
+        // ANDN: result = op2 & ~op1, so op2's zero upper lanes survive.
+        z32 = b32
+        z64 = b64
+    } else if kind == 0 {
+        z32 = a32 || b32
+        z64 = a64 || b64
+    } else if kind == 2 {
+        z32 = a32 && b32
+        z64 = a64 && b64
+    }
+    if z32 { sst.hi32_zero |= (1u64 << d) }
+    if z64 { sst.hi64_zero |= (1u64 << d) }
+}
+
+priv fn handle_bitwise(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool, is_vex: bool, kind: u32, andn: bool, hint: u64, old: SseState, mut sst: SseState) -> bool {
     if n.nops < 2 { return false }
     let ex = operand_ex(n, is256)
     let h1: u64 = hint & 255
@@ -1842,6 +1984,7 @@ priv fn handle_bitwise(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool,
                 }
             }
             vex_zero_upper(mut b, d, is_vex, is256)
+            bitwise_sst(mut sst, old, d, op1, op2, kind, andn)
             if (mem1 || mem2) && !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
             if (need2 || (mem2 && mem1)) && !free2 { restore_v(mut b, s1, OFF_VSCRATCH1) }
             true
@@ -1864,6 +2007,7 @@ priv fn handle_bitwise(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is256: bool,
                     e_vlogic(mut b, true, kind, half_reg(d, h), a, bb)
                 }
             }
+            bitwise_sst(mut sst, old, d, op1, op2, kind, andn)
             if (mem1 || mem2) && !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
             if (need2 || (mem2 && mem1)) && !free2 { restore_v(mut b, s1, OFF_VSCRATCH1) }
             true
@@ -1916,7 +2060,7 @@ priv fn handle_comi(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool, hint
 // ---------------------------------------------------------------------------
 
 /// CVTSI2SS / CVTSI2SD.
-priv fn handle_cvtsi2f(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, dbl: bool, hint: u64) -> bool {
+priv fn handle_cvtsi2f(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, dbl: bool, hint: u64, old: SseState, mut sst: SseState) -> bool {
     let ex = operand_ex(n, false)
     let h1: u64 = hint & 255
     let s0 = scratch_h(ex, 31, h1)
@@ -1926,14 +2070,27 @@ priv fn handle_cvtsi2f(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool
         .Xmm(r) => {
             let d: u64 = r
             if !free { spill_v(mut b, s0, OFF_VSCRATCH0) }
+            let direct = false
             if is_vex && n.nops >= 3 {
                 let c1 = src_reg(mut b, n, n.ops[1], false, 0, s0, 0, 0)
-                e_vmov(mut b, d, c1)
+                if c1 == d {
+                    sst_keep(mut sst, old, d)
+                } else if (if dbl { sst_hi64(old, c1) } else { sst_hi32(old, c1) }) {
+                    direct = true
+                } else {
+                    e_vmov(mut b, d, c1)
+                    sst_copy(mut sst, old, d, c1)
+                }
+            } else if (if dbl { sst_hi64(old, d) } else { sst_hi32(old, d) }) {
+                direct = true
+            } else {
+                sst_keep(mut sst, old, d)
             }
+            let dst_v: u64 = if direct { d } else { s0 }
             match n.ops[n.nops.to_u64() - 1] {
                 .Reg(r2) => {
                     let src = lysis.isa.x86.XReg.code(r2)
-                    e_scvtf_scalar(mut b, sf64, dbl, s0, src)
+                    e_scvtf_scalar(mut b, sf64, dbl, dst_v, src)
                 }
                 .Mem(m) => {
                     ea16(mut b, n, m)
@@ -1942,14 +2099,18 @@ priv fn handle_cvtsi2f(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool
                     } else {
                         lysis.emit.arm64.ldr_w(mut b, rx(16), rx(16), 0)
                     }
-                    e_scvtf_scalar(mut b, sf64, dbl, s0, 16)
+                    e_scvtf_scalar(mut b, sf64, dbl, dst_v, 16)
                 }
                 _ => {
                     if !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
                     return false
                 }
             }
-            e_ins_elt0(mut b, dbl, d, s0)
+            if direct {
+                if dbl { sst_zero64(mut sst, d) } else { sst_zero32(mut sst, d) }
+            } else {
+                e_ins_elt0(mut b, dbl, d, s0)
+            }
             vex_zero_upper(mut b, d, is_vex, false)
             if !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
             true
@@ -1968,14 +2129,14 @@ priv fn handle_cvtf2si(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool, t
     if !free { spill_v(mut b, s0, OFF_VSCRATCH0) }
     let src = src_reg(mut b, n, n.ops[1], false, 0, s0, if dbl { 1 } else { 2 }, 0)
     let op5: u32 = if trunc { 0x18 } else { 0x00 }
-    e_fconv_int(mut b, sf64, dbl, op5, 16, src)
     let ok = match n.ops[0] {
         .Reg(r) => {
             let rd = lysis.isa.x86.XReg.code(r)
-            if sf64 { lysis.emit.arm64.mov_reg_x(mut b, rx(rd), rx(16)) } else { lysis.emit.arm64.mov_reg_w(mut b, rx(rd), rx(16)) }
+            e_fconv_int(mut b, sf64, dbl, op5, rd, src)
             true
         }
         .Mem(m) => {
+            e_fconv_int(mut b, sf64, dbl, op5, 16, src)
             lysis.emit.arm64.mov_reg_x(mut b, rx(17), rx(16))
             ea16(mut b, n, m)
             if sf64 { lysis.emit.arm64.str_x(mut b, rx(17), rx(16), 0) } else { lysis.emit.arm64.str_w(mut b, rx(17), rx(16), 0) }
@@ -1988,27 +2149,45 @@ priv fn handle_cvtf2si(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, dbl: bool, t
 }
 
 /// CVTSS2SD / CVTSD2SS.
-priv fn handle_cvt_fp(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, from_dbl: bool, hint: u64) -> bool {
+priv fn handle_cvt_fp(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_vex: bool, from_dbl: bool, hint: u64, old: SseState, mut sst: SseState) -> bool {
     let ex = operand_ex(n, false)
     let h1: u64 = hint & 255
     let s0 = scratch_h(ex, 31, h1)
     let free = hint_free(ex, h1)
+    let res_dbl = !from_dbl
     match n.ops[0] {
         .Xmm(r) => {
             let d: u64 = r
             if !free { spill_v(mut b, s0, OFF_VSCRATCH0) }
+            let direct = false
             if is_vex && n.nops >= 3 {
                 let c1 = src_reg(mut b, n, n.ops[1], false, 0, s0, 0, 0)
-                e_vmov(mut b, d, c1)
+                if c1 == d {
+                    sst_keep(mut sst, old, d)
+                } else if (if res_dbl { sst_hi64(old, c1) } else { sst_hi32(old, c1) }) {
+                    direct = true
+                } else {
+                    e_vmov(mut b, d, c1)
+                    sst_copy(mut sst, old, d, c1)
+                }
+            } else if (if res_dbl { sst_hi64(old, d) } else { sst_hi32(old, d) }) {
+                direct = true
+            } else {
+                sst_keep(mut sst, old, d)
             }
             let srcop: lysis.isa.x86.Operand = if is_vex && n.nops >= 3 { n.ops[2] } else { n.ops[1] }
             let src = src_reg(mut b, n, srcop, false, 0, s0, if from_dbl { 1 } else { 2 }, 0)
+            let dst_v: u64 = if direct { d } else { s0 }
             if from_dbl {
-                e_fcvt_s_from_d(mut b, s0, src)
+                e_fcvt_s_from_d(mut b, dst_v, src)
             } else {
-                e_fcvt_d_from_s(mut b, s0, src)
+                e_fcvt_d_from_s(mut b, dst_v, src)
             }
-            e_ins_elt0(mut b, !from_dbl, d, s0)
+            if direct {
+                if res_dbl { sst_zero64(mut sst, d) } else { sst_zero32(mut sst, d) }
+            } else {
+                e_ins_elt0(mut b, res_dbl, d, s0)
+            }
             vex_zero_upper(mut b, d, is_vex, false)
             if !free { restore_v(mut b, s0, OFF_VSCRATCH0) }
             true

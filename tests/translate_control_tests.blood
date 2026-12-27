@@ -643,3 +643,70 @@ test "control: direct chaining patches the exit B to the next block host PC" {
     }
 }
 
+
+test "control: import call saves x30 once and skips dead-flag nzcv save" {
+    let insn = tc_rel_insn(.Call, 0x100, .O, 5, 0x1000, false)
+    let b1 = lysis.emit.CodeBuf.new()
+    let st1 = tc_state()
+    assert lysis.translate.control.translate_call_import(insn, mut b1, mut st1, 0x1234)
+    assert st1.import_x30
+    let n1 = lysis.emit.CodeBuf.len(b1) / 4
+    let mrs1 = false
+    let msr1 = false
+    let save1 = false
+    let mov20 = false
+    for i in 0..n1 {
+        let w = lysis.emit.CodeBuf.word(b1, i * 4)
+        if w == 0xD53B_4213 { mrs1 = true }
+        if w == 0xD51B_4213 { msr1 = true }
+        if w == 0xF900_17FE { save1 = true }
+        if w == 0xAA1E_03F4 { mov20 = true }
+    }
+    assert mrs1
+    assert msr1
+    assert save1
+    assert !mov20
+    let b2 = lysis.emit.CodeBuf.new()
+    let st2 = tc_state()
+    st2.flags_dead = true
+    assert lysis.translate.control.translate_call_import(insn, mut b2, mut st2, 0x1234)
+    assert lysis.translate.control.translate_call_import(insn, mut b2, mut st2, 0x1234)
+    let n2 = lysis.emit.CodeBuf.len(b2) / 4
+    let mrs2 = false
+    let msr2 = false
+    let saves: u64 = 0
+    for i in 0..n2 {
+        let w = lysis.emit.CodeBuf.word(b2, i * 4)
+        if w == 0xD53B_4213 { mrs2 = true }
+        if w == 0xD51B_4213 { msr2 = true }
+        if w == 0xF900_17FE { saves += 1 }
+    }
+    assert !mrs2
+    assert !msr2
+    assert saves == 1
+    assert !st2.nzcv_valid
+    let b3 = lysis.emit.CodeBuf.new()
+    let st3 = tc_state()
+    st3.import_x30 = true
+    lysis.translate.control.restore_import_x30(mut b3, st3)
+    assert lysis.emit.CodeBuf.len(b3) == 4
+    assert lysis.emit.CodeBuf.word(b3, 0) == 0xF940_17FE
+}
+
+test "flags: inc does not emit a self-move after cf_into" {
+    provide { lysis.ffi.Libc } {
+        // inc eax ; ret
+        let code: [u8] = [0xFF, 0xC0, 0xC3]
+        let b = lysis.emit.CodeBuf.new()
+        match lysis.translate.translate_block_mode(code, 0x1000, mut b, false) {
+            .Ok(_) => {}
+            .Err(_) => assert false
+        }
+        let n = lysis.emit.CodeBuf.len(b) / 4
+        let self_mov = false
+        for i in 0..n {
+            if lysis.emit.CodeBuf.word(b, i * 4) == 0xAA10_03F0 { self_mov = true }
+        }
+        assert !self_mov
+    }
+}

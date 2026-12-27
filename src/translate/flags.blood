@@ -165,7 +165,13 @@ priv fn af_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
     lysis.emit.arm64.lsr_imm_x(mut b, t, t, 4)
     lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
     lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
-    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    mov_dst(mut b, dst, t)
+}
+
+/// dst = src, skipping the move when the registers already match (the flag helpers
+/// compute into X16 and are often called with dst = X16).
+priv fn mov_dst(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg, src: lysis.isa.arm64.ArmReg) {
+    if dst != src { lysis.emit.arm64.mov_reg_x(mut b, dst, src) }
 }
 
 /// CF for the current lazy state. Handles kind == NONE from NZCV. Uses X16, X17.
@@ -233,7 +239,7 @@ priv fn cf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
     lysis.emit.arm64.cset_x(mut b, t, .Cc)
     lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP1)
     lysis.emit.arm64.orr_reg_x(mut b, t, t, u)
-    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    mov_dst(mut b, dst, t)
     let e_adc = b_pending(mut b)
 
     land_cond(mut b, sbb_at, .Eq)
@@ -269,7 +275,7 @@ priv fn cf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
     lysis.emit.arm64.cset_x(mut b, t, .Cc)
     lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP1)
     lysis.emit.arm64.orr_reg_x(mut b, t, t, u)
-    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    mov_dst(mut b, dst, t)
     let e_sbb = b_pending(mut b)
 
     land_cond(mut b, sub_at, .Eq)
@@ -295,7 +301,7 @@ priv fn cf_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
     lysis.emit.arm64.mvn_x(mut b, t, t)
     lysis.emit.arm64.lsl_imm_x(mut b, t, t, 63)
     lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
-    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    mov_dst(mut b, dst, t)
 
     land_uncond(mut b, logic_at)
     land_uncond(mut b, e_add)
@@ -348,7 +354,7 @@ priv fn of_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
     lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP2)
     lysis.emit.arm64.lsl_reg_x(mut b, t, t, u)
     lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
-    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    mov_dst(mut b, dst, t)
     let e_add = b_pending(mut b)
 
     land_cond(mut b, sub_at, .Eq)
@@ -368,7 +374,7 @@ priv fn of_into(mut b: lysis.emit.CodeBuf, dst: lysis.isa.arm64.ArmReg) {
     lysis.emit.arm64.ldr_x(mut b, u, z, OFF_FLAGS_TMP2)
     lysis.emit.arm64.lsl_reg_x(mut b, t, t, u)
     lysis.emit.arm64.lsr_imm_x(mut b, t, t, 63)
-    lysis.emit.arm64.mov_reg_x(mut b, dst, t)
+    mov_dst(mut b, dst, t)
     let e_sub = b_pending(mut b)
 
     land_uncond(mut b, logic_at)

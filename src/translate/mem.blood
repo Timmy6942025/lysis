@@ -879,9 +879,10 @@ priv fn tr_pop(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf, tso: bool
                 }
                 lysis.emit.arm64.mov_reg_x(mut b, x4, x16)
             } else if tso {
-                e_ldar8_scratch(mut b, x16, x4, x17)
+                // d is a guest GPR (x0..x15) and cannot be RSP (handled above), so the
+                // ordered load can land in the destination directly.
+                e_ldar(mut b, d, x4, 8)
                 lysis.emit.arm64.add_imm_x(mut b, x4, x4, 8)
-                lysis.emit.arm64.mov_reg_x(mut b, d, x16)
             } else {
                 lysis.emit.arm64.ldr_x_post(mut b, d, x4, 8)
             }
