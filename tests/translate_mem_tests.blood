@@ -1301,3 +1301,28 @@ test "linux mmap MAP_SHARED requests TSO, MAP_PRIVATE does not" {
         }
     }
 }
+
+test "mem: TSO pop loads directly into the destination register" {
+    provide { lysis.ffi.Libc } {
+        // pop rax ; pop rsp ; ret
+        let code: [u8] = [0x58, 0x5C, 0xC3]
+        let b = lysis.emit.CodeBuf.new()
+        match lysis.translate.translate_block_mode(code, 0x1000, mut b, true) {
+            .Ok(_) => {}
+            .Err(_) => assert false
+        }
+        let n = lysis.emit.CodeBuf.len(b) / 4
+        let direct = false
+        let scratch = false
+        let mov_rsp = false
+        for i in 0..n {
+            let w = lysis.emit.CodeBuf.word(b, i * 4)
+            if w == 0xC8DF_FC80 { direct = true }
+            if w == 0xC8DF_FC90 { scratch = true }
+            if w == 0xAA10_03E4 { mov_rsp = true }
+        }
+        assert direct
+        assert scratch
+        assert mov_rsp
+    }
+}

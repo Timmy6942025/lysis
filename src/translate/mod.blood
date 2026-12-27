@@ -65,6 +65,9 @@ pub struct TrState {
     pub vec_needed: bool = false
     pub vec_mask: u64 = 0
     pub gpr_dirty: u64 = 0
+    // Set once the block's return address has been saved in the frame slot [sp, #40] by
+    // the first inlined import call; every exit path restores X30 from there.
+    pub import_x30: bool = false
 }
 
 priv fn insn_uses_vec(n: lysis.ir.Insn) -> bool {
@@ -513,6 +516,43 @@ priv fn flags_dead_at(code: [u8], base_rip: u64, addr: u64) -> bool {
     flags_dead_after(code, base_rip, addr - base_rip)
 }
 
+/// True when the flags live at an inlined import call are overwritten before any
+/// consumer. Further inlined import calls are skipped because they preserve flags across
+/// the host thunk; any other control transfer or flag reader ends the scan conservatively.
+priv fn flags_dead_after_import(code: [u8], rip: u64, start: u64) -> bool needs { lysis.ffi.Libc } {
+    let off = start
+    while off < code.len() {
+        match lysis.decode.decode_one(code[off..code.len()], rip + off) {
+            .Ok(insn) => {
+                if insn.prefix.lock { return false }
+                if insn.op == .Call {
+                    match insn.ops[0] {
+                        .Rel(rel) => {
+                            let fall = insn.rip + insn.len.to_u64()
+                            let target = (fall.to_i64() + rel).to_u64()
+                            if lysis.ffi.Libc.lysis_dyn_thunk_for_guest(target) != 0 {
+                                off += insn.len.to_u64()
+                                continue
+                            }
+                        }
+                        _ => {}
+                    }
+                    return false
+                }
+                if is_flag_neutral(insn.op) || insn.op == .Inc || insn.op == .Dec {
+                    off += insn.len.to_u64()
+                } else if is_flag_killer_insn(insn) {
+                    return true
+                } else {
+                    return false
+                }
+            }
+            .Err(_) => { return false }
+        }
+    }
+    false
+}
+
 priv fn arm(r: lysis.isa.x86.XReg) -> lysis.isa.arm64.ArmReg {
     lysis.isa.arm64.ArmReg(lysis.isa.x86.XReg.code(r))
 }
@@ -687,6 +727,7 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
         chain_fall: false
         fall_rip: 0
     }
+    let sst = lysis.translate.sse.SseState { hi32_zero: 0, hi64_zero: 0 }
     let vmask: u64 = if use_vec { block_vec_mask(code, rip) } else { 0 }
     let needs_vec = vmask != 0
     let vhint: u64 = if vmask != 0 { vec_hint(vmask) } else { 0 }
@@ -792,6 +833,22 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                 }
                 st.flags_dead = dead
                 st.dead_done = false
+                let import_arm: u64 = 0
+                let import_dead = false
+                if insn.op == .Call {
+                    match insn.ops[0] {
+                        .Rel(rel) => {
+                            let fall = insn.rip + insn.len.to_u64()
+                            let target = (fall.to_i64() + rel).to_u64()
+                            let arm = lysis.ffi.Libc.lysis_dyn_thunk_for_guest(target)
+                            if arm != 0 {
+                                import_arm = arm
+                                import_dead = flags_dead_after_import(code, rip, off + insn.len.to_u64())
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let exit_flags_dead = false
                 if st.fl_pending && !st.fl_recorded && insn.op == .Jmp {
                     match insn.ops[0] {
@@ -811,7 +868,7 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                     } else if insn.op == .Setcc && lysis.translate.int.can_fast_cc(insn.cc, st) {
                     } else if !st.fl_recorded && is_flag_neutral(insn.op) && pending_regs_preserved(insn, st) {
                     } else if insn.op == .Cmov && lysis.translate.int.can_fast_cc(insn.cc, st) && lysis.translate.int.cmov_preserves_pending(insn, st) {
-                    } else if exit_flags_dead {
+                    } else if exit_flags_dead || import_dead {
                         st.fl_pending = false
                         st.fl_recorded = false
                     } else {
@@ -826,18 +883,9 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                 if !handled && insn.op == .Jcc {
                     handled = lysis.translate.int.fast_jcc(insn, mut buf, mut st)
                 }
-                if !handled && insn.op == .Call {
-                    match insn.ops[0] {
-                        .Rel(rel) => {
-                            let fall = insn.rip + insn.len.to_u64()
-                            let target = (fall.to_i64() + rel).to_u64()
-                            let arm = lysis.ffi.Libc.lysis_dyn_thunk_for_guest(target)
-                            if arm != 0 {
-                                handled = lysis.translate.control.translate_call_import(insn, mut buf, mut st, arm)
-                            }
-                        }
-                        _ => {}
-                    }
+                if !handled && insn.op == .Call && import_arm != 0 {
+                    st.flags_dead = import_dead
+                    handled = lysis.translate.control.translate_call_import(insn, mut buf, mut st, import_arm)
                 }
                 if !handled && term {
                     handled = lysis.translate.control.translate_control(insn, mut buf, mut st)
@@ -871,7 +919,7 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                     if insn_uses_vec(insn) {
                         st.vec_touched = true
                     }
-                    handled = lysis.translate.sse.translate_sse_h_mode(insn, mut buf, vhint, 0, tso)
+                    handled = lysis.translate.sse.translate_sse_h_state(insn, mut buf, vhint, 0, tso, mut sst)
                 }
                 if !handled {
                     match emit_insn(mut buf, insn, mut st) {
@@ -1019,6 +1067,7 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
 
 priv fn emit_fallthrough(mut b: lysis.emit.CodeBuf, mut st: TrState, next_rip: u64) {
     // W2-9: chainable split block (budget check + exit slot + epilogue slow slot).
+    lysis.translate.control.restore_import_x30(mut b, st)
     let x17 = rx(17)
     let x28 = rx(28)
     let x23 = rx(23)
@@ -1536,6 +1585,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
         .Endbr64 => .Ok(()),
         .Ret => {
             lysis.emit.arm64.ldr_x_post(mut b, x16, x4, 8)
+            lysis.translate.control.restore_import_x30(mut b, st)
             st.exit_at = b.len()
             lysis.emit.arm64.b_here(mut b, 0)
             st.has_exit = true
@@ -1545,6 +1595,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
         }
         .Hlt => {
             lysis.emit.arm64.mov_imm_x(mut b, x16, 0)
+            lysis.translate.control.restore_import_x30(mut b, st)
             st.exit_at = b.len()
             lysis.emit.arm64.b_here(mut b, 0)
             st.has_exit = true
@@ -1557,6 +1608,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                 .Rel(rel) => {
                     let target = (n.rip.to_i64() + n.len.to_i64() + rel).to_u64()
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+                    lysis.translate.control.restore_import_x30(mut b, st)
                     st.exit_at = b.len()
                     lysis.emit.arm64.b_here(mut b, 0)
                     st.has_exit = true
@@ -1576,6 +1628,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                     let fall = n.rip + n.len.to_u64()
                     let target = (fall.to_i64() + rel).to_u64()
                     lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
+                    lysis.translate.control.restore_import_x30(mut b, st)
                     st.cond_at = b.len()
                     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
                     st.exit_at = b.len()
@@ -1600,6 +1653,7 @@ priv fn emit_insn(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, mut st: TrState) 
                     lysis.emit.arm64.mov_imm_x(mut b, x16, ret)
                     lysis.emit.arm64.str_x_pre(mut b, x16, x4, -8)
                     lysis.emit.arm64.mov_imm_x(mut b, x16, target)
+                    lysis.translate.control.restore_import_x30(mut b, st)
                     st.exit_at = b.len()
                     lysis.emit.arm64.b_here(mut b, 0)
                     st.has_exit = true
