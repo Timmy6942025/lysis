@@ -455,13 +455,14 @@ priv fn host_dirfd(fd: u64) -> i32 {
     if fd.to_i32() == AT_FDCWD_LINUX { AT_FDCWD_DARWIN } else { fd.to_i32() }
 }
 
-priv fn host_page_down(a: u64) -> u64 {
-    a & 0xFFFF_FFFF_FFFF_C000
+priv fn host_page_down(a: u64) -> u64 needs { lysis.ffi.Libc } {
+    let hp = lysis.ffi.Libc.lysis_host_page_size()
+    if hp == 0 { a & 0xFFFF_FFFF_FFFF_C000 } else { a - (a % hp) }
 }
 
-priv fn host_page_up(a: u64) -> u64 {
+priv fn host_page_up(a: u64) -> u64 needs { lysis.ffi.Libc } {
     let down = host_page_down(a)
-    if down == a { a } else { down + 0x4000 }
+    if down == a { a } else { down + lysis.ffi.Libc.lysis_host_page_size() }
 }
 
 // -- Syscall dispatch -------------------------------------------------------
@@ -514,7 +515,7 @@ pub fn dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, nr: u64, a0: u
     if nr == 11 { // munmap
         let base = host_page_down(a0)
         let len = host_page_up(a0 + a1) - base
-        let _ = lysis.ffi.Libc.munmap(base, len)
+        let _ = lysis.ffi.Libc.lysis_host_munmap(base, len)
         return 0
     }
     if nr == 12 { // brk
@@ -837,7 +838,7 @@ priv fn do_mmap(mut st: SyscallState, addr: u64, len: u64, prot: u64, flags: u64
     needs { lysis.ffi.Libc } {
     if len == 0 { return lerr(EINVAL) }
     if (off & 0xFFF) != 0 { return lerr(EINVAL) }
-    let host_flags = mmap_flags_to_darwin(flags)
+    let host_flags = if lysis.ffi.Libc.lysis_host_os() == 1 { mmap_flags_to_darwin(flags) } else { flags.to_i32() }
     let host_prot = (prot & 3).to_i32()
     let map_addr = addr
     let map_len = len
@@ -1110,7 +1111,7 @@ priv fn do_mremap(old: u64, oldsz: u64, newsz: u64, flags: u64, newaddr: u64) ->
     } else {
         let base = host_page_down(newaddr)
         let top = host_page_up(newaddr + newsz)
-        let r = lysis.ffi.Libc.mmap(base, top - base, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON | 0x10, -1, 0)
+        let r = lysis.ffi.Libc.lysis_host_map_fixed(base, top - base, lysis.runtime.PROT_RW)
         if r == lysis.runtime.MAP_FAILED { return lerr(ENOMEM) }
     }
     let copy_len = if oldsz < newsz { oldsz } else { newsz }
@@ -1118,9 +1119,9 @@ priv fn do_mremap(old: u64, oldsz: u64, newsz: u64, flags: u64, newaddr: u64) ->
     if move_ok || fixed {
         let obase = host_page_down(old)
         let otop = host_page_up(old + oldsz)
-        let _ = lysis.ffi.Libc.munmap(obase, otop - obase)
+        let _ = lysis.ffi.Libc.lysis_host_munmap(obase, otop - obase)
     } else {
-        let _ = lysis.ffi.Libc.munmap(target, newsz)
+        let _ = lysis.ffi.Libc.lysis_host_munmap(target, newsz)
         return lerr(ENOMEM)
     }
     target

@@ -518,10 +518,12 @@ test "mem: setcc to memory keeps the flags for the following jcc" {
 // ---------------------------------------------------------------------------
 
 shareable extern service MMem {
-    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
-    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
-    fn pthread_jit_write_protect_np(enabled: i32) = "pthread_jit_write_protect_np"
-    fn sys_icache_invalidate(start: u64, len: u64) = "sys_icache_invalidate"
+    fn jit_alloc(len: u64) -> u64 = "lysis_host_jit_alloc"
+    fn anon_map(hint: u64, len: u64, prot: i32) -> u64 = "lysis_host_anon_map"
+    fn host_munmap(addr: u64, len: u64) -> i32 = "lysis_host_munmap"
+    fn jit_writable(addr: u64, len: u64) = "lysis_host_jit_writable"
+    fn jit_executable(addr: u64, len: u64) = "lysis_host_jit_executable"
+    fn icache_flush(addr: u64, len: u64) = "lysis_host_icache_flush"
     @indirect fn call_indirect(target: u64, mut state: [u64]) -> u64
 }
 
@@ -533,29 +535,29 @@ priv struct TSlot {
 }
 
 priv fn mm_unmap(addr: u64, len: u64) needs { MMem } {
-    let _ = MMem.munmap(addr, len)
+    let _ = MMem.host_munmap(addr, len)
 }
 
 priv fn mm_write_code(codebase: u64, off: u64, b: lysis.emit.CodeBuf) needs { MMem, std.Unsafe } {
     let n = lysis.emit.CodeBuf.len(b)
-    MMem.pthread_jit_write_protect_np(0)
+    MMem.jit_writable(codebase + off, n)
     let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(codebase)
     for i in 0..n {
         p.byte_add(off + i).write(lysis.emit.CodeBuf.byte_at(b, i))
     }
-    MMem.pthread_jit_write_protect_np(1)
-    MMem.sys_icache_invalidate(codebase + off, n)
+    MMem.jit_executable(codebase + off, n)
+    MMem.icache_flush(codebase + off, n)
 }
 
 /// Translate and run a guest snippet on this thread. Returns guest RAX at halt, or
 /// 0xFFFF_FFFF_FFFF_FFFx on a fault.
 priv fn tso_run(code: [u8], base_rip: u64, gprs: [u64; 16], max_steps: u64) -> u64 needs { MMem, std.Unsafe, lysis.ffi.Libc } {
-    let codebase = MMem.mmap(0, 65536, 7, 0x1802, -1, 0)
+    let codebase = MMem.jit_alloc(65536)
     if codebase == std.u64.MAX {
         return 0xFFFF_FFFF_FFFF_FFF0
     }
     defer mm_unmap(codebase, 65536)
-    let stack = MMem.mmap(0, 8192, 3, 0x1002, -1, 0)
+    let stack = MMem.anon_map(0, 8192, 3)
     if stack == std.u64.MAX {
         return 0xFFFF_FFFF_FFFF_FFF1
     }
@@ -697,7 +699,7 @@ priv fn sh_write(addr: u64, off: u64, v: u64) needs { std.Unsafe } {
 test "TSO: message passing across two threads never sees stale data" {
     provide { std.Unsafe } {
         provide { MMem, std.tasks.PoolTasks, lysis.ffi.Libc } {
-            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            let sh = MMem.anon_map(0, 4096, 3)
             if sh == std.u64.MAX { assert false; return }
             defer mm_unmap(sh, 4096)
             sh_write(sh, 0x00, 0)
@@ -735,7 +737,7 @@ test "TSO: message passing across two threads never sees stale data" {
 test "TSO: store buffering yields legal outcomes" {
     provide { std.Unsafe } {
         provide { MMem, std.tasks.PoolTasks, lysis.ffi.Libc } {
-            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            let sh = MMem.anon_map(0, 4096, 3)
             if sh == std.u64.MAX { assert false; return }
             defer mm_unmap(sh, 4096)
             let iters: u64 = 40
@@ -843,7 +845,7 @@ priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, st
     if !handled {
         return SOut { rax: 0, rsi: 0, rdi: 0, rsp: 0, nzcv: 0, handled: false }
     }
-    let codebase = MMem.mmap(0, 4096, 7, 0x1802, -1, 0)
+    let codebase = MMem.jit_alloc(4096)
     if codebase == std.u64.MAX {
         return SOut { rax: 0, rsi: 0, rdi: 0, rsp: 0, nzcv: 0, handled: false }
     }
@@ -860,7 +862,7 @@ priv fn run_synth(insn: lysis.ir.Insn, gprs: [u64; 16]) -> SOut needs { MMem, st
 test "menu: string ops movs/stos/lods/scas/cmps and REP (synthetic)" {
     provide { std.Unsafe } {
         provide { MMem, lysis.ffi.Libc } {
-            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            let sh = MMem.anon_map(0, 4096, 3)
             if sh == std.u64.MAX { assert false; return }
             defer mm_unmap(sh, 4096)
             let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(sh)
@@ -931,7 +933,7 @@ test "menu: string ops movs/stos/lods/scas/cmps and REP (synthetic)" {
 test "menu: pop to memory and locked neg/not (synthetic)" {
     provide { std.Unsafe } {
         provide { MMem, lysis.ffi.Libc } {
-            let sh = MMem.mmap(0, 4096, 3, 0x1002, -1, 0)
+            let sh = MMem.anon_map(0, 4096, 3)
             if sh == std.u64.MAX { assert false; return }
             defer mm_unmap(sh, 4096)
             let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(sh)

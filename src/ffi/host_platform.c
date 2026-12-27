@@ -2,11 +2,17 @@
 // macOS arm64: MAP_JIT + pthread_jit_write_protect_np.
 // Linux arm64:  RWX anon mapping + __builtin___clear_cache.
 // Windows arm64: VirtualAlloc(PAGE_EXECUTE_READWRITE) + FlushInstructionCache.
+#if defined(__linux__)
+#define _GNU_SOURCE 1
+#elif defined(__APPLE__)
 #define _DARWIN_C_SOURCE 1
 #define _XOPEN_SOURCE 700
+#endif
 #include <stdint.h>
+#ifndef _WIN32
 #include <signal.h>
 #include <ucontext.h>
+#endif
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
@@ -19,6 +25,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <tlhelp32.h>
 #else
 #include <sys/mman.h>
 #include <unistd.h>
@@ -74,8 +81,15 @@ LYSIS_ARM64_BASELINE static void lysis_unalign_register_arena(uint64_t base, uin
 uint64_t lysis_host_jit_alloc(uint64_t len) {
     uint64_t total = len + LYSIS_UNALIGN_ARENA_BYTES;
 #ifdef _WIN32
-    void *p = VirtualAlloc(NULL, (SIZE_T)total, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    void *p = VirtualAlloc(NULL, (SIZE_T)total, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!p) return LYSIS_MAP_FAILED;
+    DWORD oldp = 0;
+    if (!VirtualProtect(p, (SIZE_T)len, PAGE_EXECUTE_READ, &oldp)) {
+        VirtualFree(p, 0, MEM_RELEASE);
+        return LYSIS_MAP_FAILED;
+    }
+    VirtualProtect((uint8_t *)p + len, (SIZE_T)LYSIS_UNALIGN_ARENA_BYTES, PAGE_READWRITE, &oldp);
+    FlushInstructionCache(GetCurrentProcess(), p, (SIZE_T)len);
     lysis_unalign_register_arena((uint64_t)(uintptr_t)p + len, LYSIS_UNALIGN_ARENA_BYTES);
     return (uint64_t)(uintptr_t)p;
 #elif defined(__APPLE__)
@@ -99,11 +113,12 @@ uint64_t lysis_host_jit_alloc(uint64_t len) {
 
 uint64_t lysis_host_anon_map(uint64_t hint, uint64_t len, int32_t prot) {
 #ifdef _WIN32
-    (void)hint;
     DWORD fl = PAGE_READWRITE;
-    if (prot & PROT_EXEC) fl = PAGE_EXECUTE_READWRITE;
-    void *p = VirtualAlloc((LPVOID)(uintptr_t)hint, (SIZE_T)len,
-                           MEM_COMMIT | MEM_RESERVE, fl);
+    if ((prot & PROT_READ) && !(prot & PROT_WRITE)) fl = PAGE_READONLY;
+    if (prot & PROT_EXEC) fl = (prot & PROT_WRITE) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+    void *p = hint ? VirtualAlloc((LPVOID)(uintptr_t)hint, (SIZE_T)len,
+                                  MEM_COMMIT | MEM_RESERVE, fl) : NULL;
+    if (!p) p = VirtualAlloc(NULL, (SIZE_T)len, MEM_COMMIT | MEM_RESERVE, fl);
     return p ? (uint64_t)(uintptr_t)p : LYSIS_MAP_FAILED;
 #else
     int p = prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
@@ -114,14 +129,69 @@ uint64_t lysis_host_anon_map(uint64_t hint, uint64_t len, int32_t prot) {
 #endif
 }
 
+uint64_t lysis_host_map_fixed(uint64_t addr, uint64_t len, int32_t prot) {
+#ifdef _WIN32
+    DWORD fl = PAGE_READWRITE;
+    if ((prot & PROT_READ) && !(prot & PROT_WRITE)) fl = PAGE_READONLY;
+    if (prot & PROT_EXEC) fl = (prot & PROT_WRITE) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+    void *p = VirtualAlloc((LPVOID)(uintptr_t)addr, (SIZE_T)len,
+                           MEM_COMMIT | MEM_RESERVE, fl);
+    if (!p || (uint64_t)(uintptr_t)p != addr) {
+        if (p) VirtualFree(p, 0, MEM_RELEASE);
+        return LYSIS_MAP_FAILED;
+    }
+    return addr;
+#else
+    int p = prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (p == 0) p = PROT_READ | PROT_WRITE;
+    void *r = mmap((void *)(uintptr_t)addr, (size_t)len, p,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    return r == MAP_FAILED ? LYSIS_MAP_FAILED : (uint64_t)(uintptr_t)r;
+#endif
+}
+
+int32_t lysis_host_munmap(uint64_t addr, uint64_t len) {
+#ifdef _WIN32
+    return VirtualFree((LPVOID)(uintptr_t)addr, 0, MEM_RELEASE) ? 0 : -1;
+#else
+    return munmap((void *)(uintptr_t)addr, (size_t)len);
+#endif
+}
+
+uint64_t lysis_host_page_size(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwPageSize ? (uint64_t)si.dwPageSize : 4096;
+#else
+    long ps = sysconf(_SC_PAGESIZE);
+    return ps > 0 ? (uint64_t)ps : 16384;
+#endif
+}
+
+int32_t lysis_host_os(void) {
+#ifdef __APPLE__
+    return 1;
+#elif defined(__linux__)
+    return 2;
+#elif defined(_WIN32)
+    return 3;
+#else
+    return 0;
+#endif
+}
+
 void lysis_host_jit_writable(uint64_t addr, uint64_t len) {
 #ifdef __APPLE__
     (void)addr; (void)len;
     pthread_jit_write_protect_np(0);
 #elif defined(_WIN32)
-    (void)addr; (void)len;
+    DWORD oldp = 0;
+    VirtualProtect((LPVOID)(uintptr_t)addr, (SIZE_T)len, PAGE_READWRITE, &oldp);
 #else
-    (void)addr; (void)len;
+    if (mprotect((void *)(uintptr_t)addr, (size_t)len, PROT_READ | PROT_WRITE) != 0) {
+        /* best effort */
+    }
 #endif
 }
 
@@ -130,10 +200,14 @@ void lysis_host_jit_executable(uint64_t addr, uint64_t len) {
     (void)addr; (void)len;
     pthread_jit_write_protect_np(1);
 #elif defined(_WIN32)
-    (void)addr;
+    DWORD oldp = 0;
+    VirtualProtect((LPVOID)(uintptr_t)addr, (SIZE_T)len, PAGE_EXECUTE_READ, &oldp);
     FlushInstructionCache(GetCurrentProcess(), (LPCVOID)(uintptr_t)addr, (SIZE_T)len);
 #else
-    (void)addr; (void)len;
+    __builtin___clear_cache((char *)(uintptr_t)addr, (char *)(uintptr_t)(addr + len));
+    if (mprotect((void *)(uintptr_t)addr, (size_t)len, PROT_READ | PROT_EXEC) != 0) {
+        /* best effort */
+    }
 #endif
 }
 
@@ -194,7 +268,13 @@ int32_t lysis_host_random(uint64_t dst, uint64_t len) {
     arc4random_buf((void *)(uintptr_t)dst, (size_t)len);
     return 1;
 #elif defined(_WIN32)
-    (void)dst; (void)len;
+    typedef LONG (WINAPI *bcrypt_gen_fn)(void *, unsigned char *, ULONG, ULONG);
+    HMODULE hm = LoadLibraryA("bcrypt.dll");
+    if (hm) {
+        bcrypt_gen_fn gen = (bcrypt_gen_fn)(uintptr_t)GetProcAddress(hm, "BCryptGenRandom");
+        if (gen && gen(NULL, (unsigned char *)(uintptr_t)dst, (ULONG)len, 2u) == 0) return 1;
+        FreeLibrary(hm);
+    }
     return 0;
 #else
     return getentropy((void *)(uintptr_t)dst, (size_t)len) == 0 ? 1 : 0;
@@ -224,6 +304,12 @@ int32_t lysis_host_has_lse(void) {
     return (getauxval(AT_HWCAP) & (1UL << 8)) != 0;
 #elif defined(__APPLE__) && defined(__aarch64__)
     return 1;
+#elif defined(_WIN32)
+#ifdef PF_ARM_V81_ATOMS_INSTRUCTION_AVAILABLE
+    return IsProcessorFeaturePresent(PF_ARM_V81_ATOMS_INSTRUCTION_AVAILABLE) ? 1 : 0;
+#else
+    return 0;
+#endif
 #else
     return 0;
 #endif
@@ -234,6 +320,12 @@ int32_t lysis_host_has_aes(void) {
     return (getauxval(AT_HWCAP) & (1UL << 3)) != 0;
 #elif defined(__APPLE__) && defined(__aarch64__)
     return 1;
+#elif defined(_WIN32)
+#ifdef PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE
+    return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) ? 1 : 0;
+#else
+    return 0;
+#endif
 #else
     return 0;
 #endif
@@ -244,6 +336,12 @@ int32_t lysis_host_has_sha2(void) {
     return (getauxval(AT_HWCAP) & (1UL << 6)) != 0;
 #elif defined(__APPLE__) && defined(__aarch64__)
     return 1;
+#elif defined(_WIN32)
+#ifdef PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE
+    return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) ? 1 : 0;
+#else
+    return 0;
+#endif
 #else
     return 0;
 #endif
@@ -604,6 +702,7 @@ LYSIS_ARM64_BASELINE static uint64_t lysis_unalign_stub_orig_pc(uint64_t stub) {
 
 #endif
 
+#ifndef _WIN32
 static void lysis_crash_handler(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = (ucontext_t *)vctx;
 #if defined(__APPLE__) || (defined(__linux__) && defined(__aarch64__))
@@ -634,6 +733,8 @@ static void lysis_crash_handler(int sig, siginfo_t *si, void *vctx) {
     _exit(139);
 #endif
 }
+#endif
+
 
 // Number of OS threads in this process (>= 1). Used by the run loops to flip TSO mode
 // when host threads that can touch guest memory appear (MoltenVK/DXVK/SDL2/etc.).
@@ -643,6 +744,20 @@ int32_t lysis_host_thread_count(void) {
     int r = proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &pti, sizeof pti);
     if (r <= 0) return 1;
     return pti.pti_threadnum > 0 ? (int32_t)pti.pti_threadnum : 1;
+#elif defined(_WIN32)
+    DWORD me = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 1;
+    THREADENTRY32 te;
+    te.dwSize = sizeof(te);
+    int count = 0;
+    if (Thread32First(snap, &te)) {
+        do {
+            if (te.th32OwnerProcessID == me) count++;
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    return count > 0 ? (int32_t)count : 1;
 #elif defined(__linux__)
     int fd = open("/proc/self/status", O_RDONLY);
     if (fd < 0) return 1;
