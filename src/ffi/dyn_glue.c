@@ -43,6 +43,7 @@
 #endif
 
 static int dyn_trace_on(void);
+static long host_page_bytes(void);
 
 
 static uint64_t g_ctx = 0;
@@ -171,6 +172,14 @@ uint64_t lysis_dyn_rss_kib(void) {
   mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
   if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
     return (uint64_t)(info.resident_size / 1024);
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/self/statm", "r");
+  if (f) {
+    unsigned long size = 0, resident = 0;
+    int n = fscanf(f, "%lu %lu", &size, &resident);
+    fclose(f);
+    if (n == 2) return (uint64_t)resident * (uint64_t)(host_page_bytes() / 1024);
+  }
 #endif
   return 0;
 }
@@ -234,6 +243,7 @@ static void ctype_init(void) {
   g_ctype_lower_ptr = g_ctype_lower + 128;
   g_ctype_ready = 1;
 }
+#ifdef __APPLE__
 const unsigned short **__ctype_b_loc(void) { ctype_init(); return &g_ctype_b_ptr; }
 const int **__ctype_toupper_loc(void) { ctype_init(); return &g_ctype_upper_ptr; }
 const int **__ctype_tolower_loc(void) { ctype_init(); return &g_ctype_lower_ptr; }
@@ -321,10 +331,13 @@ ssize_t __getdelim(char **line, size_t *cap, int delim, FILE *f) {
   return getdelim(line, cap, delim, g);
 }
 
+#ifdef __APPLE__
 size_t fread_unlocked(void *p, size_t sz, size_t n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
 size_t __fread_unlocked_chk(void *p, size_t plen, size_t sz, size_t n, FILE *f) { (void)plen; return fread_unlocked(p, sz, n, f); }
+#endif
 void __explicit_bzero_chk(void *p, size_t n, size_t dl) { (void)dl; if (p) memset(p, 0, n); }
 void explicit_bzero(void *p, size_t n) { if (p) memset(p, 0, n); }
+#endif
 
 static void put_uts(char *base, int off, const char *v) { strncpy(base + off, v, 64); base[off + 64] = 0; }
 int lysis_uname(void *buf) {
@@ -360,12 +373,16 @@ int lysis_stat(const char *p, void *buf) { struct stat st; if (stat(p, &st)) ret
 int lysis_lstat(const char *p, void *buf) { struct stat st; if (lstat(p, &st)) return -1; put_linux_stat(buf, &st); return 0; }
 int lysis_fstatat(int dirfd, const char *p, void *buf, int flags) { struct stat st; if (fstatat(dirfd, p, &st, flags)) return -1; put_linux_stat(buf, &st); return 0; }
 
+#ifdef __APPLE__
 void *mempcpy(void *d, const void *s, size_t n) { return (char *)memcpy(d, s, n) + n; }
+#endif
 char *lysis_stpcpy(char *d, const char *s) { size_t n = strlen(s); memcpy(d, s, n + 1); return d + n; }
 size_t lysis_strnlen(const char *s, size_t n) { size_t i = 0; while (i < n && s[i]) i++; return i; }
 
 
+#ifdef __APPLE__
 size_t __fread_chk(void *p, size_t plen, size_t sz, size_t n, FILE *f) { (void)plen; FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
+#endif
 size_t lysis_fread(void *p, size_t sz, size_t n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fread(p, sz, n, g) : 0; }
 char *lysis_fgets(char *s, int n, FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fgets(s, n, g) : NULL; }
 int lysis_fgetc(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fgetc(g) : EOF; }
@@ -377,9 +394,13 @@ int lysis_ferror(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); retu
 int lysis_fileno(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fileno(g) : -1; }
 int lysis_fseek(FILE *f, long off, int w) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? fseek(g, off, w) : -1; }
 long lysis_ftell(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); return g ? ftell(g) : -1; }
+#ifdef __APPLE__
 char *secure_getenv(const char *n) { return getenv(n); }
+#endif
 static int g_h_errno;
+#ifdef __APPLE__
 int *__h_errno_location(void) { return &g_h_errno; }
+#endif
 static int g_resyntax;
 
 static int is_fake_stream(FILE *f) { uint64_t v = (uint64_t)(uintptr_t)f; return v == (uint64_t)(uintptr_t)g_fake_stdout || v == (uint64_t)(uintptr_t)g_fake_stderr || v == (uint64_t)(uintptr_t)g_fake_stdin; }
@@ -412,6 +433,22 @@ static long host_avphys_pages(void) {
   mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
   if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS)
     return (long)(vm.free_count + vm.inactive_count + vm.speculative_count);
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/meminfo", "r");
+  if (f) {
+    char line[256];
+    unsigned long kb = 0;
+    while (fgets(line, sizeof line, f)) {
+      if (strncmp(line, "MemAvailable:", 13) == 0) {
+        if (sscanf(line + 13, "%lu", &kb) == 1 && kb > 0) {
+          fclose(f);
+          long page = host_page_bytes();
+          return (long)((kb * 1024ul) / (unsigned long)(page > 0 ? page : 4096));
+        }
+      }
+    }
+    fclose(f);
+  }
 #endif
   return host_phys_pages();
 }
@@ -431,6 +468,11 @@ static long sysctl_hw_long(const char *name) {
 // Linux _SC_* -> macOS _SC_* (glibc bits/confname.h vs macOS unistd.h).
 long lysis_sysconf(int name) {
 #if !defined(__APPLE__)
+  const long guest_page = 4096;
+  long host_page = host_page_bytes();
+  if (name == 30) return guest_page; // _SC_PAGESIZE
+  if (name == 85) return host_phys_pages() * (host_page / guest_page); // _SC_PHYS_PAGES
+  if (name == 86) return host_avphys_pages() * (host_page / guest_page); // _SC_AVPHYS_PAGES
   return sysconf(name);
 #else
   long host_page = host_page_bytes();
@@ -827,7 +869,9 @@ static uint64_t dlsym_impl(const char *name) {
   if (!strcmp(name, "setvbuf")) return (uint64_t)(uintptr_t)lysis_setvbuf;
   if (!strcmp(name, "setbuf")) return (uint64_t)(uintptr_t)lysis_setbuf;
   if (!strcmp(name, "setlinebuf")) return (uint64_t)(uintptr_t)lysis_setlinebuf;
+#ifdef __APPLE__
   if (!strcmp(name, "__fread_chk")) return (uint64_t)(uintptr_t)__fread_chk;
+#endif
   if (!strcmp(name, "fgets")) return (uint64_t)(uintptr_t)lysis_fgets;
   if (!strcmp(name, "fgetc")) return (uint64_t)(uintptr_t)lysis_fgetc;
   if (!strcmp(name, "getc")) return (uint64_t)(uintptr_t)lysis_getc;
@@ -838,71 +882,183 @@ static uint64_t dlsym_impl(const char *name) {
   if (!strcmp(name, "fileno")) return (uint64_t)(uintptr_t)lysis_fileno;
   if (!strcmp(name, "fseek")) return (uint64_t)(uintptr_t)lysis_fseek;
   if (!strcmp(name, "ftell")) return (uint64_t)(uintptr_t)lysis_ftell;
+#ifdef __APPLE__
   if (!strcmp(name, "secure_getenv")) return (uint64_t)(uintptr_t)secure_getenv;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__h_errno_location")) return (uint64_t)(uintptr_t)__h_errno_location;
+#endif
   if (!strcmp(name, "fread")) return (uint64_t)(uintptr_t)lysis_fread;
+#ifdef __APPLE__
   if (!strcmp(name, "mempcpy")) return (uint64_t)(uintptr_t)mempcpy;
+#endif
   if (!strcmp(name, "stpcpy")) return (uint64_t)(uintptr_t)lysis_stpcpy;
   if (!strcmp(name, "strnlen")) return (uint64_t)(uintptr_t)lysis_strnlen;
   if (!strcmp(name, "fstat")) return (uint64_t)(uintptr_t)lysis_fstat;
   if (!strcmp(name, "stat")) return (uint64_t)(uintptr_t)lysis_stat;
   if (!strcmp(name, "lstat")) return (uint64_t)(uintptr_t)lysis_lstat;
   if (!strcmp(name, "fstatat")) return (uint64_t)(uintptr_t)lysis_fstatat;
+#ifdef __APPLE__
   if (!strcmp(name, "fread_unlocked")) return (uint64_t)(uintptr_t)fread_unlocked;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__fread_unlocked_chk")) return (uint64_t)(uintptr_t)__fread_unlocked_chk;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__explicit_bzero_chk")) return (uint64_t)(uintptr_t)__explicit_bzero_chk;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "explicit_bzero")) return (uint64_t)(uintptr_t)explicit_bzero;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__fpurge")) return (uint64_t)(uintptr_t)__fpurge;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "posix_fadvise")) return (uint64_t)(uintptr_t)posix_fadvise;
+#endif
   if (!strcmp(name, "sysinfo")) return (uint64_t)(uintptr_t)lysis_sysinfo;
+#ifdef __APPLE__
   if (!strcmp(name, "dcngettext")) return (uint64_t)(uintptr_t)dcngettext;
+#endif
   if (!strcmp(name, "__sched_cpucount")) return (uint64_t)(uintptr_t)lysis_sched_cpucount;
+#ifdef __APPLE__
   if (!strcmp(name, "getrandom")) return (uint64_t)(uintptr_t)getrandom;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "euidaccess")) return (uint64_t)(uintptr_t)euidaccess;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "inotify_init")) return (uint64_t)(uintptr_t)inotify_init;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "inotify_init1")) return (uint64_t)(uintptr_t)inotify_init1;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "inotify_add_watch")) return (uint64_t)(uintptr_t)inotify_add_watch;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "inotify_rm_watch")) return (uint64_t)(uintptr_t)inotify_rm_watch;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "copy_file_range")) return (uint64_t)(uintptr_t)copy_file_range;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "getcon")) return (uint64_t)(uintptr_t)getcon;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "is_selinux_enabled")) return (uint64_t)(uintptr_t)is_selinux_enabled;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "is_selinux_mls_enabled")) return (uint64_t)(uintptr_t)is_selinux_mls_enabled;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__libc_current_sigrtmin")) return (uint64_t)(uintptr_t)__libc_current_sigrtmin;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__libc_current_sigrtmax")) return (uint64_t)(uintptr_t)__libc_current_sigrtmax;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__uflow")) return (uint64_t)(uintptr_t)__uflow;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "strverscmp")) return (uint64_t)(uintptr_t)strverscmp;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "endmntent")) return (uint64_t)(uintptr_t)endmntent;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "canonicalize_file_name")) return (uint64_t)(uintptr_t)canonicalize_file_name;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__getdelim")) return (uint64_t)(uintptr_t)__getdelim;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__ctype_b_loc")) return (uint64_t)(uintptr_t)__ctype_b_loc;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__ctype_toupper_loc")) return (uint64_t)(uintptr_t)__ctype_toupper_loc;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__ctype_tolower_loc")) return (uint64_t)(uintptr_t)__ctype_tolower_loc;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__ctype_get_mb_cur_max")) return (uint64_t)(uintptr_t)__ctype_get_mb_cur_max;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__fpending")) return (uint64_t)(uintptr_t)__fpending;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__freading")) return (uint64_t)(uintptr_t)__freading;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "fputs_unlocked")) return (uint64_t)(uintptr_t)fputs_unlocked;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "fputc_unlocked")) return (uint64_t)(uintptr_t)fputc_unlocked;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "fgets_unlocked")) return (uint64_t)(uintptr_t)fgets_unlocked;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__overflow")) return (uint64_t)(uintptr_t)__overflow;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__underflow")) return (uint64_t)(uintptr_t)__underflow;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "textdomain")) return (uint64_t)(uintptr_t)textdomain;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "bindtextdomain")) return (uint64_t)(uintptr_t)bindtextdomain;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "dcgettext")) return (uint64_t)(uintptr_t)dcgettext;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "dgettext")) return (uint64_t)(uintptr_t)dgettext;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "gettext")) return (uint64_t)(uintptr_t)gettext;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__isoc23_strtol")) return (uint64_t)(uintptr_t)__isoc23_strtol;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__isoc23_strtoul")) return (uint64_t)(uintptr_t)__isoc23_strtoul;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__isoc23_strtoll")) return (uint64_t)(uintptr_t)__isoc23_strtoll;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__isoc23_strtoull")) return (uint64_t)(uintptr_t)__isoc23_strtoull;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__isoc23_strtoumax")) return (uint64_t)(uintptr_t)__isoc23_strtoumax;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__isoc23_strtoimax")) return (uint64_t)(uintptr_t)__isoc23_strtoimax;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__mempcpy_chk")) return (uint64_t)(uintptr_t)__mempcpy_chk;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "rawmemchr")) return (uint64_t)(uintptr_t)rawmemchr;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__mbstowcs_chk")) return (uint64_t)(uintptr_t)__mbstowcs_chk;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "mbrtoc32")) return (uint64_t)(uintptr_t)mbrtoc32;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "mbrtowc")) return (uint64_t)(uintptr_t)mbrtowc;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "__assert_fail")) return (uint64_t)(uintptr_t)__assert_fail;
+#endif
+#ifdef __APPLE__
   if (!strcmp(name, "error")) return (uint64_t)(uintptr_t)error;
+#endif
   if (!strcmp(name, "freecon")) return (uint64_t)(uintptr_t)freecon;
   if (!strcmp(name, "__readlink_chk")) return (uint64_t)(uintptr_t)__readlink_chk;
   void *p = dlsym(RTLD_DEFAULT, name);

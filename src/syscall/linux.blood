@@ -183,7 +183,8 @@ pub fn lerr(e: u64) -> u64 {
 }
 
 /// Map a Darwin errno to its Linux equivalent.
-pub fn darwin_to_linux(code: i32) -> u64 {
+pub fn darwin_to_linux(code: i32) -> u64 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return code.to_u64() }
     if code == 1 { 1 } else if code == 2 { 2 } else if code == 3 { 3 } else if code == 4 { 4 }
     else if code == 5 { 5 } else if code == 6 { 6 } else if code == 7 { 7 } else if code == 8 { 8 }
     else if code == 9 { 9 } else if code == 10 { 10 } else if code == 11 { EDEADLK }
@@ -237,7 +238,7 @@ pub fn darwin_to_linux(code: i32) -> u64 {
     else { EIO }
 }
 
-priv fn host_err(e: std.os.Errno) -> u64 {
+priv fn host_err(e: std.os.Errno) -> u64 needs { lysis.ffi.Libc } {
     lerr(darwin_to_linux(e.code))
 }
 
@@ -296,7 +297,8 @@ pub fn SyscallState.is_exited(s: SyscallState) -> bool {
 // -- Flag translation -------------------------------------------------------
 
 /// Linux O_* flags -> Darwin O_* flags.
-pub fn open_flags_to_darwin(f: u64) -> i32 {
+pub fn open_flags_to_darwin(f: u64) -> i32 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return f.to_i32() }
     let out: u64 = f & 0x3
     if (f & 0x40) != 0 { out |= 0x200 }
     if (f & 0x80) != 0 { out |= 0x800 }
@@ -315,7 +317,8 @@ pub fn open_flags_to_darwin(f: u64) -> i32 {
 }
 
 /// Darwin O_* flags -> Linux O_* flags (for F_GETFL).
-pub fn open_flags_to_linux(f: u64) -> u64 {
+pub fn open_flags_to_linux(f: u64) -> u64 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return f }
     let out: u64 = f & 0x3
     if (f & 0x200) != 0 { out |= 0x40 }
     if (f & 0x800) != 0 { out |= 0x80 }
@@ -342,14 +345,16 @@ pub fn mmap_flags_to_darwin(f: u64) -> i32 {
 }
 
 /// Linux madvise advice -> Darwin advice.
-pub fn madvise_to_darwin(a: u64) -> i32 {
+pub fn madvise_to_darwin(a: u64) -> i32 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return a.to_i32() }
     if a == 0 { 0 } else if a == 1 { 1 } else if a == 2 { 2 } else if a == 3 { 3 }
     else if a == 4 { 4 } else if a == 8 { 5 } else if a == 9 { 0 } else if a == 14 { 0 }
     else if a == 15 { 0 } else if a == 16 { 0 } else if a == 17 { 0 } else { 0 }
 }
 
 /// Linux clock id -> Darwin clock id.
-pub fn clock_to_darwin(c: u64) -> i32 {
+pub fn clock_to_darwin(c: u64) -> i32 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return c.to_i32() }
     if c == 0 { 0 }
     else if c == 1 { 6 }
     else if c == 2 { 12 }
@@ -364,14 +369,16 @@ pub fn clock_to_darwin(c: u64) -> i32 {
 }
 
 /// Linux fcntl command -> Darwin command.
-pub fn fcntl_cmd_to_darwin(c: u64) -> i32 {
+pub fn fcntl_cmd_to_darwin(c: u64) -> i32 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return c.to_i32() }
     if c == 0 { 0 } else if c == 1 { 1 } else if c == 2 { 2 } else if c == 3 { 3 }
     else if c == 4 { 4 } else if c == 5 { 7 } else if c == 6 { 8 } else if c == 7 { 9 }
     else if c == 1030 { 67 } else { -1 }
 }
 
 /// Linux ioctl request -> Darwin request.
-pub fn ioctl_to_darwin(req: u64) -> u64 {
+pub fn ioctl_to_darwin(req: u64) -> u64 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return req }
     if req == 0x5401 { 0x40487413 }
     else if req == 0x5402 { 0x80487414 }
     else if req == 0x5403 { 0x80487415 }
@@ -389,7 +396,8 @@ pub fn ioctl_to_darwin(req: u64) -> u64 {
 }
 
 /// Linux RLIMIT_* -> Darwin RLIMIT_*.
-pub fn rlimit_to_darwin(r: u64) -> i32 {
+pub fn rlimit_to_darwin(r: u64) -> i32 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 { return r.to_i32() }
     if r == 0 { 0 } else if r == 1 { 1 } else if r == 2 { 2 } else if r == 3 { 3 }
     else if r == 4 { 4 } else if r == 5 { 5 } else if r == 6 { 7 } else if r == 7 { 8 }
     else if r == 8 { 6 } else if r == 9 { 5 } else { 0 }
@@ -451,8 +459,8 @@ priv fn write_uts_field(dst: u64, off: u64, s: str) needs { std.Unsafe } {
     lysis.ffi.raw_write_u8(dst + off + 64, 0)
 }
 
-priv fn host_dirfd(fd: u64) -> i32 {
-    if fd.to_i32() == AT_FDCWD_LINUX { AT_FDCWD_DARWIN } else { fd.to_i32() }
+priv fn host_dirfd(fd: u64) -> i32 needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() == 1 && fd.to_i32() == AT_FDCWD_LINUX { AT_FDCWD_DARWIN } else { fd.to_i32() }
 }
 
 priv fn host_page_down(a: u64) -> u64 needs { lysis.ffi.Libc } {
@@ -494,6 +502,10 @@ pub fn dispatch(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, nr: u64, a0: u
         return stat_at(AT_FDCWD_DARWIN, a0, a1, 0)
     }
     if nr == 5 { // fstat
+        if lysis.ffi.Libc.lysis_host_os() != 1 {
+            let r = try { lysis.ffi.Libc.lysis_host_fstat_guest(a0.to_i32(), a1)? } catch { std.os.Errno { code } => { return lerr(code.to_u64()) } }
+            return r.to_u64()
+        }
         let ds = DhStat.zero()
         let r = try { Host.fstat(a0.to_i32(), mut ds)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
         write_guest_stat(a1, ds)
@@ -827,7 +839,12 @@ pub fn dispatch_from_cpu(mut st: SyscallState, mut cpu: lysis.runtime.Cpu) -> u6
 // -- Individual handlers ----------------------------------------------------
 
 priv fn stat_at(dirfd: i32, path: u64, statbuf: u64, host_flags: i32) -> u64
-    needs { Host, std.Unsafe } {
+    needs { Host, lysis.ffi.Libc, std.Unsafe } {
+    if lysis.ffi.Libc.lysis_host_os() != 1 {
+        let ld = if dirfd == AT_FDCWD_DARWIN { AT_FDCWD_LINUX } else { dirfd }
+        let r = try { lysis.ffi.Libc.lysis_host_fstatat_guest(ld, path, statbuf, host_flags)? } catch { std.os.Errno { code } => { return lerr(code.to_u64()) } }
+        return r.to_u64()
+    }
     let ds = DhStat.zero()
     let r = try { Host.fstatat(dirfd, path, mut ds, host_flags)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
     write_guest_stat(statbuf, ds)
@@ -921,7 +938,7 @@ priv fn do_sigaltstack(mut st: SyscallState, ss: u64, oldss: u64) -> u64 needs {
     0
 }
 
-priv fn do_ioctl(fd: u64, req: u64, arg: u64) -> u64 needs { Host } {
+priv fn do_ioctl(fd: u64, req: u64, arg: u64) -> u64 needs { Host , lysis.ffi.Libc } {
     let dreq = ioctl_to_darwin(req)
     if dreq == 0 { return lerr(ENOTTY) }
     let harg = arg
@@ -933,7 +950,7 @@ priv fn do_ioctl(fd: u64, req: u64, arg: u64) -> u64 needs { Host } {
     r.to_u64()
 }
 
-priv fn do_fcntl(fd: u64, cmd: u64, arg: u64) -> u64 needs { Host } {
+priv fn do_fcntl(fd: u64, cmd: u64, arg: u64) -> u64 needs { Host , lysis.ffi.Libc } {
     let dcmd = fcntl_cmd_to_darwin(cmd)
     if dcmd < 0 { return lerr(EINVAL) }
     let harg = arg.to_i64()
@@ -954,7 +971,7 @@ priv fn do_arch_prctl(mut st: SyscallState, mut cpu: lysis.runtime.Cpu, code: u6
 }
 
 priv fn do_futex(addr: u64, opfull: u64, val: u64, timeout: u64, addr2: u64, val3: u64) -> u64
-    needs { Host, std.Unsafe } {
+    needs { Host, lysis.ffi.Libc, std.Unsafe } {
     let _ = addr2
     let _ = val3
     let op = opfull & 0x7F
@@ -965,12 +982,24 @@ priv fn do_futex(addr: u64, opfull: u64, val: u64, timeout: u64, addr2: u64, val
             let ts = read_guest_timespec(timeout)
             if ts.sec < 0 { 0 } else { ts.sec.to_u64() * 1_000_000 + (ts.nsec / 1000).to_u64() }
         }
+        if lysis.ffi.Libc.lysis_host_os() != 1 {
+            let rl = lysis.ffi.Libc.lysis_host_futex_wait(addr, cur.to_u32(), us)
+            if rl == 0 { return 0 }
+            if rl == -11 || rl == -110 { return lerr(if rl == -11 { EAGAIN } else { ETIMEDOUT }) }
+            return lerr((0 - rl.to_i64()).to_u64())
+        }
         let r = Host.ulock_wait(1, addr, cur.to_u32(), us).to_u64()
         if r == 0 { return 0 }
         if r == 14 || r == 11 { return lerr(EAGAIN) }
         return lerr(darwin_to_linux(r.to_i32()))
     }
     if op == 1 || op == 10 || op == 3 || op == 4 { // WAKE / WAKE_BITSET / REQUEUE / CMP_REQUEUE
+        if lysis.ffi.Libc.lysis_host_os() != 1 {
+            let n: u32 = if val == 0 { 1 } else if val > 0xFFFF_FFFF { 0xFFFF_FFFF } else { val.to_u32() }
+            let rw = lysis.ffi.Libc.lysis_host_futex_wake(addr, n)
+            if rw < 0 { return lerr((0 - rw.to_i64()).to_u64()) }
+            return rw.to_u64()
+        }
         let wake_val: u64 = if val == 0 || val > 1 { 0x100 } else { 0 }
         let r = Host.ulock_wake(1, addr, wake_val).to_u64()
         if r == 0 { return if val == 0 { 1 } else { val } }
@@ -992,7 +1021,7 @@ priv fn do_getaffinity(pid: u64, len: u64, mask: u64) -> u64 needs { std.Unsafe 
     8
 }
 
-priv fn do_clock_gettime(clk: u64, ts: u64) -> u64 needs { Host, std.Unsafe } {
+priv fn do_clock_gettime(clk: u64, ts: u64) -> u64 needs { Host, std.Unsafe , lysis.ffi.Libc } {
     let dclk = clock_to_darwin(clk)
     if dclk < 0 { return lerr(EINVAL) }
     let t = Timespec.zero()
@@ -1001,7 +1030,7 @@ priv fn do_clock_gettime(clk: u64, ts: u64) -> u64 needs { Host, std.Unsafe } {
     r.to_u64()
 }
 
-priv fn do_nanosleep(reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe } {
+priv fn do_nanosleep(reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe , lysis.ffi.Libc } {
     let req = read_guest_timespec(reqp)
     let rem = Timespec.zero()
     let r = try { Host.nanosleep(req, rem)? } catch { std.os.Errno { code } => { return lerr(darwin_to_linux(code)) } }
@@ -1011,7 +1040,7 @@ priv fn do_nanosleep(reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe } {
     r.to_u64()
 }
 
-priv fn do_clock_nanosleep(clk: u64, flags: u64, reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe } {
+priv fn do_clock_nanosleep(clk: u64, flags: u64, reqp: u64, remp: u64) -> u64 needs { Host, std.Unsafe , lysis.ffi.Libc } {
     let req = read_guest_timespec(reqp)
     if (flags & 1) != 0 {
         let dclk = clock_to_darwin(clk)
@@ -1033,7 +1062,7 @@ priv fn do_clock_nanosleep(clk: u64, flags: u64, reqp: u64, remp: u64) -> u64 ne
     do_nanosleep(reqp, remp)
 }
 
-priv fn do_prlimit(pid: u64, res: u64, newp: u64, oldp: u64) -> u64 needs { Host, std.Unsafe } {
+priv fn do_prlimit(pid: u64, res: u64, newp: u64, oldp: u64) -> u64 needs { Host, std.Unsafe , lysis.ffi.Libc } {
     let _ = pid
     let _ = newp
     let dres = rlimit_to_darwin(res)
@@ -1055,7 +1084,7 @@ priv fn do_prlimit(pid: u64, res: u64, newp: u64, oldp: u64) -> u64 needs { Host
     0
 }
 
-priv fn do_getrandom(buf: u64, len: u64, flags: u64) -> u64 needs { Host, std.Unsafe } {
+priv fn do_getrandom(buf: u64, len: u64, flags: u64) -> u64 needs { Host, std.Unsafe , lysis.ffi.Libc } {
     let _ = flags
     let done: u64 = 0
     while done < len {
