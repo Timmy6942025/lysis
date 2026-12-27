@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <dlfcn.h>
 #endif
 
 #include "arm64_baseline.h"
@@ -240,6 +241,23 @@ void lysis_host_jit_patch_u32(uint64_t addr, uint32_t word) {
     *(volatile uint32_t *)(uintptr_t)addr = word;
     lysis_host_jit_executable(addr, 4);
     lysis_host_icache_flush(addr, 4);
+}
+
+uint64_t lysis_host_dlopen(const char *path, int32_t mode) {
+#ifdef _WIN32
+    (void)mode;
+    return path ? (uint64_t)(uintptr_t)LoadLibraryA(path) : 0;
+#else
+    return (uint64_t)(uintptr_t)dlopen(path, mode);
+#endif
+}
+
+uint64_t lysis_host_dlsym(uint64_t handle, const char *name) {
+#ifdef _WIN32
+    return (uint64_t)(uintptr_t)GetProcAddress((HMODULE)(uintptr_t)handle, name);
+#else
+    return (uint64_t)(uintptr_t)dlsym((void *)(uintptr_t)handle, name);
+#endif
 }
 
 int64_t lysis_host_read_file(const uint8_t *path, uint64_t path_len, uint8_t *dst, uint64_t cap) {

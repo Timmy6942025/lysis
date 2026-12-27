@@ -1197,7 +1197,10 @@ pub fn special_of(id: u16) -> Special {
 }
 
 /// The MoltenVK symbol for an export (equal to the guest name except for Win32 WSI rewrites).
-pub fn host_sym(id: u16) -> std.ffi.CStr {
+pub fn host_sym(id: u16) -> std.ffi.CStr needs { lysis.ffi.Libc } {
+    if lysis.ffi.Libc.lysis_host_os() == 3 && name_of(id) == "vkCreateWin32SurfaceKHR" {
+        return c"vkCreateWin32SurfaceKHR"
+    }
     SYMS[id.to_u64()]
 }
 
@@ -1313,6 +1316,14 @@ pub fn Library.resolve(lib: Library, id: u16) -> u64 needs { lysis.ffi.Libc } {
 /// Search order for MoltenVK: `LYSIS_MOLTENVK`, vendored `./tools/gfx/`, the user-level Homebrew
 /// prefix, then `/usr/local` and the default loader path.
 pub fn open_moltenvk() -> Option<Library> needs { lysis.ffi.Libc, std.mem.Arena, std.sys.Env } {
+    if lysis.ffi.Libc.lysis_host_os() == 3 {
+        if std.sys.Env.var("LYSIS_VULKAN") is .Some(p) {
+            if Library.open(p) is .Some(lib) {
+                return .Some(lib)
+            }
+        }
+        return Library.open_c(c"vulkan-1.dll")
+    }
     if std.sys.Env.var("LYSIS_MOLTENVK") is .Some(p) {
         if Library.open(p) is .Some(lib) {
             return .Some(lib)
@@ -1525,6 +1536,7 @@ pub fn dispatch(lib: Library, thunk: lysis.runtime.Region, id: u16, args: [u64; 
     let target = lib.resolve(id)
     if target == 0 { return 0 }
     if name == "vkEnumerateInstanceExtensionProperties" {
+        if lysis.ffi.Libc.lysis_host_os() == 3 { return call_host(lib, thunk, target, args) }
         return enumerate_instance_ext(lib, thunk, target, args)
     }
     if name == "vkCreateInstance" {
