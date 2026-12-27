@@ -782,13 +782,12 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
             if !load_operand(mut b, n, n.ops[1], x17(), w) {
                 return false
             }
-            read_reg_any(mut b, x16(), rd, w)
-            lysis.emit.arm64.mov_reg_x(mut b, x20(), x16())
+            read_reg_any(mut b, x19(), rd, w)
+            lysis.emit.arm64.mov_reg_x(mut b, x20(), x19())
             lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
-            if !apply_alu(mut b, op, w, x16(), x17()) {
+            if !apply_alu(mut b, op, w, x19(), x17()) {
                 return false
             }
-            lysis.emit.arm64.mov_reg_x(mut b, x19(), x16())
             if !is_cmp {
                 write_reg_any(mut b, rd, x19(), w)
             }
@@ -802,14 +801,13 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
                     if op == .Adc || op == .Sbb {
                         prepare_carry(mut b, op == .Sbb)
                     }
-                    load_mem(mut b, m, n.rip, n.len, x16(), w)
+                    load_mem(mut b, m, n.rip, n.len, x19(), w)
                     read_reg_any(mut b, x17(), rs, w)
-                    lysis.emit.arm64.mov_reg_x(mut b, x20(), x16())
+                    lysis.emit.arm64.mov_reg_x(mut b, x20(), x19())
                     lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
-                    if !apply_alu(mut b, op, w, x16(), x17()) {
+                    if !apply_alu(mut b, op, w, x19(), x17()) {
                         return false
                     }
-                    lysis.emit.arm64.mov_reg_x(mut b, x19(), x16())
                     if !is_cmp {
                         store_mem(mut b, m, n.rip, n.len, x19(), w)
                     }
@@ -820,23 +818,36 @@ priv fn alu_bin(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind
                     if op == .Adc || op == .Sbb {
                         prepare_carry(mut b, op == .Sbb)
                     }
-                    // EA -> x19 (reused after the store)
-                    lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, x19())
-                    load_at(mut b, x19(), x16(), w)
-                    if !load_operand(mut b, n, n.ops[1], x17(), w) {
-                        return false
-                    }
-                    lysis.emit.arm64.mov_reg_x(mut b, x20(), x16())
-                    lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
-                    if !apply_alu(mut b, op, w, x16(), x17()) {
-                        return false
-                    }
-                    if !is_cmp {
+                    if is_cmp {
+                        lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, x19())
+                        load_at(mut b, x19(), x19(), w)
+                        if !load_operand(mut b, n, n.ops[1], x17(), w) {
+                            return false
+                        }
+                        lysis.emit.arm64.mov_reg_x(mut b, x20(), x19())
+                        lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
+                        if !apply_alu(mut b, op, w, x19(), x17()) {
+                            return false
+                        }
+                        lysis.translate.flags.record_masked(mut b, k, x19(), x20(), x21(), w)
+                        true
+                    } else {
+                        // EA -> x19 (reused after the store)
+                        lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, x19())
+                        load_at(mut b, x19(), x16(), w)
+                        if !load_operand(mut b, n, n.ops[1], x17(), w) {
+                            return false
+                        }
+                        lysis.emit.arm64.mov_reg_x(mut b, x20(), x16())
+                        lysis.emit.arm64.mov_reg_x(mut b, x21(), x17())
+                        if !apply_alu(mut b, op, w, x16(), x17()) {
+                            return false
+                        }
                         store_at(mut b, x19(), x16(), w)
+                        lysis.emit.arm64.mov_reg_x(mut b, x19(), x16())
+                        lysis.translate.flags.record_masked(mut b, k, x19(), x20(), x21(), w)
+                        true
                     }
-                    lysis.emit.arm64.mov_reg_x(mut b, x19(), x16())
-                    lysis.translate.flags.record_masked(mut b, k, x19(), x20(), x21(), w)
-                    true
                 }
             }
         }
@@ -1101,6 +1112,30 @@ priv fn mov_ext(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, signed: bool) -> bo
                 }
             } else {
                 let s = xr(rs)
+                if w == 4 || w == 8 {
+                    if ss == 1 {
+                        if signed {
+                            lysis.emit.arm64.sxtb_w(mut b, dst, s)
+                            if w == 8 { lysis.emit.arm64.sxtw_x(mut b, dst, dst) }
+                        } else {
+                            lysis.emit.arm64.uxtb_w(mut b, dst, s)
+                        }
+                    } else if ss == 2 {
+                        if signed {
+                            lysis.emit.arm64.sxth_w(mut b, dst, s)
+                            if w == 8 { lysis.emit.arm64.sxtw_x(mut b, dst, dst) }
+                        } else {
+                            lysis.emit.arm64.uxth_w(mut b, dst, s)
+                        }
+                    } else {
+                        if signed && w == 8 {
+                            lysis.emit.arm64.sxtw_x(mut b, dst, s)
+                        } else {
+                            lysis.emit.arm64.mov_reg_w(mut b, dst, s)
+                        }
+                    }
+                    return true
+                }
                 if ss == 1 {
                     if signed {
                         lysis.emit.arm64.sxtb_w(mut b, x16(), s)
@@ -1117,8 +1152,6 @@ priv fn mov_ext(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, signed: bool) -> bo
                     lysis.emit.arm64.mov_reg_w(mut b, x16(), s)
                 }
             }
-            write_reg(mut b, dst, x16(), w)
-            true
         }
         .Mem(m) => {
             ea_to_x16(mut b, m, n.rip, n.len)
@@ -1193,6 +1226,50 @@ priv fn lea_op(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
     }
     match n.ops[1] {
         .Mem(m) => {
+            if n.prefix.op_size == 4 && n.prefix.addr_size == 8 && !m.rip_rel && !m.vsib {
+                let seg = lysis.isa.x86.Segment.code(m.seg)
+                if seg != 5 && seg != 6 {
+                    if m.has_base && m.has_index && m.disp == 0 {
+                        lysis.emit.arm64.add_reg_lsl_w(mut b, dst, xr(m.base), xr(m.index), m.scale.to_u64())
+                        return true
+                    }
+                    if m.has_base && !m.has_index && m.disp == 0 {
+                        lysis.emit.arm64.mov_reg_w(mut b, dst, xr(m.base))
+                        return true
+                    }
+                    if !m.has_base && m.has_index && m.disp == 0 {
+                        let idx = xr(m.index)
+                        if m.scale == 0 {
+                            lysis.emit.arm64.mov_reg_w(mut b, dst, idx)
+                        } else {
+                            lysis.emit.arm64.lsl_imm_w(mut b, dst, idx, m.scale.to_u64())
+                        }
+                        return true
+                    }
+                    if m.has_base && !m.has_index && m.disp > 0 && m.disp <= 4095 {
+                        lysis.emit.arm64.add_imm_w(mut b, dst, xr(m.base), m.disp.to_u64())
+                        return true
+                    }
+                    if m.has_base && !m.has_index && m.disp < 0 && m.disp >= -4095 {
+                        lysis.emit.arm64.sub_imm_w(mut b, dst, xr(m.base), (0 - m.disp).to_u64())
+                        return true
+                    }
+                    if m.has_base && m.has_index && m.disp > 0 && m.disp <= 4095 {
+                        lysis.emit.arm64.add_reg_lsl_w(mut b, dst, xr(m.base), xr(m.index), m.scale.to_u64())
+                        lysis.emit.arm64.add_imm_w(mut b, dst, dst, m.disp.to_u64())
+                        return true
+                    }
+                    if m.has_base && m.has_index && m.disp < 0 && m.disp >= -4095 {
+                        lysis.emit.arm64.add_reg_lsl_w(mut b, dst, xr(m.base), xr(m.index), m.scale.to_u64())
+                        lysis.emit.arm64.sub_imm_w(mut b, dst, dst, (0 - m.disp).to_u64())
+                        return true
+                    }
+                    if !m.has_base && !m.has_index {
+                        lysis.emit.arm64.mov_imm_w(mut b, dst, m.disp.to_u32())
+                        return true
+                    }
+                }
+            }
             ea_to_x16(mut b, m, n.rip, n.len)
             if n.prefix.op_size == 8 {
                 lysis.emit.arm64.mov_reg_x(mut b, dst, x16())
@@ -3672,6 +3749,8 @@ priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
         return
     }
     st.fl_pending = false
+    let cmp_u = st.fl_cmp_u
+    st.fl_cmp_u = false
     if st.fl_recorded {
         st.fl_recorded = false
         return
@@ -3836,10 +3915,12 @@ priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
                     lysis.emit.arm64.stp_x(mut b, u, u, zb, 208)
                 }
             } else {
-                if op == 6 {
-                    if w == 4 { lysis.emit.arm64.sub_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.sub_reg_x(mut b, u, d, rhsr) }
-                } else {
-                    if w == 4 { lysis.emit.arm64.and_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.and_reg_x(mut b, u, d, rhsr) }
+                if !cmp_u {
+                    if op == 6 {
+                        if w == 4 { lysis.emit.arm64.sub_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.sub_reg_x(mut b, u, d, rhsr) }
+                    } else {
+                        if w == 4 { lysis.emit.arm64.and_reg_w(mut b, u, d, rhsr) } else { lysis.emit.arm64.and_reg_x(mut b, u, d, rhsr) }
+                    }
                 }
                 if w == 8 {
                     lysis.emit.arm64.stp_x(mut b, t, u, zb, 192)
@@ -3850,6 +3931,18 @@ priv fn flush_core(mut b: lysis.emit.CodeBuf, mut st: lysis.translate.TrState) {
                     lysis.emit.arm64.mov_reg_w(mut b, u, rhsr)
                     lysis.emit.arm64.stp_x(mut b, t, u, zb, 208)
                 }
+            }
+        } else if cmp_u && op == 6 {
+            lysis.emit.arm64.str_x(mut b, t, zb, 192)
+            if w == 4 {
+                lysis.emit.arm64.mov_imm_w(mut b, t, iv.to_u32())
+                lysis.emit.arm64.str_x(mut b, t, zb, 216)
+                lysis.emit.arm64.mov_reg_w(mut b, t, d)
+                lysis.emit.arm64.stp_x(mut b, u, t, zb, 200)
+            } else {
+                lysis.emit.arm64.mov_imm_x(mut b, t, iv)
+                lysis.emit.arm64.stp_x(mut b, u, d, zb, 200)
+                lysis.emit.arm64.str_x(mut b, t, zb, 216)
             }
         } else {
             lysis.emit.arm64.str_x(mut b, t, zb, 192)
@@ -4036,14 +4129,7 @@ pub fn fast_jcc(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: lysis.tr
     let x17 = x17()
     let x28 = lysis.isa.arm64.r(28)
     let x23 = lysis.isa.arm64.r(23)
-    if !st.has_lit {
-        st.lit_site = b.len()
-        st.lit_val = fall
-        st.has_lit = true
-        lysis.emit.arm64.ldr_lit_x_here(mut b, x16, 0)
-    } else {
-        lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
-    }
+    lysis.emit.arm64.mov_imm_x(mut b, x16, fall)
     st.cond_at = b.len()
     lysis.emit.arm64.b_cond_here(mut b, cond, 0)
     if st.win_abi {
@@ -4108,6 +4194,7 @@ priv fn set_pending(
     st.fl_rhs_reg = rhs_reg
     st.fl_rhs_imm = rhs_imm
     st.fl_pos = pos
+    st.fl_cmp_u = false
     st.nzcv_valid = true
     st.cf_pos = pos
 }
@@ -4418,9 +4505,15 @@ priv fn fast_alu_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.
             if op == .Add {
                 if v >= 0 && v <= 4095 {
                     if w == 8 { lysis.emit.arm64.add_imm_x(mut b, d, d, v.to_u64()) } else { lysis.emit.arm64.add_imm_w(mut b, d, d, v.to_u64()) }
+                } else if v > 4095 && (v & 0xFFF) == 0 && (v >> 12) <= 4095 {
+                    let a = (v >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.add_imm_x_l12(mut b, d, d, a) } else { lysis.emit.arm64.add_imm_w_l12(mut b, d, d, a) }
                 } else if v < 0 && v >= -4095 {
                     let a = (0 - v).to_u64()
                     if w == 8 { lysis.emit.arm64.sub_imm_x(mut b, d, d, a) } else { lysis.emit.arm64.sub_imm_w(mut b, d, d, a) }
+                } else if v < -4095 && ((-v) & 0xFFF) == 0 && ((-v) >> 12) <= 4095 {
+                    let a = ((-v) >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.sub_imm_x_l12(mut b, d, d, a) } else { lysis.emit.arm64.sub_imm_w_l12(mut b, d, d, a) }
                 } else {
                     if w == 8 {
                         lysis.emit.arm64.mov_imm_x(mut b, x17(), uv)
@@ -4433,9 +4526,15 @@ priv fn fast_alu_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.
             } else if op == .Sub {
                 if v >= 0 && v <= 4095 {
                     if w == 8 { lysis.emit.arm64.sub_imm_x(mut b, d, d, v.to_u64()) } else { lysis.emit.arm64.sub_imm_w(mut b, d, d, v.to_u64()) }
+                } else if v > 4095 && (v & 0xFFF) == 0 && (v >> 12) <= 4095 {
+                    let a = (v >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.sub_imm_x_l12(mut b, d, d, a) } else { lysis.emit.arm64.sub_imm_w_l12(mut b, d, d, a) }
                 } else if v < 0 && v >= -4095 {
                     let a = (0 - v).to_u64()
                     if w == 8 { lysis.emit.arm64.add_imm_x(mut b, d, d, a) } else { lysis.emit.arm64.add_imm_w(mut b, d, d, a) }
+                } else if v < -4095 && ((-v) & 0xFFF) == 0 && ((-v) >> 12) <= 4095 {
+                    let a = ((-v) >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.add_imm_x_l12(mut b, d, d, a) } else { lysis.emit.arm64.add_imm_w_l12(mut b, d, d, a) }
                 } else {
                     if w == 8 {
                         lysis.emit.arm64.mov_imm_x(mut b, x17(), uv)
@@ -4612,7 +4711,7 @@ priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
             } else if op == .Sub {
                 if w == 8 { lysis.emit.arm64.subs_reg_x(mut b, d, d, s) } else { lysis.emit.arm64.subs_reg_w(mut b, d, d, s) }
             } else if op == .Cmp {
-                if w == 8 { lysis.emit.arm64.subs_reg_x(mut b, zr, d, s) } else { lysis.emit.arm64.subs_reg_w(mut b, zr, d, s) }
+                if w == 8 { lysis.emit.arm64.subs_reg_x(mut b, x17r, d, s) } else { lysis.emit.arm64.subs_reg_w(mut b, x17r, d, s) }
             } else if op == .And {
                 if w == 8 { lysis.emit.arm64.ands_reg_x(mut b, d, d, s) } else { lysis.emit.arm64.ands_reg_w(mut b, d, d, s) }
             } else if op == .Test {
@@ -4636,6 +4735,7 @@ priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
             }
             let sv: u64 = s
             set_pending(mut st, k, w, d, sv, 0, pos)
+            if op == .Cmp { st.fl_cmp_u = true }
             true
         }
         .Mem(m) => {
@@ -4673,9 +4773,15 @@ priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
             if op == .Add {
                 if v >= 0 && v <= 4095 {
                     if w == 8 { lysis.emit.arm64.adds_imm_x(mut b, d, d, v.to_u64()) } else { lysis.emit.arm64.adds_imm_w(mut b, d, d, v.to_u64()) }
+                } else if v > 4095 && (v & 0xFFF) == 0 && (v >> 12) <= 4095 {
+                    let a = (v >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.adds_imm_x_l12(mut b, d, d, a) } else { lysis.emit.arm64.adds_imm_w_l12(mut b, d, d, a) }
                 } else if v < 0 && v >= -4095 {
                     let a = (0 - v).to_u64()
                     if w == 8 { lysis.emit.arm64.subs_imm_x(mut b, d, d, a) } else { lysis.emit.arm64.subs_imm_w(mut b, d, d, a) }
+                } else if v < -4095 && ((-v) & 0xFFF) == 0 && ((-v) >> 12) <= 4095 {
+                    let a = ((-v) >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.subs_imm_x_l12(mut b, d, d, a) } else { lysis.emit.arm64.subs_imm_w_l12(mut b, d, d, a) }
                 } else {
                     if w == 8 {
                         lysis.emit.arm64.mov_imm_x(mut b, x17r, uv)
@@ -4686,12 +4792,18 @@ priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
                     }
                 }
             } else if op == .Sub || op == .Cmp {
-                let dest = if op == .Cmp { zr } else { d }
+                let dest = if op == .Cmp { x17r } else { d }
                 if v >= 0 && v <= 4095 {
                     if w == 8 { lysis.emit.arm64.subs_imm_x(mut b, dest, d, v.to_u64()) } else { lysis.emit.arm64.subs_imm_w(mut b, dest, d, v.to_u64()) }
+                } else if v > 4095 && (v & 0xFFF) == 0 && (v >> 12) <= 4095 {
+                    let a = (v >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.subs_imm_x_l12(mut b, dest, d, a) } else { lysis.emit.arm64.subs_imm_w_l12(mut b, dest, d, a) }
                 } else if v < 0 && v >= -4095 {
                     let a = (0 - v).to_u64()
                     if w == 8 { lysis.emit.arm64.adds_imm_x(mut b, dest, d, a) } else { lysis.emit.arm64.adds_imm_w(mut b, dest, d, a) }
+                } else if v < -4095 && ((-v) & 0xFFF) == 0 && ((-v) >> 12) <= 4095 {
+                    let a = ((-v) >> 12).to_u64()
+                    if w == 8 { lysis.emit.arm64.adds_imm_x_l12(mut b, dest, d, a) } else { lysis.emit.arm64.adds_imm_w_l12(mut b, dest, d, a) }
                 } else {
                     if w == 8 {
                         lysis.emit.arm64.mov_imm_x(mut b, x17r, uv)
@@ -4733,6 +4845,7 @@ priv fn fast_alu(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKin
             let _ = is_logic
             rhs_imm = uv
             set_pending(mut st, k, w, d, rhs_reg, rhs_imm, pos)
+            if op == .Cmp { st.fl_cmp_u = true }
             true
         }
         _ => false,
@@ -4759,14 +4872,13 @@ priv fn fast_incdec(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, is_dec: bool, m
     }
     let d = xr(rd)
     let old_pos = st.cf_pos
-    lysis.emit.arm64.mrs_nzcv(mut b, x16())
+    lysis.emit.arm64.cset_w(mut b, x16(), lysis.isa.arm64.Cond.Cs)
     if w == 8 {
         if is_dec { lysis.emit.arm64.subs_imm_x(mut b, d, d, 1) } else { lysis.emit.arm64.adds_imm_x(mut b, d, d, 1) }
     } else {
         if is_dec { lysis.emit.arm64.subs_imm_w(mut b, d, d, 1) } else { lysis.emit.arm64.adds_imm_w(mut b, d, d, 1) }
     }
     lysis.emit.arm64.mrs_nzcv(mut b, x17())
-    lysis.emit.arm64.lsr_imm_x(mut b, x16(), x16(), 29)
     lysis.emit.arm64.bfi_x(mut b, x17(), x16(), 29, 1)
     lysis.emit.arm64.msr_nzcv(mut b, x17())
     let opk: u8 = if is_dec { 5 } else { 4 }

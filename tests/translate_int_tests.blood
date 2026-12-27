@@ -234,6 +234,40 @@ test "sub 64-bit borrow and condition codes" {
     }
 }
 
+test "32-bit add/sub with 4K-aligned immediates" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            // sub eax, 0x1000; ret
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(0, 0x1234_5678)
+            let r = lysis.runtime.run_snippet([0x2D, 0x00, 0x10, 0x00, 0x00, 0xC3], 0x1000, mut cpu, 32)
+            assert r.ok
+            assert cpu.gpr(0) == 0x1234_4678
+
+            // add eax, 0x1000; ret
+            let cpu2 = lysis.runtime.Cpu.new()
+            cpu2.set_gpr(0, 0x1234_5678)
+            let r2 = lysis.runtime.run_snippet([0x05, 0x00, 0x10, 0x00, 0x00, 0xC3], 0x1000, mut cpu2, 32)
+            assert r2.ok
+            assert cpu2.gpr(0) == 0x1234_6678
+
+            // sub eax, 0x1000; add eax, 1; ret (sub flags dead, overwritten by add)
+            let cpu3 = lysis.runtime.Cpu.new()
+            cpu3.set_gpr(0, 0x1234_5678)
+            let r3 = lysis.runtime.run_snippet([0x2D, 0x00, 0x10, 0x00, 0x00, 0x83, 0xC0, 0x01, 0xC3], 0x1000, mut cpu3, 32)
+            assert r3.ok
+            assert cpu3.gpr(0) == 0x1234_4679
+
+            // sub rax, 0x1000; ret
+            let cpu4 = lysis.runtime.Cpu.new()
+            cpu4.set_gpr(0, 0x1_0000_0000)
+            let r4 = lysis.runtime.run_snippet([0x48, 0x2D, 0x00, 0x10, 0x00, 0x00, 0xC3], 0x1000, mut cpu4, 32)
+            assert r4.ok
+            assert cpu4.gpr(0) == 0xFFFF_F000
+        }
+    }
+}
+
 test "adc chains through carry" {
     provide { std.Unsafe } {
         provide { lysis.ffi.Libc, lysis.ffi.Jit } {

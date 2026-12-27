@@ -749,12 +749,55 @@ priv fn tr_lea(n: lysis.ir.Insn, a32: bool, mut b: lysis.emit.CodeBuf) -> bool {
         .Reg(rd) => {
             match n.ops[1] {
                 .Mem(m) => {
+                    let dst = arm(rd)
+                    // 32-bit LEA writes the truncated address directly, skipping the
+                    // scratch-register round trip through X16.
+                    if n.prefix.op_size == 4 && !a32 && !m.rip_rel && !m.vsib {
+                        if m.has_base && m.has_index && m.disp == 0 {
+                            lysis.emit.arm64.add_reg_lsl_w(mut b, dst, arm(m.base), arm(m.index), m.scale.to_u64())
+                            return true
+                        }
+                        if m.has_base && !m.has_index && m.disp == 0 {
+                            lysis.emit.arm64.mov_reg_w(mut b, dst, arm(m.base))
+                            return true
+                        }
+                        if !m.has_base && m.has_index && m.disp == 0 {
+                            if m.scale == 0 {
+                                lysis.emit.arm64.mov_reg_w(mut b, dst, arm(m.index))
+                            } else {
+                                lysis.emit.arm64.lsl_imm_w(mut b, dst, arm(m.index), m.scale.to_u64())
+                            }
+                            return true
+                        }
+                        if m.has_base && !m.has_index && m.disp > 0 && m.disp <= 4095 {
+                            lysis.emit.arm64.add_imm_w(mut b, dst, arm(m.base), m.disp.to_u64())
+                            return true
+                        }
+                        if m.has_base && !m.has_index && m.disp < 0 && m.disp >= -4095 {
+                            lysis.emit.arm64.sub_imm_w(mut b, dst, arm(m.base), (0 - m.disp).to_u64())
+                            return true
+                        }
+                        if m.has_base && m.has_index && m.disp > 0 && m.disp <= 4095 {
+                            lysis.emit.arm64.add_reg_lsl_w(mut b, dst, arm(m.base), arm(m.index), m.scale.to_u64())
+                            lysis.emit.arm64.add_imm_w(mut b, dst, dst, m.disp.to_u64())
+                            return true
+                        }
+                        if m.has_base && m.has_index && m.disp < 0 && m.disp >= -4095 {
+                            lysis.emit.arm64.add_reg_lsl_w(mut b, dst, arm(m.base), arm(m.index), m.scale.to_u64())
+                            lysis.emit.arm64.sub_imm_w(mut b, dst, dst, (0 - m.disp).to_u64())
+                            return true
+                        }
+                        if !m.has_base && !m.has_index {
+                            lysis.emit.arm64.mov_imm_w(mut b, dst, m.disp.to_u32())
+                            return true
+                        }
+                    }
                     // LEA ignores segment overrides.
                     if n.prefix.op_size == 8 {
-                        emit_ea_full(mut b, m, n.rip, n.len, arm(rd), a32, false)
+                        emit_ea_full(mut b, m, n.rip, n.len, dst, a32, false)
                     } else {
                         emit_ea_full(mut b, m, n.rip, n.len, r(16), a32, false)
-                        lysis.emit.arm64.mov_reg_w(mut b, arm(rd), r(16))
+                        lysis.emit.arm64.mov_reg_w(mut b, dst, r(16))
                     }
                     true
                 }

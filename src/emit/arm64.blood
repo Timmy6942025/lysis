@@ -150,6 +150,16 @@ pub fn sub_imm_x_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: 
 }
 
 @overflow(wrap)
+pub fn add_imm_w_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0x1140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn sub_imm_w_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0x5140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
 pub fn sub_imm_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
     b.emit32(0x5100_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
 }
@@ -162,6 +172,26 @@ pub fn adds_imm_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lys
 @overflow(wrap)
 pub fn adds_imm_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
     b.emit32(0x3100_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn adds_imm_x_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0xB140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn adds_imm_w_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0x3140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn subs_imm_x_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0xF140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+@overflow(wrap)
+pub fn subs_imm_w_l12(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, imm: u64) {
+    b.emit32(0x7140_0000 | ((imm & 4095).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
 }
 
 @overflow(wrap)
@@ -188,6 +218,12 @@ pub fn add_reg_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysi
 @overflow(wrap)
 pub fn add_reg_lsl_x(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift: u64) {
     b.emit32(0x8B00_0000 | (reg_bits(rm) << 16) | ((shift & 63).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
+}
+
+/// ADD Wd, Wn, Wm, LSL #shift (shift 0..31), zero-extending the 32-bit result.
+@overflow(wrap)
+pub fn add_reg_lsl_w(mut b: lysis.emit.CodeBuf, rd: lysis.isa.arm64.ArmReg, rn: lysis.isa.arm64.ArmReg, rm: lysis.isa.arm64.ArmReg, shift: u64) {
+    b.emit32(0x0B00_0000 | (reg_bits(rm) << 16) | ((shift & 31).to_u32() << 10) | (reg_bits(rn) << 5) | reg_bits(rd))
 }
 
 @overflow(wrap)
