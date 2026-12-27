@@ -2,7 +2,7 @@
 
 Host verified: **macOS 27.2.1 arm64 (Apple M4 Pro)**, no sudo, Apple clang **21.0.0**,
 `ld.lld` (`~/.homebrew/bin/ld.lld`), **qemu 11.2.0** (user-level brew), Docker Desktop 29.1.3
-(installed; engine did not come up — see "Docker" below), Blood 0.0.21 (`export PATH="$HOME/.blood/bin:$PATH"`).
+(installed; engine did not come up — see "Docker" below), Blood 0.0.25 (`export PATH="$HOME/.blood/bin:$PATH"`; `package.blood` pins `toolchain: "0.0.25"`).
 
 ## Host platform matrix
 
@@ -11,9 +11,11 @@ Host verified: **macOS 27.2.1 arm64 (Apple M4 Pro)**, no sudo, Apple clang **21.
 | Host | Code allocation | W^X / cache maintenance | Verified |
 |---|---|---|---|
 | macOS arm64 | `mmap(MAP_JIT, RWX)` | `pthread_jit_write_protect_np`, `sys_icache_invalidate` | yes (this device) |
-| Linux arm64 | anonymous `mmap` RWX | writable/executable toggles + `__builtin___clear_cache` | implemented, needs Linux hardware run |
-| Windows arm64 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` | `FlushInstructionCache` | backend only; Blood 0.0.21 cannot target Windows yet |
-| ARMv8.0-A baseline | same as host OS | JIT atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; C shims use `LYSIS_ARM64_BASELINE` (`src/ffi/arm64_baseline.h`); build with `tools/build_baseline.sh` (`BLOOD_CPU=generic+simd`) so `libblood_rt` avoids LSE/RCpc; verify with `tools/check_armv8_baseline.sh` and `LYSIS_FORCE_NO_LSE=1` | verified: baseline binary passes the disassembly scan, forced fallback suite passes |
+| Linux arm64 | anonymous `mmap` RWX; host page/map abstraction in `src/ffi/host_platform.c` | writable/executable toggles + `__builtin___clear_cache` | compile-verified with the P0/P1 host portability work (#190, #193); runtime unverified — no Linux arm64 hardware |
+| Windows arm64 | `VirtualAlloc(PAGE_READWRITE)` + `VirtualProtect` W^X | `VirtualProtect` + `FlushInstructionCache` | compile-verified: Blood 0.0.25 `windows-arm64` target, P0 compile fixes (#190), native Win32 window/input + `VK_KHR_win32_surface` backend `src/ffi/gfx_win32.c` and `vulkan-1.dll` routing (#195); runtime unverified — no Windows hardware |
+| ARMv8.0-A baseline | same as host OS | JIT atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; C shims use `LYSIS_ARM64_BASELINE` (`src/ffi/arm64_baseline.h`); build with `tools/build_baseline.sh` (`BLOOD_CPU=generic+simd`) so `libblood_rt` avoids LSE/RCpc; verify with `tools/check_armv8_baseline.sh` and `LYSIS_FORCE_NO_LSE=1` | verified: baseline binary passes the disassembly scan (1,268,739 B on `778289e`/Blood 0.0.25), forced fallback suite passes; normal build has 428 pre-existing beyond-ARMv8.0-A findings |
+
+Linux arm64 portability work (#190, #193): `_GNU_SOURCE`, `mcontext_t`, `getentropy`, `st_atim`, Linux soname table, identity clock ids/mmap flags, host page/map abstraction, Linux syscall bridge stat/futex/ioctl/fcntl/open tables, sysconf scaling, glibc shim guards; compile-verified with `zig cc -target aarch64-linux-gnu -c` on the C shims and `blood build --target linux-arm64 --emit ir -o DIR` (88 shards). Windows arm64: Blood 0.0.25 has a `windows-arm64` target (`blood build --target windows-arm64 --emit ir -o DIR`, 91 shards), P0 compile fixes (#190), and the native Win32 window/input + `VK_KHR_win32_surface` backend (#195); compile-verified with `zig cc -target aarch64-windows-gnu -c`. Neither host has been run on real hardware.
 
 Guest support remains Linux ELF64 and Windows PE32+ x86-64 binaries on an ARM64 host.
 
@@ -214,7 +216,7 @@ The Gate-1 runners are W1-18's (`bench/README.md` has the full option list):
 
 | Script | Metric | Command |
 |---|---|---|
-| `run.sh` | `native-speed %` (target > 85%) | `tools/bench/run.sh --lysis-bin ./lysis --reps 20 [--rebuild] [--record]` |
+| `run.sh` | `native-speed %` (target > 85%) | `tools/bench/run.sh --lysis-bin ./lysis [--reps N] [--rebuild] [--record]` (default 20 reps since #189) |
 | `emit_throughput.sh` | `jit-emit-throughput MB/s` (target > 600) | `tools/bench/emit_throughput.sh --lysis-bin ./lysis --corpus bench/corpus/blocks.bin --iters 8` (best of 5 runs by default; `--runs N`) |
 | `rss.sh` | `translator-rss MiB` (target < 16) | `tools/bench/rss.sh --lysis-bin ./lysis` |
 
@@ -224,6 +226,8 @@ The Gate-1 runners are W1-18's (`bench/README.md` has the full option list):
   through `tools/cross/cross_build.sh --all` and are kept for oracle cross-checking.
 - Every runner prints a `METRIC <name> value=... gate=... status=<PASS|FAIL|not_yet_supported>`
   line and exits 0 cleanly when the CLI mode is missing; `--require` turns that into exit 3.
+  The emit runner's METRIC line also carries `aggregate=best_of_runs runs=<N> best_run=<i>`
+  and the emitted-bytes counters (`blocks`, `failed`, `iters`, `x86_bytes`).
 - `tools/bench/mock_lysis.sh` stands in for `lysis` (delegates `run` to qemu, fabricates a
   parseable `lysis-bench-emit:` line from either the block corpus or an ELF directory).
 
