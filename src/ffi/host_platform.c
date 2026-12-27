@@ -9,6 +9,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 #include <stdint.h>
+#include <errno.h>
 #ifndef _WIN32
 #include <signal.h>
 #include <ucontext.h>
@@ -28,7 +29,9 @@
 #include <tlhelp32.h>
 #else
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <pthread.h>
 #include <libkern/OSCacheControl.h>
@@ -37,7 +40,11 @@
 #ifdef __linux__
 #include <sys/auxv.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/random.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <linux/futex.h>
 #endif
 #endif
 
@@ -344,6 +351,104 @@ int32_t lysis_host_has_sha2(void) {
 #endif
 #else
     return 0;
+#endif
+}
+
+// Host-neutral guest stat bridge: fills the 144-byte x86-64 Linux stat layout.
+static void lysis_host_fill_guest_stat(uint8_t *dst, const struct stat *st) {
+#ifdef _WIN32
+    (void)dst; (void)st;
+    return;
+#else
+    memset(dst, 0, 144);
+    uint64_t dev = ((uint64_t)major(st->st_dev) << 8) | ((uint64_t)minor(st->st_dev) & 0xFFu) |
+                   (((uint64_t)minor(st->st_dev) & ~0xFFu) << 12);
+    uint64_t rdev = ((uint64_t)major(st->st_rdev) << 8) | ((uint64_t)minor(st->st_rdev) & 0xFFu) |
+                    (((uint64_t)minor(st->st_rdev) & ~0xFFu) << 12);
+    uint64_t ino = (uint64_t)st->st_ino;
+    uint64_t nlink = (uint64_t)st->st_nlink;
+    uint32_t mode = (uint32_t)st->st_mode;
+    uint32_t uid = (uint32_t)st->st_uid;
+    uint32_t gid = (uint32_t)st->st_gid;
+    uint64_t size = (uint64_t)st->st_size;
+    uint64_t blksize = (uint64_t)st->st_blksize;
+    uint64_t blocks = (uint64_t)st->st_blocks;
+#if defined(__APPLE__)
+    int64_t atime = (int64_t)st->st_atimespec.tv_sec, ansec = (int64_t)st->st_atimespec.tv_nsec;
+    int64_t mtime = (int64_t)st->st_mtimespec.tv_sec, mnsec = (int64_t)st->st_mtimespec.tv_nsec;
+    int64_t ctime = (int64_t)st->st_ctimespec.tv_sec, cnsec = (int64_t)st->st_ctimespec.tv_nsec;
+#else
+    int64_t atime = (int64_t)st->st_atim.tv_sec, ansec = (int64_t)st->st_atim.tv_nsec;
+    int64_t mtime = (int64_t)st->st_mtim.tv_sec, mnsec = (int64_t)st->st_mtim.tv_nsec;
+    int64_t ctime = (int64_t)st->st_ctim.tv_sec, cnsec = (int64_t)st->st_ctim.tv_nsec;
+#endif
+    memcpy(dst + 0, &dev, 8);
+    memcpy(dst + 8, &ino, 8);
+    memcpy(dst + 16, &nlink, 8);
+    memcpy(dst + 24, &mode, 4);
+    memcpy(dst + 28, &uid, 4);
+    memcpy(dst + 32, &gid, 4);
+    memcpy(dst + 40, &rdev, 8);
+    memcpy(dst + 48, &size, 8);
+    memcpy(dst + 56, &blksize, 8);
+    memcpy(dst + 64, &blocks, 8);
+    memcpy(dst + 72, &atime, 8);
+    memcpy(dst + 80, &ansec, 8);
+    memcpy(dst + 88, &mtime, 8);
+    memcpy(dst + 96, &mnsec, 8);
+    memcpy(dst + 104, &ctime, 8);
+    memcpy(dst + 112, &cnsec, 8);
+#endif
+}
+
+int32_t lysis_host_fstat_guest(int32_t fd, uint64_t dst) {
+#ifdef _WIN32
+    (void)fd; (void)dst;
+    return -1;
+#else
+    struct stat st;
+    if (fstat(fd, &st) != 0) return -1;
+    lysis_host_fill_guest_stat((uint8_t *)(uintptr_t)dst, &st);
+    return 0;
+#endif
+}
+
+int32_t lysis_host_fstatat_guest(int32_t dirfd, const char *path, uint64_t dst, int32_t flags) {
+#ifdef _WIN32
+    (void)dirfd; (void)path; (void)dst; (void)flags;
+    return -1;
+#else
+    struct stat st;
+    if (fstatat(dirfd, path, &st, flags) != 0) return -1;
+    lysis_host_fill_guest_stat((uint8_t *)(uintptr_t)dst, &st);
+    return 0;
+#endif
+}
+
+int32_t lysis_host_futex_wait(uint64_t addr, uint32_t val, uint64_t timeout_us) {
+#if defined(__linux__)
+    struct timespec ts;
+    struct timespec *tp = NULL;
+    if (timeout_us != 0) {
+        ts.tv_sec = (time_t)(timeout_us / 1000000ull);
+        ts.tv_nsec = (long)((timeout_us % 1000000ull) * 1000ull);
+        tp = &ts;
+    }
+    long r = syscall(SYS_futex, (volatile uint32_t *)(uintptr_t)addr, FUTEX_WAIT_PRIVATE, val, tp, NULL, 0);
+    return r == 0 ? 0 : -errno;
+#else
+    (void)addr; (void)val; (void)timeout_us;
+    return -38; // ENOSYS
+#endif
+}
+
+int32_t lysis_host_futex_wake(uint64_t addr, uint32_t n) {
+#if defined(__linux__)
+    long r = syscall(SYS_futex, (volatile uint32_t *)(uintptr_t)addr, FUTEX_WAKE_PRIVATE, n, NULL, NULL, 0);
+    return r < 0 ? -errno : (int32_t)r;
+#else
+    (void)addr; (void)n;
+    return -38;
 #endif
 }
 
@@ -760,22 +865,36 @@ int32_t lysis_host_thread_count(void) {
     return count > 0 ? (int32_t)count : 1;
 #elif defined(__linux__)
     int fd = open("/proc/self/status", O_RDONLY);
-    if (fd < 0) return 1;
-    char buf[1024];
-    ssize_t n = read(fd, buf, sizeof buf - 1);
-    close(fd);
-    if (n <= 0) return 1;
-    buf[n] = 0;
-    const char *p = strstr(buf, "Threads:");
-    if (!p) return 1;
-    p += 8;
-    while (*p == ' ' || *p == '\t') p++;
-    int v = 0;
-    while (*p >= '0' && *p <= '9') {
-        v = v * 10 + (*p - '0');
-        p++;
+    if (fd >= 0) {
+        char buf[1024];
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            const char *p = strstr(buf, "Threads:");
+            if (p) {
+                p += 8;
+                while (*p == ' ' || *p == '\t') p++;
+                int v = 0;
+                while (*p >= '0' && *p <= '9') {
+                    v = v * 10 + (*p - '0');
+                    p++;
+                }
+                if (v > 0) return (int32_t)v;
+            }
+        }
     }
-    return v > 0 ? (int32_t)v : 1;
+    DIR *d = opendir("/proc/self/task");
+    if (d) {
+        int count = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] != '.') count++;
+        }
+        closedir(d);
+        if (count > 0) return (int32_t)count;
+    }
+    return 1;
 #else
     return 1;
 #endif

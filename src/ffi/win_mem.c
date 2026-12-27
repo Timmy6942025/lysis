@@ -207,9 +207,16 @@ uint64_t lysis_wm_getenv(uint64_t name) {
     if (v) return (uint64_t)(uintptr_t)v;
     if (strcmp((const char *)name, "APPDATA") == 0) {
         static char buf[512];
+#if defined(__linux__)
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && *xdg) snprintf(buf, sizeof(buf), "%s/lysis", xdg);
+        else snprintf(buf, sizeof(buf), "%s/.config/lysis", (home && *home) ? home : "/tmp");
+#else
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
         snprintf(buf, sizeof(buf), "%s/.lysis-appdata", home);
+#endif
         return (uint64_t)(uintptr_t)buf;
     }
     return 0;
