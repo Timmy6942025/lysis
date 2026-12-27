@@ -6,25 +6,25 @@ from a command's output on `main` (or a named PR head), never from a self-report
 Machine baseline (device): Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64.
 Toolchain: Blood 0.0.23 (`package.blood` pins `toolchain: "0.0.23"` since #152; `blood --version` → `blood 0.0.23 (#d1b78d0b, store vintage #ce5d0f30)`).
 
-Latest receipts are on main `5782f25` (2026-12-27). Graphics/game receipts are measured with `LYSIS_GFX_HEADLESS=1` (the window is never ordered front, the app is accessory and SDL2 windows stay hidden). Since #153 (`gfx: restore full speed in headless mode for SDL2/OpenGL apps`), headless mode sets the accessory policy before `finishLaunching` and flushes pending GL commands instead of swapping a hidden-window `NSOpenGLContext`, so SDL2/OpenGL apps run at full speed: the QuakeSpasm timedemo headless on `5782f25` is 1926.4–2061.7 fps (median 2035.7, 5 reps, load 9.1–10.1); the quiet-load `304fd70` range was ~2355–2410 fps (Captain's 12-rep A/B: 2354.8→2380.8 fps, +1.1% median, 9/12 wins; W5-1's 150-run soak on `304fd70`: 1870.7/2187.4/2363.4 min/med/max, 0 crashes; W5-1's 150-run soak on `fce77d3`: 2217.4/2274.6/2380.8 min/med/max) vs the windowed native reference 1915 fps median (`d08fc8c`); the earlier `b6b6489` headless receipt was ~1952 fps median (1615–2019, 24 reps, load 6.0–12.8), and the `3f711bf` receipt was ~1360–1410 fps (vs ~712 fps before #153 and the windowed `d08fc8c` lysis receipt 986.8–1035.2). The earlier ~10–25% headless penalty applied to the pre-#153 headless mode; d3d11 samples headless are similar to or higher than windowed. The windowed receipts from main `d08fc8c` are kept in the Gate-3.1/Gate-3.2 sections for reference.
+Latest receipts are on main `d8a6fb8` (2026-12-27). Graphics/game receipts are measured with `LYSIS_GFX_HEADLESS=1` (the window is never ordered front, the app is accessory and SDL2 windows stay hidden). Since #153 (`gfx: restore full speed in headless mode for SDL2/OpenGL apps`), headless mode sets the accessory policy before `finishLaunching` and flushes pending GL commands instead of swapping a hidden-window `NSOpenGLContext`, so SDL2/OpenGL apps run at full speed: the QuakeSpasm timedemo headless on `d8a6fb8` is 1888.9–2197.3 fps (median 2057.3, W5-1's 150-run soak, 0 crashes, load 8.5–10.3; 5 quiet-load reps at load 6.2–7.2: 2237.9–2296.2 fps, median 2243.1); the quiet-load `304fd70` range was ~2355–2410 fps (Captain's 12-rep A/B: 2354.8→2380.8 fps, +1.1% median, 9/12 wins; W5-1's 150-run soak on `304fd70`: 1870.7/2187.4/2363.4 min/med/max, 0 crashes; W5-1's 150-run soak on `fce77d3`: 2217.4/2274.6/2380.8 min/med/max) vs the windowed native reference 1915 fps median (`d08fc8c`); the earlier `b6b6489` headless receipt was ~1952 fps median (1615–2019, 24 reps, load 6.0–12.8), and the `3f711bf` receipt was ~1360–1410 fps (vs ~712 fps before #153 and the windowed `d08fc8c` lysis receipt 986.8–1035.2). The earlier ~10–25% headless penalty applied to the pre-#153 headless mode; d3d11 samples headless are similar to or higher than windowed. The windowed receipts from main `d08fc8c` are kept in the Gate-3.1/Gate-3.2 sections for reference.
 
 ## Gate-1 metrics
 
 | Metric | Gate | Latest | Date | Command | Notes |
 |---|---|---|---|---|---|
-| `isa-differential-pass` (%) | 100% | 100% (43/43) | 2026-12-27 | `tools/oracle/run_diff.sh --kernels --lysis ./lysis` | corpus: `tests/differential/`; main `5782f25`; load 9.46 |
-| `native-speed` (% of native ARM64) | > 85% | min 98.63%, 99.30%, 97.78% across 3 runs (median 98.63%; per-bench medians fib 102.31, matmul 99.15, sha256 102.48, zstd 104.55, echo 99.22); 100-rep echo pair 99.27% (native min 55.567 / med 56.491; lysis min 55.973 / med 56.951); 50-rep matmul160 pair 99.85% (native min 1524.114 / med 1542.143; lysis min 1526.475 / med 1549.096) | 2026-12-27 | `tools/bench/run.sh --lysis-bin ./lysis` (default 20 reps); `benchlib.py pair --reps 100`; `benchlib.py pair --reps 50` (matmul160) | fib, matmul, sha256, zstd/echo; main `5782f25`; load 8.5–12.1 (bench), 9.46 (echo pair), 8.98→6.16 (matmul160 pair) |
-| `jit-emit-throughput` (MB/s) | > 600 MB/s | **706 MB/s PASS** (best of 5 runs at load 21.4, `--iters 8`: 668/706/532/703/563; best of 5 at load 21.6, `--iters 32`: 648/643/633/668/663; earlier single-run receipts at load 9.58–12.2 were 543–672 MB/s — emit throughput is load-sensitive) | 2026-12-27 | `tools/bench/emit_throughput.sh --iters 8` (best of 5 runs; `--runs N`) | ARM64 bytes emitted / s; main `964e2fa`; load 21.4–21.6; #185 restored streaming decode, #192 shrank T1 code (fewer ARM64 bytes emitted) |
-| `translator-rss` (MiB) | < 16 MiB | 2.047 MiB (baseline 2.484, workload 4.531; 3/3 identical) | 2026-12-27 | `tools/bench/rss.sh` | `ru_maxrss` delta; main `5782f25`; load 9.96 |
+| `isa-differential-pass` (%) | 100% | 100% (43/43) | 2026-12-27 | `tools/oracle/run_diff.sh --kernels --lysis ./lysis` | corpus: `tests/differential/`; main `d8a6fb8`; load 7.22 |
+| `native-speed` (% of native ARM64) | > 85% | min 100.08%, 99.23%, 98.89% across 3 runs (median 99.23%; per-bench medians fib 101.26, matmul 100.04, sha256 102.32, zstd 104.76, echo 99.23); 100-rep echo pair 99.43% (native min 54.914 / med 55.434; lysis min 55.228 / med 55.846); 50-rep matmul160 pair 99.93% (native min 1524.833 / med 1570.069; lysis min 1525.874 / med 1558.661); W5-1 soak bench 98.9% PASS (fib 101.38, matmul 98.9, sha256 102.57, zstd 105.31, echo 99.0) | 2026-12-27 | `tools/bench/run.sh --lysis-bin ./lysis` (default 20 reps); `benchlib.py pair --reps 100`; `benchlib.py pair --reps 50` (matmul160) | fib, matmul, sha256, zstd/echo; main `d8a6fb8`; load 6.4–7.2 (bench), 7.26→6.83 (echo pair), 6.53→7.96 (matmul160 pair), 8.5–10.3 (soak) |
+| `jit-emit-throughput` (MB/s) | > 600 MB/s | **697 MB/s PASS** (best of 5 runs at load 7.25, `--iters 32`: 623/687/653/697/692; best of 5 at load 7.28, `--iters 8`: 696/685/638/643/675; 3 runs each: 696/689/684 MB/s at `--iters 8`, 697/691/657 MB/s at `--iters 32`; W5-1 soak best-of-5 at load 8.5–10.3: 505 MB/s FAIL — load-sensitive) | 2026-12-27 | `tools/bench/emit_throughput.sh --iters 8` (best of 5 runs; `--runs N`) | ARM64 bytes emitted / s; main `d8a6fb8`; load 7.25–7.28 (our runs), 8.5–10.3 (soak); #185 restored streaming decode, #192 shrank T1 code (fewer ARM64 bytes emitted) |
+| `translator-rss` (MiB) | < 16 MiB | 2.047 MiB (baseline 2.5, workload 4.547; 3/3 identical) | 2026-12-27 | `tools/bench/rss.sh` | `ru_maxrss` delta; main `d8a6fb8`; load 7.15–7.22 |
 
-Main `5782f25` includes the codegen/runtime changes since `3f711bf`: #158 (loader/runtime startup trim), #159 (T2 matmul 2-lane inner loop), #160 (INC/DEC carry merge), #161 (vector-live spill), #162 (fault-driven unaligned stubs), #164 (plain LDR/STR single-threaded fast path), #165 (T2 acyclic function promotion), #166 (T1 codegen trim), #167 (dyn_glue sysconf/rlimit/prctl translation), #168 (T1 hot-block codegen), #169 (T2 scalar FP/COMISS lowering), #170 (T2 16-bit xor/shift), #171 (runtime thunks + memcpy code cache writes), #172 (startup trim and T1 warmup), #173 (`LYSIS_DUMP_BLOCKS` dev flag), #174 (T2 vector prologue mask), #175 (unaligned stub arena next to JIT code), #176 (bench interleaved pair), #177 (T1 dead-flag elimination), #178 (dead flags across in-window tail jumps + IBTC address math), #179 (T2 dead COMISS parity), #180 (T2 compile cost for small functions), #181 (T1 hot-block codegen round 3), #183 (T1 masked vector prologue/epilogue upper-half mask split), #184 (T2 matmul outer-loop trim and peel codegen), #185 (T1 streaming decode restores emit throughput), #186 (T2 paired GPR state stores in epilogues and exit stub), #187 (decode/emit hot paths: INVALID64 table, fast-path `decode_0f`/`decode_legacy`, `@inline` emit helpers, `logical_imm_w` rewrite, flag-scan lookahead without copying `Insn`), #188 (host portability audit doc + host-neutral JIT/anon-map fixes), #189 (bench default 20 reps for the native-speed gate receipt), #190 (host portability P0 compile fixes for Linux and Windows arm64), #191 (T2 parity Jcc lowered via RFLAGS PF), #192 (T1 hot blocks: vector mask, CMP reuse, LEA, ALU, l12), #193 (host portability P1 Linux syscall/host glue fixes).
+Main `d8a6fb8` includes the codegen/runtime changes since `3f711bf`: #158 (loader/runtime startup trim), #159 (T2 matmul 2-lane inner loop), #160 (INC/DEC carry merge), #161 (vector-live spill), #162 (fault-driven unaligned stubs), #164 (plain LDR/STR single-threaded fast path), #165 (T2 acyclic function promotion), #166 (T1 codegen trim), #167 (dyn_glue sysconf/rlimit/prctl translation), #168 (T1 hot-block codegen), #169 (T2 scalar FP/COMISS lowering), #170 (T2 16-bit xor/shift), #171 (runtime thunks + memcpy code cache writes), #172 (startup trim and T1 warmup), #173 (`LYSIS_DUMP_BLOCKS` dev flag), #174 (T2 vector prologue mask), #175 (unaligned stub arena next to JIT code), #176 (bench interleaved pair), #177 (T1 dead-flag elimination), #178 (dead flags across in-window tail jumps + IBTC address math), #179 (T2 dead COMISS parity), #180 (T2 compile cost for small functions), #181 (T1 hot-block codegen round 3), #183 (T1 masked vector prologue/epilogue upper-half mask split), #184 (T2 matmul outer-loop trim and peel codegen), #185 (T1 streaming decode restores emit throughput), #186 (T2 paired GPR state stores in epilogues and exit stub), #187 (decode/emit hot paths: INVALID64 table, fast-path `decode_0f`/`decode_legacy`, `@inline` emit helpers, `logical_imm_w` rewrite, flag-scan lookahead without copying `Insn`), #188 (host portability audit doc + host-neutral JIT/anon-map fixes), #189 (bench default 20 reps for the native-speed gate receipt), #190 (host portability P0 compile fixes for Linux and Windows arm64), #191 (T2 parity Jcc lowered via RFLAGS PF), #192 (T1 hot blocks: vector mask, CMP reuse, LEA, ALU, l12), #193 (host portability P1 Linux syscall/host glue fixes), #195 (Windows arm64 native window/input and Vulkan surface backend), #196 (emit throughput best-of-N runner, default 5 runs), #197 (T1 hot blocks round 5: TSO pop direct, cvttss2si direct, known-zero XMM upper lanes, dead-flag nzcv skip, x30 frame slot), #198 (T1 hot blocks round 6), #199 (T2 32-bit LEA effective addresses with W-register arithmetic).
 
 ## Micro-benchmarks
 
 | What | Command | Result | Date |
 |---|---|---|---|
-| Tier-2 sum loop (N=200,000) | `blood test 'lysis.tests.opt.sum benchmark writes report file'` | Tier-1 0.79–0.92 ms / 200,001 block calls vs Tier-2 0.88–1.09 ms / 1,003 calls = **~0.84–0.91x** (T2 slower in wall time; 1 hot recompile, 2 dead-EFLAGS elided; T1 code 612 B, T2 code 868 B) | 2026-12-27 |
-| Tier-2 matmul kernel (64-wide dot, 2,000 reps) | `blood test 'lysis.tests.opt.matmul kernel: tier-2 benchmark reports faster than tier-1'` | Tier-1 1.09–1.11 ms / 130,001 block calls vs Tier-2 1.56–1.66 ms / 3,990 calls = **~0.67–0.70x** (T2 slower in wall time; 32.6x fewer steps; 2 hot recompiles, 12 dead-EFLAGS elided; T1 code 1236 B, T2 code 1832 B); result matches Tier-1 | 2026-12-27 |
+| Tier-2 sum loop (N=200,000) | `blood test 'lysis.tests.opt.sum benchmark writes report file'` | Tier-1 0.77–0.88 ms / 200,001 block calls vs Tier-2 0.84–0.93 ms / 1,003 calls = **~0.89–1.03x** (T2 parity/slightly slower in wall time; 1 hot recompile, 2 dead-EFLAGS elided; T1 code 612 B, T2 code 868 B) | 2026-12-27 |
+| Tier-2 matmul kernel (64-wide dot, 2,000 reps) | `blood test 'lysis.tests.opt.matmul kernel: tier-2 benchmark reports faster than tier-1'` | Tier-1 1.05–1.11 ms / 130,001 block calls vs Tier-2 1.53–1.62 ms / 3,990 calls = **~0.69x** (T2 slower in wall time; 32.6x fewer steps; 2 hot recompiles, 12 dead-EFLAGS elided; T1 code 1236 B, T2 code 1832 B); result matches Tier-1 | 2026-12-27 |
 
 The 2026-12-24 rows (kept below) recorded Tier-1 at 13.19 ms / 13.55 ms and Tier-2 at 0.263 ms /
 0.589 ms (50.2x / 23.0x). T1 codegen and chaining improvements since then (#164–#181) cut Tier-1
@@ -33,7 +33,10 @@ time by ~15x, so on `304fd70` Tier-2 is slightly slower on sum and slower on mat
 codegen (T2 matmul 1.67–1.96 ms on `b6b6489` → 1.49–1.57 ms on `304fd70`), but T1 also improved
 (1.11–1.27 ms → 1.09–1.18 ms). On `5782f25`, #192 shrank T1 code (sum 632 → 612 B, matmul
 1288 → 1236 B) and T2 code (892 → 868 B, 1900 → 1832 B); T1 sum 0.79–0.92 ms / T2 sum
-0.88–1.09 ms, T1 matmul 1.09–1.11 ms / T2 matmul 1.56–1.66 ms (load 8.6–9.0).
+0.88–1.09 ms, T1 matmul 1.09–1.11 ms / T2 matmul 1.56–1.66 ms (load 8.6–9.0). On `d8a6fb8`,
+T1/T2 code sizes are unchanged (612/868 B sum, 1236/1832 B matmul); T1 sum 0.77–0.88 ms /
+T2 sum 0.84–0.93 ms (~0.89–1.03x), T1 matmul 1.05–1.11 ms / T2 matmul 1.53–1.62 ms (~0.69x)
+(load 7.2–7.4).
 
 ### Tier-2 optimizer (W1-16)
 
@@ -41,7 +44,18 @@ Benchmark harness: `lysis.opt.run.compare` times `lysis.runtime.run_snippet` (Ti
 `lysis.opt.run.run_tier2` (hot-loop recompilation after > 1,000 block executions) on the same
 machine, same seed, and asserts both produce the same RAX/memory result. Raw rows written by the
 tests to `/tmp/lysis_t2_sum.txt` and `/tmp/lysis_t2_matmul.txt` on Apple M4 Pro, macOS 27.2.1
-arm64, main `5782f25`, 2026-12-27 (3 runs, load 8.6–9.0):
+arm64, main `d8a6fb8`, 2026-12-27 (3 runs, load 7.2–7.4):
+
+```text
+sum200k: t1_ns=858708 t2_ns=837334 t1_steps=200001 t2_steps=1003 t1_code=612 t2_code=868 recompiles=1 region_calls=1 removed=0 folded=0 flags=2
+sum200k: t1_ns=768042 t2_ns=861417 t1_steps=200001 t2_steps=1003 t1_code=612 t2_code=868 recompiles=1 region_calls=1 removed=0 folded=0 flags=2
+sum200k: t1_ns=881083 t2_ns=930625 t1_steps=200001 t2_steps=1003 t1_code=612 t2_code=868 recompiles=1 region_calls=1 removed=0 folded=0 flags=2
+matmul: t1_ns=1073583 t2_ns=1549667 t1_steps=130001 t2_steps=3990 t1_code=1236 t2_code=1832 recompiles=2 region_calls=987 removed=0 folded=0 flags=12
+matmul: t1_ns=1051084 t2_ns=1532125 t1_steps=130001 t2_steps=3990 t1_code=1236 t2_code=1832 recompiles=2 region_calls=987 removed=0 folded=0 flags=12
+matmul: t1_ns=1113750 t2_ns=1615416 t1_steps=130001 t2_steps=3990 t1_code=1236 t2_code=1832 recompiles=2 region_calls=987 removed=0 folded=0 flags=12
+```
+
+Previous rows on main `5782f25`, 2026-12-27 (3 runs, load 8.6–9.0):
 
 ```text
 sum200k: t1_ns=919000 t2_ns=1087834 t1_steps=200001 t2_steps=1003 t1_code=612 t2_code=868 recompiles=1 region_calls=1 removed=0 folded=0 flags=2
@@ -92,11 +106,11 @@ elimination, register coalescing, LICM, AVX2 paired-NEON fusion).
 
 | Metric | Gate | Latest | Date | Command |
 |---|---|---|---|---|
-| TSO litmus pass | all pass | 4/4 (100%) | 2026-12-27 | `tools/litmus/run.sh --iters 100000` (main `5782f25`, load 9.18–9.33) |
-| AVX2 NEON speed | > 90% | **4/4 PASS**, min 95.71–98.48% (our 3 runs: saxpy 99.57–100.19, dot 98.11–101.47, blur 95.71–100.74, matmul8 101.50–103.36); W5-1 soak on `304fd70` 4/4 PASS 99.72% (saxpy 104.12, dot 99.90, blur 100.42, matmul8 99.72); #183 fixed the #168 mask split | 2026-12-27 | `tools/bench/avx2/run.sh --reps 5` (main `5782f25`, load 9.8–10.0) |
-| Linux ELF (SDL2/GL/Vulkan) | near native | QuakeSpasm timedemo headless on `5782f25` 1926.4–2061.7 fps (median 2035.7, 5 reps, load 9.1–10.1); quiet-load `304fd70` ~2355–2410 fps (Captain's 12-rep A/B 2354.8→2380.8 fps, +1.1% median, 9/12 wins; W5-1 150-run soak on `304fd70` 1870.7/2187.4/2363.4 min/med/max, 0 crashes; W5-1 150-run soak on `fce77d3` 2217.4/2274.6/2380.8 min/med/max) vs native windowed 1915 fps median (`d08fc8c`); Linux samples on `5782f25` (3 reps each, load 7.9–10.2): sdl_render 114.17–119.59 fps, sdl_gl 4311.33–5517.44 fps, vk_linux 3739.83–5699.14 fps, pixels match | 2026-12-27 | timedemo command in Gate-3.1 section; `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/linux/out/<sample> --frames 600` |
-| Windows PE (DXVK/VKD3D) | near native | headless on `5782f25`: vk_clear 4277.00 fps median (3492.63–4959.59), d3d11_scene 1106.32 (900.50–1200.30), d3d11_tri 1279.80 (1236.17–1308.88), d3d11_clear 1211.83 (1100.31–1261.51), d3d11_quad 823.70 (780.85–832.62), d3d11_bench 459.82 (434.13–490.20), all pixels match; OpenLara 14 lines 757–941 (median ~881); doomgeneric D3D11 57 frames fps_x100 median 6898 (3654–7205) DOOMREADBACK 57/57 px==game; doom GDI rc=124 n=1600 px=2631720 fps_x100=6827; W5-1 soak on `304fd70`: vk_clear 20/20 ff26408c, d3d11_scene/tri/quad 20/20 pixels match, OpenLara 20/20 FPS lines, doom D3D11 20/20 DOOMREADBACK, doom GDI 20/20 n=1600 rc=124 (final pixel varied 14/20 px=2631720, 5/20 px=1842204, 1/20 px=3158064) | 2026-12-27 | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`; OpenLara/doomgeneric commands in Gate-3.2 section |
-| RSS during games | < 16 MiB | translator delta 8.7–12.8 MiB (entry RSS 18.2–20.1 MiB) | 2026-12-25 | `tools/gfx/linux/run.sh` (windowed, `d08fc8c`; not re-measured headless on `304fd70`/`5782f25`) |
+| TSO litmus pass | all pass | 4/4 (100%) | 2026-12-27 | `tools/litmus/run.sh --iters 100000` (main `d8a6fb8`, load 7.22–7.36) |
+| AVX2 NEON speed | > 90% | **4/4 PASS**, min 98.49–98.93% (our 3 runs: saxpy 98.93–102.28, dot 99.56–99.76, blur 98.49–99.23, matmul8 101.39–102.14); W5-1 soak on `d8a6fb8` 4/4 PASS 99.11%; #183 fixed the #168 mask split | 2026-12-27 | `tools/bench/avx2/run.sh --reps 5` (main `d8a6fb8`, load 7.33–7.52) |
+| Linux ELF (SDL2/GL/Vulkan) | near native | QuakeSpasm timedemo headless on `d8a6fb8` 1888.9–2197.3 fps (median 2057.3, W5-1 150-run soak, 0 crashes, load 8.5–10.3; 5 quiet-load reps at load 6.2–7.2: 2237.9–2296.2 fps, median 2243.1); quiet-load `304fd70` ~2355–2410 fps (Captain's 12-rep A/B 2354.8→2380.8 fps, +1.1% median, 9/12 wins; W5-1 150-run soak on `304fd70` 1870.7/2187.4/2363.4 min/med/max, 0 crashes; W5-1 150-run soak on `fce77d3` 2217.4/2274.6/2380.8 min/med/max) vs native windowed 1915 fps median (`d08fc8c`); Linux samples on `d8a6fb8` (3 reps each, load 7.57–8.20): sdl_render 119.66–119.72 fps, sdl_gl 5539.55–5933.07 fps, vk_linux 6320.24–6485.57 fps, pixels match | 2026-12-27 | timedemo command in Gate-3.1 section; `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/linux/out/<sample> --frames 600` |
+| Windows PE (DXVK/VKD3D) | near native | headless on `d8a6fb8`: vk_clear 5100.95 fps median (5069.49–5190.76), d3d11_scene 1161.19 (1159.83–1199.29), d3d11_tri 1318.84 (1309.11–1345.86), d3d11_clear 1396.45 (1374.03–1398.51), d3d11_quad 929.90 (895.41–937.20), d3d11_bench 475.14 (469.92–483.41), all pixels match; OpenLara 15 lines 955–1000 (median ~1000); doomgeneric D3D11 58 frames fps_x100 median 6922 (3581–7206) DOOMREADBACK 58/58 px==game; doom GDI rc=124 n=1600 px=1842204 fps_x100=6835 (final pixel timing-dependent); W5-1 soak on `d8a6fb8`: vk_clear 20/20 ff26408c, d3d11_scene/tri/quad 20/20 pixels match, OpenLara 20/20 FPS lines, doom D3D11 20/20 DOOMREADBACK, doom GDI 20/20 n=1600 rc=124 (final pixel 19x2631720, 1x3158064) | 2026-12-27 | `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`; OpenLara/doomgeneric commands in Gate-3.2 section |
+| RSS during games | < 16 MiB | translator delta 8.7–12.8 MiB (entry RSS 18.2–20.1 MiB) | 2026-12-25 | `tools/gfx/linux/run.sh` (windowed, `d08fc8c`; not re-measured headless on `304fd70`/`5782f25`/`d8a6fb8`) |
 
 ## Benchmark harness (Gate 1)
 
@@ -133,11 +147,63 @@ load 9.58–12.2 read 543–672 MB/s (some FAIL, some PASS). On main `964e2fa` a
 20.9–27.1 the best-of-5 receipts were 706 MB/s (`--iters 8`, load 21.4: 668, 706, 532,
 703, 563), 638 MB/s (`--iters 8`, load 20.9: 638, 536, 544, 539, 289), 689 MB/s
 (`--iters 8`, load 27.1: 550, 689, 549, 554, 531) and 668 MB/s (`--iters 32`, load 21.6:
-648, 643, 633, 668, 663). The emitted-bytes counters must match across runs
-(`arm64_bytes=8641472 x86_bytes=705200 blocks=32744 failed=24` at `--iters 8`);
-`--iters` default stays 8.
+648, 643, 633, 668, 663). On main `d8a6fb8` at load 7.25–7.28 the best-of-5 receipts were
+696, 689, 684 MB/s (`--iters 8`: 696/685/638/643/675; 643/650/689/659/675;
+684/653/624/621/659) and 697, 691, 657 MB/s (`--iters 32`: 623/687/653/697/692;
+691/595/598/603/674; 651/624/637/646/657); W5-1's soak on `d8a6fb8` at load 8.5–10.3 read
+505 MB/s best-of-5 (491/498/505/503/503) — emit throughput is load-sensitive. The
+emitted-bytes counters must match across runs (`arm64_bytes=8641472 x86_bytes=705200
+blocks=32744 failed=24` at `--iters 8`); `--iters` default stays 8.
 
-### 2026-12-27 — receipts on main 5782f25
+### 2026-12-27 — receipts on main d8a6fb8
+
+Machine: Darwin 27.2.0 arm64 (Apple M4 Pro, macOS 27.2.1). Commands and raw output:
+
+```text
+$ tools/bench/run.sh --lysis-bin ./lysis   # default 20 reps since #189
+run 1 (load 6.36→7.14): fib 101.60, matmul 100.08, sha256 101.38, zstd 102.39, echo 100.19
+  METRIC native-speed value=100.08 unit=% gate=>=85 status=PASS
+run 2 (load 7.14→7.11): fib 101.24, matmul 100.04, sha256 102.32, zstd 106.49, echo 99.23
+  METRIC native-speed value=99.23 unit=% gate=>=85 status=PASS
+run 3 (load 7.11→7.21): fib 101.26, matmul 98.89, sha256 102.38, zstd 104.76, echo 99.10
+  METRIC native-speed value=98.89 unit=% gate=>=85 status=PASS
+
+$ python3 tools/bench/benchlib.py pair --reps 100 --native bench/out/echo.arm64 --lysis ./lysis --elf bench/out/echo.x86_64.elf
+load 7.26→6.83: native min 54.914 / med 55.434; lysis min 55.228 / med 55.846
+                speed_pct 99.43; exit_ok true; stdout sha256 match (648b251a…, 33554432 bytes)
+
+$ python3 tools/bench/benchlib.py pair --reps 50 --native /tmp/matbuf/matmul160.arm64 --lysis ./lysis --elf /tmp/matbuf/matmul160.x86_64.elf
+load 6.53→7.96: native min 1524.833 / med 1570.069; lysis min 1525.874 / med 1558.661
+                speed_pct 99.93; exit_ok true; stdout sha256 match (f9946564…, 33 bytes)
+
+$ tools/bench/emit_throughput.sh --iters 8 --lysis-bin ./lysis   # best of 5 runs since #196
+load 7.28: 696 (runs 696/685/638/643/675), 689 (643/650/689/659/675), 684 (684/653/624/621/659) MB/s PASS
+$ tools/bench/emit_throughput.sh --iters 32 --lysis-bin ./lysis
+load 7.25: 697 (623/687/653/697/692), 691 (691/595/598/603/674), 657 (651/624/637/646/657) MB/s PASS
+
+$ tools/bench/rss.sh --lysis-bin ./lysis   # 3/3 identical
+baseline (./lysis): ru_maxrss=2.5 MiB (2621440 bytes)
+workload (run fib.x86_64.elf): ru_maxrss=4.547 MiB (4767744 bytes)
+delta: 2.047 MiB
+METRIC translator-rss value=2.047 unit=MiB gate=<16 status=PASS
+
+$ tools/oracle/run_diff.sh --kernels --lysis ./lysis
+isa-differential-pass: 43/43 (100.0%)
+
+$ tools/rootfs/run_tests.sh ./lysis
+dynamic-elf-pass: 9/9
+
+$ tools/litmus/run.sh --lysis-bin ./lysis --iters 100000
+PASS sb/mp/iriw/co22w violations=0; tso-litmus-pass: 4/4
+```
+
+W5-1's soak on `d8a6fb8` (headless, load 8.53→10.34): QuakeSpasm 150/150 ok, 0 crashes (min
+1888.9, median 2057.3, max 2197.3 fps); PE samples 20/20 each; OpenLara 20/20; doom D3D11
+20/20; doom GDI 20/20 n=1600 rc=124; diff 43/43, rootfs 9/9, litmus 4/4, AVX2 4/4 99.11%;
+bench 20 reps 98.9% PASS (fib 101.38, matmul 98.9, sha256 102.57, zstd 105.31, echo 99.0);
+emit best-of-5 505 MB/s FAIL (491/498/505/503/503).
+
+### 2026-12-27 — receipts on main 5782f25 (historical)
 
 Machine: Darwin 27.2.0 arm64 (Apple M4 Pro, macOS 27.2.1). Commands and raw output:
 
@@ -325,7 +391,17 @@ PASS co22w: co22w iterations=100000 violations=0
 tso-litmus-pass: 4/4
 ```
 
-Re-run on main `5782f25` (2026-12-27, load 9.18–9.33):
+Re-run on main `d8a6fb8` (2026-12-27, load 7.22–7.36):
+
+```text
+PASS sb: sb iterations=100000 violations=0
+PASS mp: mp iterations=100000 violations=0
+PASS iriw: iriw iterations=100000 violations=0
+PASS co22w: co22w iterations=100000 violations=0
+tso-litmus-pass: 4/4
+```
+
+Re-run on main `5782f25` (2026-12-27, load 9.18–9.33, historical):
 
 ```text
 PASS sb: sb iterations=100000 violations=0
@@ -428,7 +504,17 @@ run 3: saxpy 132.613/132.472 100.11 PASS; dot 108.073/108.663 99.46 PASS; blur 3
 Captain's verified run on `304fd70`: 4/4 PASS 99.59% (saxpy 99.65, dot 99.59, blur 99.86,
 matmul8 101.18).
 
-Re-run on main `5782f25` (2026-12-27, Blood 0.0.23, load 9.8–10.0, 3 runs):
+Re-run on main `d8a6fb8` (2026-12-27, Blood 0.0.23, load 7.33–7.52, 3 runs):
+
+```text
+run 1: saxpy 141.775/141.135 100.45 PASS; dot 118.972/119.494 99.56 PASS; blur 42.055/42.700 98.49 PASS; matmul8 34.690/34.213 101.39 PASS; avx2-neon-speed: 98.49% (4/4)
+run 2: saxpy 140.684/142.206 98.93 PASS; dot 119.110/119.555 99.63 PASS; blur 41.504/41.824 99.23 PASS; matmul8 34.527/33.805 102.14 PASS; avx2-neon-speed: 98.93% (4/4)
+run 3: saxpy 143.660/140.458 102.28 PASS; dot 119.741/120.033 99.76 PASS; blur 41.460/41.970 98.78 PASS; matmul8 34.729/34.100 101.84 PASS; avx2-neon-speed: 98.78% (4/4)
+```
+
+W5-1's soak on `d8a6fb8` (load 8.53→10.34): 4/4 PASS, `avx2-neon-speed: 99.11%`.
+
+Re-run on main `5782f25` (2026-12-27, Blood 0.0.23, load 9.8–10.0, 3 runs, historical):
 
 ```text
 run 1: saxpy 172.015/171.689 100.19 PASS; dot 133.887/134.300 99.69 PASS; blur 45.195/47.219 95.71 PASS; matmul8 35.146/34.005 103.36 PASS; avx2-neon-speed: 95.71% (4/4)
@@ -473,7 +559,7 @@ Lowering work behind those numbers (`src/translate/sse.blood`, `src/opt/codegen.
   kernel time rather than first-entry JIT compilation.
 
 Remaining gap (blur 97.57–101.78% on `304fd70`, 99.86% in the Captain's run; 95.71–100.74% on
-`5782f25` at load ~10): the horizontal pass
+`5782f25` at load ~10; 98.49–99.23% on `d8a6fb8` at load ~7.4): the horizontal pass
 still costs one X17 add/sub per unaligned 32-byte displacement (NEON LDP immediates are 16-byte
 scaled) and the per-row outer loop is translated generic scalar code; both are small and would
 need a vector load with register offset (`LDR Q [Xn, Xm]`) or scalar strength-reduction pass to
@@ -494,7 +580,24 @@ $ cd /tmp/qsn/qrun && /tmp/qsn/quakespasm-native -basedir . -nosound -width 320 
 969 frames 0.6 seconds 1712.0 fps
 ```
 
-### Headless receipts on main `5782f25` (LYSIS_GFX_HEADLESS=1)
+### Headless receipts on main `d8a6fb8` (LYSIS_GFX_HEADLESS=1)
+
+W5-1's 150-run soak on `d8a6fb8` (headless, load 8.53→10.34): 150/150 ok, 0 crashes, min
+1888.9, median 2057.3, max 2197.3 fps.
+
+5 quiet-load reps on `d8a6fb8` (2026-12-27, Blood 0.0.23; `timeout 10 ... </dev/null`;
+load 6.2–7.2):
+
+```text
+rep 1  2296.2   rep 2  2237.9   rep 3  2243.1   rep 4  2274.6   rep 5  2237.9
+median 2243.1 min 2237.9 max 2296.2 n=5
+```
+
+The timedemo completes (969 frames, no crash). Native windowed reference (`d08fc8c`): median
+1915.0 fps (1322.0–1981.6); the quiet-load headless lysis timedemo is ~117% of that windowed
+native figure.
+
+### Headless receipts on main `5782f25` (2026-12-27, historical)
 
 5 reps on main `5782f25` (2026-12-27, Blood 0.0.23; headless mode — the window is never ordered
 front; `timeout 10 ... </dev/null`, rc=124 each; load 9.1–10.1):
@@ -596,8 +699,8 @@ The timedemo completes (969 frames, no crash) at ~54% of native windowed.
 
 ## Gate-3.2 Windows PE graphics (D3D11 → DXVK → MoltenVK) (2026-12-25, re-run 2026-12-27)
 
-Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. Main `5782f25` (includes #119 PE
-Tier-2 promotion, #128, #130–#193; Blood 0.0.23). Build the samples with
+Machine: Apple M4 Pro, 12 cores, 24 GB, macOS 27.2.1, arm64. Main `d8a6fb8` (includes #119 PE
+Tier-2 promotion, #128, #130–#199; Blood 0.0.23). Build the samples with
 `bash tools/gfx/build_samples.sh`; run them from the repo root as
 `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`. All numbers below are with PE
 Tier-2 promotion ON (the default on main since #119) and `LYSIS_GFX_HEADLESS=1` (the window is
@@ -605,7 +708,40 @@ never ordered front; since #153 headless SDL2/OpenGL apps run at full speed — 
 and d3d11 samples headless are similar to or higher than windowed; the windowed `d08fc8c`
 receipts are kept below for reference).
 
-### Receipts on main `5782f25` (2026-12-27)
+### Receipts on main `d8a6fb8` (2026-12-27)
+
+Headless 5 reps each (load 7.23–7.36; `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`):
+
+| Sample | Result (fps) | Pixels |
+|---|---|---|
+| `d3d11_scene` | 1159.83–1199.29 (median 1161.19) | ff4040ff / 1a2633ff |
+| `d3d11_tri` | 1309.11–1345.86 (median 1318.84) | ff0000ff / 4080bfff |
+| `d3d11_clear` | 1374.03–1398.51 (median 1396.45) | 4080bfff |
+| `d3d11_quad` | 895.41–937.20 (median 929.90) | ff00ff00 / ff00ff00 |
+| `vk_clear` | 5069.49–5190.76 (median 5100.95, mode=2) | ff26408c |
+| `d3d11_bench` | 469.92–483.41 (median 475.14) | cc3a40ff / 80b0fff |
+
+Linux samples (lysis side only, 600 frames, 3 reps each, load 7.57–8.20): `sdl_render`
+119.66–119.72 fps (median 119.72, PIXEL fff0c828), `sdl_gl` 5539.55–5933.07 fps (median
+5696.59, PIXEL 854053ff), `vk_linux --novsync` 6320.24–6485.57 fps (median 6358.49, PIXEL
+ff26408c, mode=0), all pixels match.
+
+OpenLara 15 s headless (load 6.00→6.07): `FPS: 0, 0, 955, 997, 983, 1000, 992, 1000, 1000,
+1000, 967, 1000, 1000, 999, 1000` (15 lines; 955–1000, median ~1000).
+
+doomgeneric D3D11 30 s headless (load 6.07→5.65): 58 DOOMFRAME lines, fps_x100 min 3581,
+median 6922, max 7206; `DOOMREADBACK` 58/58 `px==game` (0 mismatches).
+
+doomgeneric GDI 30 s headless (load 5.65→6.76): rc=124, reached `DOOMFRAME n=1600 px=1842204
+fps_x100=6835` (final pixel timing-dependent; W5-1's soak on `d8a6fb8`: 19/20 px=2631720,
+1/20 px=3158064).
+
+W5-1's soak on `d8a6fb8` (headless, load 8.53→10.34): PE gfx samples 20 each — `vk_clear` 20/20
+ff26408c, `d3d11_scene` 20/20 pixels match, `d3d11_tri` 20/20 pixels match, `d3d11_quad` 20/20
+pixels match; OpenLara 20/20 FPS lines; doom D3D11 20/20 DOOMREADBACK; doom GDI 20/20 reached
+`DOOMFRAME n=1600` rc=124.
+
+### Receipts on main `5782f25` (2026-12-27, historical)
 
 Headless 5 reps each (load 7.9–10.2; `LYSIS_GFX_HEADLESS=1 ./lysis run tools/gfx/out/<sample>.exe`):
 
@@ -763,12 +899,12 @@ on every frame (57/57 headless frames on `b6b6489`, 58/58 on `3f711bf`).
 
 Re-runs while other threads were compiling (host load avg 18–26) gave variable numbers:
 OpenLara dipped to 364–687 fps, `sdl_render` 80% of native, AVX2 52% (2/4); the `b6b6489`,
-`304fd70`, and `5782f25` receipts above were taken at load 3.3–19.3 (baseline build receipts at
-load 24–33) and native/lysis interleaved where ratios matter.
+`304fd70`, `5782f25`, and `d8a6fb8` receipts above were taken at load 3.3–19.3 (baseline build
+receipts at load 24–33) and native/lysis interleaved where ratios matter.
 
 ## ARMv8.0-A baseline build (2026-12-25, re-run 2026-12-27)
 
-Machine: Apple M4 Pro, macOS 27.2.1, arm64. Main `5782f25` (Blood 0.0.23). The host compiler's
+Machine: Apple M4 Pro, macOS 27.2.1, arm64. Main `d8a6fb8` (Blood 0.0.23). The host compiler's
 default target on Apple Silicon is `apple-m1` (ARMv8.5-A + LSE + RCpc), so a plain `blood build`
 embeds ARMv8.1+/v8.3 instructions in `libblood_rt` and Blood-compiled code (`ldapr`/`ldaprb`,
 `cas*`, `ldadd*`, `swpal`, `eor3.16b`); the C shims in `src/ffi/*.c` carry the
@@ -779,15 +915,15 @@ with `tools/check_armv8_baseline.sh` (disassembly scan for mnemonics, SVE/SME re
 system registers beyond ARMv8.0-A).
 
 ```text
-$ BLOOD_CPU=generic+simd blood build -o /tmp/lysis_baseline_5782f25
-ok: built lysis.main -> /tmp/lysis_baseline_5782f25
-$ tools/check_armv8_baseline.sh /tmp/lysis_baseline_5782f25
-check_armv8_baseline: /tmp/lysis_baseline_5782f25 (1268451 bytes)
+$ BLOOD_CPU=generic+simd blood build -o /tmp/lysis_baseline_d8a6fb8
+ok: built lysis.main -> /tmp/lysis_baseline_d8a6fb8
+$ tools/check_armv8_baseline.sh /tmp/lysis_baseline_d8a6fb8
+check_armv8_baseline: /tmp/lysis_baseline_d8a6fb8 (1268579 bytes)
 OK: no instructions beyond ARMv8.0-A
 
 $ blood build && tools/check_armv8_baseline.sh ./lysis
 ok: built lysis.main -> lysis
-check_armv8_baseline: ./lysis (1302578 bytes)
+check_armv8_baseline: ./lysis (1319218 bytes)
   _lysis_sched_cpucount: udot.2s x1, udot.4s x4
   _lysis_wm_set_title: cas x3, casal x6, casalb x1, casl x6, ldadd x1, ldaddal x2, ldapr x74, ldaprb x3, swpal x1
   _main: cas x2, casa x5, casal x46, casl x3, eor3.16b x8, ldadd x7, ldaddal x17, ldaddl x6, ldapr x131, swpal x10
@@ -795,8 +931,8 @@ FAIL: 337 beyond-ARMv8.0-A instruction(s) in ./lysis
 ```
 
 Baseline build receipts on `b6b6489` (same machine, load 29.0–32.9; gfx/game runs headless with
-`LYSIS_GFX_HEADLESS=1`; the `5782f25` baseline build/check above passed, baseline receipts were
-not re-measured on `5782f25`):
+`LYSIS_GFX_HEADLESS=1`; the `d8a6fb8` baseline build/check above passed, baseline receipts were
+not re-measured on `d8a6fb8`):
 
 ```text
 $ tools/bench/run.sh --reps 5 --lysis-bin ./lysis
