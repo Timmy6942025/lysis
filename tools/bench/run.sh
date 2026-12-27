@@ -4,7 +4,7 @@
 #   native-speed % = 100 * native_time / lysis_time, per benchmark; the reported
 #   metric is the MINIMUM across the five benchmarks (conservative gate check).
 #
-# Usage: tools/bench/run.sh [--reps N] [--lysis-bin PATH] [--rebuild] [--require] [--record]
+# Usage: tools/bench/run.sh [--reps N (default 20)] [--lysis-bin PATH] [--rebuild] [--require] [--record]
 # Contract: the translator binary exposes `lysis run <elf> [args]` and exits 0 with
 # the guest's stdout on success. If that mode is missing the script reports
 #   status=not_yet_supported
@@ -16,7 +16,7 @@ ROOT="$(cd "$DIR/../.." && pwd)"
 PY="${PYTHON:-python3}"
 LYSIS="${LYSIS_BIN:-$ROOT/lysis}"
 OUT="${BENCH_OUT:-$ROOT/bench/out}"
-REPS="${BENCH_REPS:-5}"
+REPS="${BENCH_REPS:-20}"
 BENCHES="${BENCHES:-fib matmul sha256 zstd echo}"
 REBUILD=0
 REQUIRE=0

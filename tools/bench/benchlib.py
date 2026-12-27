@@ -217,7 +217,7 @@ def main():
     t.set_defaults(func=cmd_time)
 
     pr = sub.add_parser("pair")
-    pr.add_argument("--reps", type=int, default=5)
+    pr.add_argument("--reps", type=int, default=20)
     pr.add_argument("--native", required=True)
     pr.add_argument("--lysis", required=True)
     pr.add_argument("--elf", required=True)
