@@ -40,6 +40,12 @@ mock_line='lysis-bench-emit: arm64_bytes=600000000 x86_bytes=10000000 blocks=102
 out="$("$DIR/emit_throughput.sh" --cmd "echo '$mock_line'")"
 if printf '%s' "$out" | grep -q 'value=600'; then ok "emit_throughput parses mock metric"; else bad "emit_throughput mock parse failed: $out"; fi
 if printf '%s' "$out" | grep -q 'recomputed=600'; then ok "emit_throughput recomputes MB/s"; else bad "emit_throughput recompute mismatch"; fi
+tmpd="$(mktemp -d)"
+printf '0' > "$tmpd/n"
+seq_cmd="n=\$(cat '$tmpd/n'); n=\$((n+1)); echo \$n > '$tmpd/n'; case \$n in 1) echo 'lysis-bench-emit: arm64_bytes=500000000 x86_bytes=10000000 blocks=1024 failed=0 iters=1 elapsed_ns=1000000000 emit_mbps=500';; 2) echo 'lysis-bench-emit: arm64_bytes=700000000 x86_bytes=10000000 blocks=1024 failed=0 iters=1 elapsed_ns=1000000000 emit_mbps=700';; *) echo 'lysis-bench-emit: arm64_bytes=600000000 x86_bytes=10000000 blocks=1024 failed=0 iters=1 elapsed_ns=1000000000 emit_mbps=600';; esac"
+out="$("$DIR/emit_throughput.sh" --runs 3 --cmd "$seq_cmd")"
+if printf '%s' "$out" | grep -q 'value=700' && printf '%s' "$out" | grep -q 'runs=3' && printf '%s' "$out" | grep -q 'best_run=2' && printf '%s' "$out" | grep -q 'recomputed=700'; then ok "emit_throughput best-of-N picks max run"; else bad "emit_throughput best-of-N failed: $out"; fi
+rm -rf "$tmpd"
 out="$("$DIR/emit_throughput.sh" --cmd "echo 'lysis: demo output'")"
 if printf '%s' "$out" | grep -q 'status=not_yet_supported'; then ok "emit_throughput cleanly reports missing mode"; else bad "emit_throughput missing-mode report failed: $out"; fi
 

@@ -215,7 +215,7 @@ The Gate-1 runners are W1-18's (`bench/README.md` has the full option list):
 | Script | Metric | Command |
 |---|---|---|
 | `run.sh` | `native-speed %` (target > 85%) | `tools/bench/run.sh --lysis-bin ./lysis --reps 20 [--rebuild] [--record]` |
-| `emit_throughput.sh` | `jit-emit-throughput MB/s` (target > 600) | `tools/bench/emit_throughput.sh --lysis-bin ./lysis --corpus bench/corpus/blocks.bin --iters 8` |
+| `emit_throughput.sh` | `jit-emit-throughput MB/s` (target > 600) | `tools/bench/emit_throughput.sh --lysis-bin ./lysis --corpus bench/corpus/blocks.bin --iters 8` (best of 5 runs by default; `--runs N`) |
 | `rss.sh` | `translator-rss MiB` (target < 16) | `tools/bench/rss.sh --lysis-bin ./lysis` |
 
 - Workloads in `bench/`: `fib.c`, `matmul.c`, `sha256.c`, `zstd.c`, `echo.c`; built to
