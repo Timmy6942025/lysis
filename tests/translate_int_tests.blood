@@ -1164,6 +1164,32 @@ test "memory ALU read-modify-write and INC mem" {
     }
 }
 
+test "memory CMP and TEST fast path feeds SETcc" {
+    provide { std.Unsafe } {
+        provide { lysis.ffi.Libc, lysis.ffi.Jit } {
+            let .Some(data) = lysis.runtime.alloc_data(4096) else { assert false }
+            defer lysis.runtime.free_region(data)
+            let cpu = lysis.runtime.Cpu.new()
+            cpu.set_gpr(3, data.base)
+            let cmp0 = mk2(.Cmp, 8, mem(.Rbx, 0, 8), imm(0))
+            let setne = mk_cc(.Setcc, 1, .Ne, reg(.Rcx), lysis.isa.x86.Operand.None)
+            lysis.runtime.write_u64(data, 0, 0)
+            assert run_two(cmp0, setne, mut cpu)
+            assert (cpu.gpr(1) & 0xFF) == 0
+            lysis.runtime.write_u64(data, 0, 7)
+            assert run_two(cmp0, setne, mut cpu)
+            assert (cpu.gpr(1) & 0xFF) == 1
+            let test0 = mk2(.Test, 8, mem(.Rbx, 0, 8), imm(6))
+            let setz = mk_cc(.Setcc, 1, .E, reg(.Rcx), lysis.isa.x86.Operand.None)
+            assert run_two(test0, setz, mut cpu)
+            assert (cpu.gpr(1) & 0xFF) == 0
+            lysis.runtime.write_u64(data, 0, 8)
+            assert run_two(test0, setz, mut cpu)
+            assert (cpu.gpr(1) & 0xFF) == 1
+        }
+    }
+}
+
 test "64-bit RCL and RCR" {
     provide { std.Unsafe } {
         provide { lysis.ffi.Libc, lysis.ffi.Jit } {

@@ -68,6 +68,11 @@ pub struct TrState {
     // Set once the block's return address has been saved in the frame slot [sp, #40] by
     // the first inlined import call; every exit path restores X30 from there.
     pub import_x30: bool = false
+    // After an inlined import call the host thunk clobbers X0..X15; Cpu stays authoritative
+    // until a guest instruction needs a register or the block exits. Same for the masked
+    // vector registers (the thunk clobbers caller-saved V0..V7 and the upper V8..V15 halves).
+    pub gpr_lost: bool = false
+    pub vec_lost: bool = false
 }
 
 priv fn insn_uses_vec(n: lysis.ir.Insn) -> bool {
@@ -154,6 +159,67 @@ priv fn flush_gpr_dirty(mut b: lysis.emit.CodeBuf, mut st: TrState) {
             lysis.emit.arm64.str_x(mut b, rx(i), rx(28), (i * 8))
         }
         i += 1
+    }
+}
+
+/// True when an instruction can execute safely while X0..X15 hold host garbage from an
+/// inlined import call: it only writes GPRs from immediate/rip-relative sources or is a
+/// pure vector operation whose operands do not include a guest GPR.
+priv fn gpr_safe_while_lost(n: lysis.ir.Insn) -> bool {
+    match n.op {
+        .Nop | .Endbr64 | .Pause => true
+        .Mov | .Movabs => match n.ops[0] {
+            .Reg(rd) => {
+                if rd.code() == 4 { return false }
+                match n.ops[1] {
+                    .Imm(_) => true
+                    .Mem(m) => m.rip_rel
+                    _ => false
+                }
+            }
+            _ => false
+        }
+        .Lea => match n.ops[0] {
+            .Reg(rd) => {
+                if rd.code() == 4 { return false }
+                match n.ops[1] {
+                    .Mem(m) => m.rip_rel
+                    _ => false
+                }
+            }
+            _ => false
+        }
+        _ => {
+            let no_gpr = true
+            let k: u64 = 0
+            while k < n.nops.to_u64() {
+                match n.ops[k] {
+                    .Reg(_) => { no_gpr = false }
+                    .Mem(m) => { if !m.rip_rel { no_gpr = false } }
+                    _ => {}
+                }
+                k += 1
+            }
+            no_gpr && insn_uses_vec(n)
+        }
+    }
+}
+
+/// Re-materialize guest GPRs after an inlined import call clobbered X0..X15. Any writes
+/// made while the registers were lost are first committed to Cpu, then all 16 are reloaded
+/// so the Cpu copy and the register file agree again.
+pub fn reload_gprs(mut b: lysis.emit.CodeBuf, mut st: TrState) {
+    if st.gpr_lost {
+        flush_gpr_dirty(mut b, mut st)
+        let gi: u64 = 0
+        while gi < 16 {
+            lysis.emit.arm64.ldp_x(mut b, rx(gi), rx(gi + 1), rx(28), (gi * 8).to_i64())
+            gi += 2
+        }
+        lysis.emit.arm64.add_imm_x(mut b, rx(4), rx(4), 8)
+        st.gpr_lost = false
+        // RSP now holds the popped value while Cpu still has the pre-pop word; keep it dirty.
+        st.gpr_dirty = 1u64 << 4
     }
 }
 
@@ -749,11 +815,13 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
             if count == 0 {
                 return BlockResult.Err(.NoTerminator)
             }
+            reload_gprs(mut buf, mut st)
             flush_gpr_dirty(mut buf, mut st)
             flush_vec_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else if off > 0 && buf.len > 2048 {
+            reload_gprs(mut buf, mut st)
             flush_gpr_dirty(mut buf, mut st)
             flush_vec_dirty(mut buf, mut st)
             lysis.translate.int.flush_pending(mut buf, mut st)
@@ -774,6 +842,27 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                     .Jrcxz | .Jecxz | .Loop | .Loope | .Loopne | .Hlt | .Syscall => { term = true }
                     .Cmp | .Test | .Nop | .Endbr64 | .Pause => { no_gpr_track = true }
                     _ => {}
+                }
+                if st.gpr_lost {
+                    let write_only = gpr_safe_while_lost(insn)
+                    let import_call = match insn.op {
+                        .Call => match insn.ops[0] {
+                            .Rel(rel) => {
+                                let fall = insn.rip + insn.len.to_u64()
+                                let target = (fall.to_i64() + rel).to_u64()
+                                lysis.ffi.Libc.lysis_dyn_thunk_for_guest(target) != 0
+                            }
+                            _ => false
+                        }
+                        _ => false
+                    }
+                    if !write_only && !import_call {
+                        reload_gprs(mut buf, mut st)
+                    }
+                }
+                if st.vec_lost && insn_uses_vec(insn) {
+                    lysis.translate.sse.emit_v_prologue_mask(mut buf, st.vec_mask & 0xFFFF, (st.vec_mask >> 16) & 0xFFFF)
+                    st.vec_lost = false
                 }
                 if !no_gpr_track {
                     track_gpr_writes(mut st, insn)
@@ -1012,6 +1101,7 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                         if count == 0 {
                             return BlockResult.Err(.Decode(e))
                         }
+                        reload_gprs(mut buf, mut st)
                         flush_gpr_dirty(mut buf, mut st)
                         flush_vec_dirty(mut buf, mut st)
                         lysis.translate.int.flush_pending(mut buf, mut st)

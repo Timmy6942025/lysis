@@ -4673,6 +4673,65 @@ priv fn neg_dead(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn) -> bool {
     true
 }
 
+/// 32/64-bit CMP/TEST with a memory destination and register/immediate source. Mirrors the
+/// fast_alu memory-source eager record so the following SETcc/Jcc sees live NZCV and a
+/// complete lazy record.
+priv fn fast_cmp_mem(mut b: lysis.emit.CodeBuf, n: lysis.ir.Insn, op: lysis.ir.OpKind, mut st: lysis.translate.TrState) -> bool {
+    if op != .Cmp && op != .Test { return false }
+    let w = n.prefix.op_size
+    if w != 4 && w != 8 { return false }
+    if n.prefix.lock { return false }
+    let m = match n.ops[0] {
+        .Mem(m) => m
+        _ => return false
+    }
+    if st.flags_dead {
+        load_mem(mut b, m, n.rip, n.len, x16(), w)
+        st.dead_done = true
+        return true
+    }
+    load_mem(mut b, m, n.rip, n.len, x16(), w)
+    match n.ops[1] {
+        .Reg(rs) => { read_reg_any(mut b, x17(), rs, w) }
+        .Imm(v) => {
+            let uv = mask_w(v.to_u64(), w)
+            if w == 8 {
+                lysis.emit.arm64.mov_imm_x(mut b, x17(), uv)
+            } else {
+                lysis.emit.arm64.mov_imm_w(mut b, x17(), uv.to_u32())
+            }
+        }
+        _ => return false
+    }
+    let k = flag_kind(op)
+    if op == .Cmp {
+        if w == 8 {
+            lysis.emit.arm64.subs_reg_x(mut b, x19(), x16(), x17())
+        } else {
+            lysis.emit.arm64.subs_reg_w(mut b, x19(), x16(), x17())
+        }
+    } else {
+        if w == 8 {
+            lysis.emit.arm64.ands_reg_x(mut b, x19(), x16(), x17())
+        } else {
+            lysis.emit.arm64.ands_reg_w(mut b, x19(), x16(), x17())
+        }
+    }
+    let kw: u64 = k.to_u64() | (w.to_u64() << 8)
+    lysis.emit.arm64.add_imm_x(mut b, x20(), lysis.isa.arm64.r(28), lysis.runtime.OFF_FLAGS_KIND)
+    lysis.emit.arm64.mov_imm_x(mut b, x21(), kw)
+    lysis.emit.arm64.stp_x(mut b, x21(), x19(), x20(), 0)
+    lysis.emit.arm64.stp_x(mut b, x16(), x17(), x20(), 16)
+    let pos = !(op == .Sub || op == .Cmp)
+    st.fl_pending = true
+    st.fl_recorded = true
+    st.fl_op = k
+    st.fl_w = w
+    st.nzcv_valid = true
+    st.cf_pos = pos
+    true
+}
+
 /// Direct lowering for 32/64-bit Add/Sub/And/Or/Xor/Cmp/Test with a register or immediate
 /// right operand. Leaves NZCV live with the x86 meaning (CF polarity tracked in the pending
 /// kind) and defers the lazy operand record.
@@ -4918,10 +4977,12 @@ pub fn translate_int_ex(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st: 
         }
         .Cmp => {
             if insn.prefix.op_size <= 2 && fast_alu_small(mut b, insn, .Cmp, mut st) { return true }
+            if fast_cmp_mem(mut b, insn, .Cmp, mut st) { return true }
             if fast_alu(mut b, insn, .Cmp, mut st) { return true }
         }
         .Test => {
             if insn.prefix.op_size <= 2 && fast_alu_small(mut b, insn, .Test, mut st) { return true }
+            if fast_cmp_mem(mut b, insn, .Test, mut st) { return true }
             if fast_alu(mut b, insn, .Test, mut st) { return true }
         }
         .Inc => { if fast_incdec(mut b, insn, false, mut st) { return true } }
