@@ -693,6 +693,31 @@ test "control: import call saves x30 once and skips dead-flag nzcv save" {
     assert lysis.emit.CodeBuf.word(b3, 0) == 0xF940_17FE
 }
 
+test "control: import call defers GPR and vector reloads" {
+    let insn = tc_rel_insn(.Call, 0x100, .O, 5, 0x1000, false)
+    let b = lysis.emit.CodeBuf.new()
+    let st = tc_state()
+    st.vec_needed = true
+    st.vec_mask = 0x3
+    assert lysis.translate.control.translate_call_import(insn, mut b, mut st, 0x1234)
+    assert st.gpr_lost
+    assert st.vec_lost
+    assert st.gpr_dirty == 0
+    lysis.translate.reload_gprs(mut b, mut st)
+    assert !st.gpr_lost
+    assert (st.gpr_dirty & (1u64 << 4)) != 0
+    let b2 = lysis.emit.CodeBuf.new()
+    let st2 = tc_state()
+    st2.gpr_lost = true
+    st2.vec_lost = true
+    st2.vec_needed = true
+    st2.vec_mask = 0x3
+    st2.import_x30 = true
+    assert lysis.translate.control.translate_call_import(insn, mut b2, mut st2, 0x1234)
+    assert st2.gpr_lost
+    assert st2.vec_lost
+}
+
 test "flags: inc does not emit a self-move after cf_into" {
     provide { lysis.ffi.Libc } {
         // inc eax ; ret
