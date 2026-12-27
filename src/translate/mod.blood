@@ -84,6 +84,7 @@ priv fn insn_uses_vec(n: lysis.ir.Insn) -> bool {
     false
 }
 
+@inline
 priv fn track_gpr_writes(mut st: TrState, n: lysis.ir.Insn) {
     match n.op {
         .Cmp | .Test | .Jcc | .Jmp | .Jrcxz | .Jecxz | .Nop | .Endbr64 | .Pause => {}
@@ -548,6 +549,25 @@ priv fn insn_vec_mask(n: lysis.ir.Insn) -> u64 {
     used
 }
 
+@inline
+priv fn flag_scan_kind(si: lysis.ir.Insn) -> u8 {
+    if si.prefix.lock { return 255 }
+    let op2 = si.op
+    if op2 == .Mov || op2 == .Movzx || op2 == .Movsx || op2 == .Movsxd
+        || op2 == .Lea || op2 == .Push || op2 == .Pop || op2 == .Nop
+        || op2 == .Inc || op2 == .Dec {
+        return 1
+    }
+    if op2 == .Add || op2 == .Sub || op2 == .And || op2 == .Or
+        || op2 == .Xor || op2 == .Cmp || op2 == .Test {
+        return 2
+    }
+    if is_flag_killer_insn(si) { return 2 }
+    if is_flag_neutral(op2) { return 1 }
+    0
+}
+
+@inline
 priv fn blank_insn() -> lysis.ir.Insn {
     lysis.ir.Insn {
         len: 0
@@ -695,12 +715,11 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
             lysis.translate.int.flush_pending(mut buf, mut st)
             emit_fallthrough(mut buf, mut st, rip + off)
         } else {
-        let dec_res = lysis.ir.DecodeResult.Ok(blank_insn())
-        if peek_valid && peek_off == off {
-            dec_res = lysis.ir.DecodeResult.Ok(peek_insn)
+        let dec_res = if peek_valid && peek_off == off {
             peek_valid = false
+            lysis.ir.DecodeResult.Ok(peek_insn)
         } else {
-            dec_res = lysis.decode.decode_one(code[off..code.len()], rip + off)
+            lysis.decode.decode_one(code[off..code.len()], rip + off)
         }
         match dec_res {
             .Ok(insn) => {
@@ -730,46 +749,35 @@ priv fn translate_block_stream(code: [u8], rip: u64, mut buf: lysis.emit.CodeBuf
                     let scanning = scan_off < code.len()
                     let first_scan = true
                     while scanning {
-                        let si: lysis.ir.Insn = blank_insn()
+                        let kind: u8 = 0
+                        let slen: u64 = 0
                         if peek_valid && peek_off == scan_off {
-                            si = peek_insn
                             peek_valid = false
+                            kind = flag_scan_kind(peek_insn)
+                            slen = peek_insn.len.to_u64()
                         } else {
                             match lysis.decode.decode_one(code[scan_off..code.len()], rip + scan_off) {
                                 .Ok(ni) => {
-                                    si = ni
                                     if first_scan {
                                         peek_off = scan_off
                                         peek_valid = true
                                         peek_insn = ni
                                     }
+                                    kind = flag_scan_kind(ni)
+                                    slen = ni.len.to_u64()
                                 }
-                                .Err(_) => {}
+                                .Err(_) => { break }
                             }
                         }
-                        if si.prefix.lock {
+                        if kind == 255 {
                             break
-                        }
-                        let op2 = si.op
-                        let kind: u8 = 0
-                        if op2 == .Mov || op2 == .Movzx || op2 == .Movsx || op2 == .Movsxd
-                            || op2 == .Lea || op2 == .Push || op2 == .Pop || op2 == .Nop
-                            || op2 == .Inc || op2 == .Dec {
-                            kind = 1
-                        } else if op2 == .Add || op2 == .Sub || op2 == .And || op2 == .Or
-                            || op2 == .Xor || op2 == .Cmp || op2 == .Test {
-                            kind = 2
-                        } else if is_flag_killer_insn(si) {
-                            kind = 2
-                        } else if is_flag_neutral(op2) {
-                            kind = 1
                         }
                         if kind == 2 {
                             dead = true
                             break
                         }
                         if kind == 1 {
-                            scan_off += si.len.to_u64()
+                            scan_off += slen
                             first_scan = false
                             if scan_off >= code.len() {
                                 break

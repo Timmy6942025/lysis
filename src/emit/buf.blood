@@ -88,6 +88,7 @@ pub fn CodeBuf.emit8(mut b: CodeBuf, v: u8) {
 }
 
 @overflow(wrap)
+@inline
 pub fn CodeBuf.emit32(mut b: CodeBuf, w: u32) {
     if b.len + 4 <= BUF_CAP {
         b.bytes[b.len] = (w & 0xFF).to_u8()
@@ -99,6 +100,7 @@ pub fn CodeBuf.emit32(mut b: CodeBuf, w: u32) {
 }
 
 @overflow(wrap)
+@inline
 pub fn CodeBuf.emit64(mut b: CodeBuf, v: u64) {
     b.emit32((v & 0xFFFF_FFFF).to_u32())
     b.emit32((v >> 32).to_u32())
@@ -113,6 +115,7 @@ pub fn CodeBuf.read_u32(b: CodeBuf, off: u64) -> u32 {
 }
 
 @overflow(wrap)
+@inline
 pub fn CodeBuf.write_u32(mut b: CodeBuf, off: u64, w: u32) {
     b.bytes[off] = (w & 0xFF).to_u8()
     b.bytes[off + 1] = ((w >> 8) & 0xFF).to_u8()
@@ -129,11 +132,13 @@ pub fn CodeBuf.copy_to(b: CodeBuf, mut out: [u8]) {
 }
 
 /// Read the 32-bit instruction at byte offset `at`.
+@inline
 pub fn CodeBuf.word(b: CodeBuf, at: u64) -> u32 {
     b.read_u32(at)
 }
 
 /// Patch the 32-bit instruction at byte offset `at`.
+@inline
 pub fn CodeBuf.set_word(mut b: CodeBuf, at: u64, w: u32) {
     b.write_u32(at, w)
 }

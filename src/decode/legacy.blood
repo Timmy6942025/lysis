@@ -418,33 +418,20 @@ priv fn stack_size(prefix: lysis.isa.x86.Prefix) -> u8 {
     if prefix.op_size == 2 { 2 } else { 8 }
 }
 
+const INVALID64: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+@inline
 priv fn is_invalid64(opc: u8) -> bool {
-    match opc {
-        0x06 => true
-        0x07 => true
-        0x0E => true
-        0x16 => true
-        0x17 => true
-        0x1E => true
-        0x1F => true
-        0x27 => true
-        0x2F => true
-        0x37 => true
-        0x3F => true
-        0x60 => true
-        0x61 => true
-        0x62 => true
-        0x82 => true
-        0x9A => true
-        0xC4 => true
-        0xC5 => true
-        0xCE => true
-        0xD4 => true
-        0xD5 => true
-        0xD6 => true
-        0xEA => true
-        _ => false
-    }
+    INVALID64[opc.to_u64()] != 0
 }
 
 priv fn imm_v(code: [u8], p: u64, size: u8) -> Option<ImmVal> {
@@ -513,6 +500,26 @@ priv fn decode_0f(
         }
         return decode_0f38_3a(code, map, op3, after, rip, prefix)
     }
+    if op2 >= 0x80 && op2 <= 0x8F {
+        let .Some(v) = u32_at(code, p) else { return err(.Truncated, p) }
+        let rel = signed32(v)
+        let cc = lysis.isa.x86.CondCode.from_code(op2 & 15)
+        return mk(.Jcc, [.Rel(rel), .None, .None, .None], 1, prefix, rel, cc, p + 4, rip)
+    }
+    if op2 == 0xB6 || op2 == 0xB7 {
+        let size: u8 = if op2 == 0xB6 { 1 } else { 2 }
+        let .Some(m) = decode_modrm(code, p, prefix, size) else { return err(.Truncated, p) }
+        return with_src_size(
+            mk(.Movzx, [.Reg(xreg(m.reg)), rm_op(m), .None, .None], 2, prefix, 0, .O, p + m.len, rip),
+            size)
+    }
+    if op2 == 0xBE || op2 == 0xBF {
+        let size: u8 = if op2 == 0xBE { 1 } else { 2 }
+        let .Some(m) = decode_modrm(code, p, prefix, size) else { return err(.Truncated, p) }
+        return with_src_size(
+            mk(.Movsx, [.Reg(xreg(m.reg)), rm_op(m), .None, .None], 2, prefix, 0, .O, p + m.len, rip),
+            size)
+    }
     match lysis.decode.sse.decode_sse(code, rip, prefix, 0, op2, p) {
         .Some(r) => { return r }
         .None => {}
@@ -563,12 +570,6 @@ priv fn decode_0f(
         let .Some(m) = decode_modrm(code, p, prefix, prefix.op_size) else { return err(.Truncated, p) }
         let cc = lysis.isa.x86.CondCode.from_code(op2 & 15)
         return mk(.Cmov, [.Reg(xreg(m.reg)), rm_op(m), .None, .None], 2, prefix, 0, cc, p + m.len, rip)
-    }
-    if op2 >= 0x80 && op2 <= 0x8F {
-        let .Some(v) = u32_at(code, p) else { return err(.Truncated, p) }
-        let rel = signed32(v)
-        let cc = lysis.isa.x86.CondCode.from_code(op2 & 15)
-        return mk(.Jcc, [.Rel(rel), .None, .None, .None], 1, prefix, rel, cc, p + 4, rip)
     }
     if op2 >= 0x90 && op2 <= 0x9F {
         let .Some(m) = decode_modrm(code, p, prefix, 1) else { return err(.Truncated, p) }
@@ -651,20 +652,6 @@ priv fn decode_0f(
     }
     if op2 == 0xB2 || op2 == 0xB4 || op2 == 0xB5 {
         return err(.Unsupported, p)
-    }
-    if op2 == 0xB6 || op2 == 0xB7 {
-        let size: u8 = if op2 == 0xB6 { 1 } else { 2 }
-        let .Some(m) = decode_modrm(code, p, prefix, size) else { return err(.Truncated, p) }
-        return with_src_size(
-            mk(.Movzx, [.Reg(xreg(m.reg)), rm_op(m), .None, .None], 2, prefix, 0, .O, p + m.len, rip),
-            size)
-    }
-    if op2 == 0xBE || op2 == 0xBF {
-        let size: u8 = if op2 == 0xBE { 1 } else { 2 }
-        let .Some(m) = decode_modrm(code, p, prefix, size) else { return err(.Truncated, p) }
-        return with_src_size(
-            mk(.Movsx, [.Reg(xreg(m.reg)), rm_op(m), .None, .None], 2, prefix, 0, .O, p + m.len, rip),
-            size)
     }
     if op2 == 0xB8 && prefix.rep == 0xF3 {
         let .Some(m) = decode_modrm(code, p, prefix, prefix.op_size) else { return err(.Truncated, p) }
@@ -843,6 +830,102 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
         }
         return alu_acc(code, pos, prefix, op, prefix.op_size, rip)
     }
+    if opc == 0x80 || opc == 0x81 || opc == 0x83 {
+        let size: u8 = if opc == 0x80 { 1 } else { prefix.op_size }
+        return alu_imm_group(code, pos, prefix, size, opc == 0x83 || opc == 0x80, rip)
+    }
+    if opc == 0x84 || opc == 0x85 {
+        let size: u8 = if opc == 0x84 { 1 } else { prefix.op_size }
+        let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
+        let pfx = prefix
+        pfx.op_size = size
+        return mk(.Test, [rm_op(m), .Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
+    }
+    if opc == 0x88 || opc == 0x89 || opc == 0x8A || opc == 0x8B {
+        let size: u8 = if opc == 0x88 || opc == 0x8A { 1 } else { prefix.op_size }
+        let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
+        let r = lysis.isa.x86.Operand.Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) })
+        let rm = rm_op(m)
+        let pfx = prefix
+        pfx.op_size = size
+        let ops: [lysis.isa.x86.Operand; 4] = if opc == 0x88 || opc == 0x89 { [rm, r, .None, .None] } else { [r, rm, .None, .None] }
+        return mk(.Mov, ops, 2, pfx, 0, .O, pos + m.len, rip)
+    }
+    if opc >= 0xB8 && opc <= 0xBF {
+        let r: u8 = (opc - 0xB8) | prefix.rex_b()
+        if prefix.op_size == 8 {
+            let .Some(v) = u64_at(code, pos) else { return err(.Truncated, pos) }
+            return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, prefix, v.to_i64(), .O, pos + 8, rip)
+        }
+        if prefix.op_size == 2 {
+            let .Some(v) = u16_at(code, pos) else { return err(.Truncated, pos) }
+            return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, prefix, v.to_i64(), .O, pos + 2, rip)
+        }
+        let .Some(v) = u32_at(code, pos) else { return err(.Truncated, pos) }
+        let pfx = prefix
+        pfx.op_size = 4
+        return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, pos + 4, rip)
+    }
+    if opc == 0xC0 || opc == 0xC1 || opc == 0xD0 || opc == 0xD1 || opc == 0xD2 || opc == 0xD3 {
+        let size: u8 = if opc == 0xC0 || opc == 0xD0 || opc == 0xD2 { 1 } else { prefix.op_size }
+        let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
+        let ext = m.reg & 7
+        let op: lysis.ir.OpKind = match ext {
+            0 => .Rol
+            1 => .Ror
+            2 => .Rcl
+            3 => .Rcr
+            4 => .Shl
+            5 => .Shr
+            6 => .Shl
+            _ => .Sar
+        }
+        let pfx = prefix
+        pfx.op_size = size
+        let p = pos + m.len
+        if opc == 0xC0 || opc == 0xC1 {
+            let .Some(v) = u8_at(code, p) else { return err(.Truncated, p) }
+            return mk(op, [rm_op(m), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, p + 1, rip)
+        }
+        if opc == 0xD0 || opc == 0xD1 {
+            return mk(op, [rm_op(m), .Imm(1), .None, .None], 2, pfx, 1, .O, p, rip)
+        }
+        return mk(op, [rm_op(m), .Reg(.Rcx), .None, .None], 2, pfx, 0, .O, p, rip)
+    }
+    if opc == 0xC3 {
+        return mk(.Ret, none_ops(), 0, prefix, 0, .O, pos, rip)
+    }
+    if opc == 0xE8 {
+        let .Some(v) = u32_at(code, pos) else { return err(.Truncated, pos) }
+        let rel = signed32(v)
+        return mk(.Call, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 4, rip)
+    }
+    if opc == 0xE9 {
+        let .Some(v) = u32_at(code, pos) else { return err(.Truncated, pos) }
+        let rel = signed32(v)
+        return mk(.Jmp, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 4, rip)
+    }
+    if opc == 0xEB {
+        let .Some(v) = u8_at(code, pos) else { return err(.Truncated, pos) }
+        let rel = signed8(v)
+        return mk(.Jmp, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 1, rip)
+    }
+    if opc >= 0x70 && opc <= 0x7F {
+        let .Some(v) = u8_at(code, pos) else { return err(.Truncated, pos) }
+        let rel = signed8(v)
+        let cc = lysis.isa.x86.CondCode.from_code(opc & 15)
+        return mk(.Jcc, [.Rel(rel), .None, .None, .None], 1, prefix, rel, cc, pos + 1, rip)
+    }
+    if opc >= 0x90 && opc <= 0x97 {
+        if opc == 0x90 && prefix.rep == 0xF3 {
+            return mk(.Pause, none_ops(), 0, prefix, 0, .O, pos, rip)
+        }
+        if opc == 0x90 && prefix.rex_b() == 0 {
+            return mk(.Nop, none_ops(), 0, prefix, 0, .O, pos, rip)
+        }
+        let r: u8 = (opc - 0x90) | prefix.rex_b()
+        return mk(.Xchg, [.Reg(.Rax), .Reg(xreg(r)), .None, .None], 2, prefix, 0, .O, pos, rip)
+    }
     if opc == 0x63 {
         let size: u8 = if prefix.rex_w() { 8 } else { 4 }
         let .Some(m) = decode_modrm(code, pos, prefix, 4) else { return err(.Truncated, pos) }
@@ -899,33 +982,12 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
         }
         return mk(.Imul, [.Reg(xreg(m.reg)), rm_op(m), .Imm(iv2), .None], 3, prefix, iv2, .O, endp2, rip)
     }
-    if opc == 0x80 || opc == 0x81 || opc == 0x83 {
-        let size: u8 = if opc == 0x80 { 1 } else { prefix.op_size }
-        return alu_imm_group(code, pos, prefix, size, opc == 0x83 || opc == 0x80, rip)
-    }
-    if opc == 0x84 || opc == 0x85 {
-        let size: u8 = if opc == 0x84 { 1 } else { prefix.op_size }
-        let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
-        let pfx = prefix
-        pfx.op_size = size
-        return mk(.Test, [rm_op(m), .Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
-    }
     if opc == 0x86 || opc == 0x87 {
         let size: u8 = if opc == 0x86 { 1 } else { prefix.op_size }
         let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
         let pfx = prefix
         pfx.op_size = size
         return mk(.Xchg, [.Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) }), rm_op(m), .None, .None], 2, pfx, 0, .O, pos + m.len, rip)
-    }
-    if opc == 0x88 || opc == 0x89 || opc == 0x8A || opc == 0x8B {
-        let size: u8 = if opc == 0x88 || opc == 0x8A { 1 } else { prefix.op_size }
-        let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
-        let r = lysis.isa.x86.Operand.Reg(if size == 1 { xreg8(m.reg, prefix) } else { xreg(m.reg) })
-        let rm = rm_op(m)
-        let pfx = prefix
-        pfx.op_size = size
-        let ops: [lysis.isa.x86.Operand; 4] = if opc == 0x88 || opc == 0x89 { [rm, r, .None, .None] } else { [r, rm, .None, .None] }
-        return mk(.Mov, ops, 2, pfx, 0, .O, pos + m.len, rip)
     }
     if opc == 0x8D {
         let .Some(m) = decode_modrm(code, pos, prefix, prefix.op_size) else { return err(.Truncated, pos) }
@@ -939,16 +1001,6 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
         let pfx = prefix
         pfx.op_size = stack_size(prefix)
         return mk(.Pop, [rm_op(m), .None, .None, .None], 1, pfx, 0, .O, pos + m.len, rip)
-    }
-    if opc >= 0x90 && opc <= 0x97 {
-        if opc == 0x90 && prefix.rep == 0xF3 {
-            return mk(.Pause, none_ops(), 0, prefix, 0, .O, pos, rip)
-        }
-        if opc == 0x90 && prefix.rex_b() == 0 {
-            return mk(.Nop, none_ops(), 0, prefix, 0, .O, pos, rip)
-        }
-        let r: u8 = (opc - 0x90) | prefix.rex_b()
-        return mk(.Xchg, [.Reg(.Rax), .Reg(xreg(r)), .None, .None], 2, prefix, 0, .O, pos, rip)
     }
     if opc == 0x98 {
         let op: lysis.ir.OpKind = if prefix.op_size == 8 { .Cdqe } else if prefix.op_size == 2 { .Cbw } else { .Cwde }
@@ -1033,53 +1085,9 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
         pfx.op_size = 1
         return mk(.Mov, [.Reg(xreg8(r, prefix)), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, pos + 1, rip)
     }
-    if opc >= 0xB8 && opc <= 0xBF {
-        let r: u8 = (opc - 0xB8) | prefix.rex_b()
-        if prefix.op_size == 8 {
-            let .Some(v) = u64_at(code, pos) else { return err(.Truncated, pos) }
-            return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, prefix, v.to_i64(), .O, pos + 8, rip)
-        }
-        if prefix.op_size == 2 {
-            let .Some(v) = u16_at(code, pos) else { return err(.Truncated, pos) }
-            return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, prefix, v.to_i64(), .O, pos + 2, rip)
-        }
-        let .Some(v) = u32_at(code, pos) else { return err(.Truncated, pos) }
-        let pfx = prefix
-        pfx.op_size = 4
-        return mk(.Mov, [.Reg(xreg(r)), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, pos + 4, rip)
-    }
-    if opc == 0xC0 || opc == 0xC1 || opc == 0xD0 || opc == 0xD1 || opc == 0xD2 || opc == 0xD3 {
-        let size: u8 = if opc == 0xC0 || opc == 0xD0 || opc == 0xD2 { 1 } else { prefix.op_size }
-        let .Some(m) = decode_modrm(code, pos, prefix, size) else { return err(.Truncated, pos) }
-        let ext = m.reg & 7
-        let op: lysis.ir.OpKind = match ext {
-            0 => .Rol
-            1 => .Ror
-            2 => .Rcl
-            3 => .Rcr
-            4 => .Shl
-            5 => .Shr
-            6 => .Shl
-            _ => .Sar
-        }
-        let pfx = prefix
-        pfx.op_size = size
-        let p = pos + m.len
-        if opc == 0xC0 || opc == 0xC1 {
-            let .Some(v) = u8_at(code, p) else { return err(.Truncated, p) }
-            return mk(op, [rm_op(m), .Imm(v.to_i64()), .None, .None], 2, pfx, v.to_i64(), .O, p + 1, rip)
-        }
-        if opc == 0xD0 || opc == 0xD1 {
-            return mk(op, [rm_op(m), .Imm(1), .None, .None], 2, pfx, 1, .O, p, rip)
-        }
-        return mk(op, [rm_op(m), .Reg(.Rcx), .None, .None], 2, pfx, 0, .O, p, rip)
-    }
     if opc == 0xC2 {
         let .Some(v) = u16_at(code, pos) else { return err(.Truncated, pos) }
         return mk(.Ret, [.Imm(v.to_i64()), .None, .None, .None], 1, prefix, v.to_i64(), .O, pos + 2, rip)
-    }
-    if opc == 0xC3 {
-        return mk(.Ret, none_ops(), 0, prefix, 0, .O, pos, rip)
     }
     if opc == 0xC6 || opc == 0xC7 {
         let size: u8 = if opc == 0xC6 { 1 } else { prefix.op_size }
@@ -1137,27 +1145,6 @@ pub fn decode_legacy(code: [u8], rip: u64) -> lysis.ir.DecodeResult {
             if prefix.addr_size == 4 { .Jecxz } else { .Jrcxz }
         }
         return mk(op, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 1, rip)
-    }
-    if opc == 0xE8 {
-        let .Some(v) = u32_at(code, pos) else { return err(.Truncated, pos) }
-        let rel = signed32(v)
-        return mk(.Call, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 4, rip)
-    }
-    if opc == 0xE9 {
-        let .Some(v) = u32_at(code, pos) else { return err(.Truncated, pos) }
-        let rel = signed32(v)
-        return mk(.Jmp, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 4, rip)
-    }
-    if opc == 0xEB {
-        let .Some(v) = u8_at(code, pos) else { return err(.Truncated, pos) }
-        let rel = signed8(v)
-        return mk(.Jmp, [.Rel(rel), .None, .None, .None], 1, prefix, rel, .O, pos + 1, rip)
-    }
-    if opc >= 0x70 && opc <= 0x7F {
-        let .Some(v) = u8_at(code, pos) else { return err(.Truncated, pos) }
-        let rel = signed8(v)
-        let cc = lysis.isa.x86.CondCode.from_code(opc & 15)
-        return mk(.Jcc, [.Rel(rel), .None, .None, .None], 1, prefix, rel, cc, pos + 1, rip)
     }
     if opc == 0xF4 {
         return mk(.Hlt, none_ops(), 0, prefix, 0, .O, pos, rip)
