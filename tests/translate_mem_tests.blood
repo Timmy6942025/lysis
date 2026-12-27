@@ -1326,3 +1326,21 @@ test "mem: TSO pop loads directly into the destination register" {
         assert mov_rsp
     }
 }
+
+test "mem: 32-bit LEA effective address emits W-register arithmetic" {
+    let buf = lysis.emit.CodeBuf.new()
+    let m = lysis.isa.x86.MemOperand {
+        base: lysis.isa.x86.XReg.Rbx
+        index: lysis.isa.x86.XReg.Rcx
+        has_index: true
+        scale: 2
+        disp: 4
+        seg: lysis.isa.x86.Segment.None
+        size: 4
+        rip_rel: false
+    }
+    lysis.translate.mem.emit_ea32(mut buf, m, 0x1000, 7, lysis.isa.arm64.r(2))
+    assert lysis.emit.CodeBuf.len(buf) == 8
+    assert lysis.emit.CodeBuf.word(buf, 0) == 0x0B010862
+    assert lysis.emit.CodeBuf.word(buf, 4) == 0x11001042
+}

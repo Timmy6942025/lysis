@@ -289,6 +289,74 @@ pub fn emit_ea(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64,
 
 /// Effective address with the 0x67 address-size override (`addr32` truncates the offset
 /// computation to 32 bits) and FS/GS segment base applied.
+priv fn emit_addr_disp_w(mut b: lysis.emit.CodeBuf, out: lysis.isa.arm64.ArmReg, base: lysis.isa.arm64.ArmReg, disp: i64, scr: lysis.isa.arm64.ArmReg) {
+    if disp == 0 {
+        if rb(out) != rb(base) { lysis.emit.arm64.mov_reg_w(mut b, out, base) }
+        return
+    }
+    if disp > 0 {
+        let d = disp.to_u64()
+        if d <= 4095 {
+            lysis.emit.arm64.add_imm_w(mut b, out, base, d)
+            return
+        }
+        let hi = d >> 12
+        let lo = d & 0xFFF
+        if hi <= 4095 {
+            lysis.emit.arm64.add_imm_w_l12(mut b, out, base, hi)
+            if lo != 0 { lysis.emit.arm64.add_imm_w(mut b, out, out, lo) }
+            return
+        }
+        lysis.emit.arm64.mov_reg_w(mut b, out, base)
+        lysis.emit.arm64.mov_imm_w(mut b, scr, d.to_u32())
+        lysis.emit.arm64.add_reg_w(mut b, out, out, scr)
+        return
+    }
+    let d = (-disp).to_u64()
+    if d <= 4095 {
+        lysis.emit.arm64.sub_imm_w(mut b, out, base, d)
+        return
+    }
+    let hi = d >> 12
+    let lo = d & 0xFFF
+    if hi <= 4095 {
+        lysis.emit.arm64.sub_imm_w_l12(mut b, out, base, hi)
+        if lo != 0 { lysis.emit.arm64.sub_imm_w(mut b, out, out, lo) }
+        return
+    }
+    lysis.emit.arm64.mov_reg_w(mut b, out, base)
+    lysis.emit.arm64.mov_imm_w(mut b, scr, d.to_u32())
+    lysis.emit.arm64.sub_reg_w(mut b, out, out, scr)
+}
+
+/// 32-bit LEA effective address: the result is already zero-extended by the W writes.
+pub fn emit_ea32(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg) -> () {
+    let x16 = r(16)
+    let x17 = r(17)
+    let scr = if rb(out) == 17 { x16 } else { x17 }
+    if m.rip_rel {
+        let target = rip.to_i64() + len.to_i64() + m.disp
+        lysis.emit.arm64.mov_imm_w(mut b, out, target.to_u64().to_u32())
+    } else if m.has_base && m.has_index {
+        let base = r(lysis.isa.x86.XReg.code(m.base))
+        let idx = r(lysis.isa.x86.XReg.code(m.index))
+        lysis.emit.arm64.add_reg_lsl_w(mut b, out, base, idx, m.scale.to_u64())
+        if m.disp != 0 { emit_addr_disp_w(mut b, out, out, m.disp, scr) }
+    } else if m.has_base {
+        emit_addr_disp_w(mut b, out, r(lysis.isa.x86.XReg.code(m.base)), m.disp, scr)
+    } else if m.has_index {
+        let idx = r(lysis.isa.x86.XReg.code(m.index))
+        if m.scale == 0 {
+            lysis.emit.arm64.mov_reg_w(mut b, out, idx)
+        } else {
+            lysis.emit.arm64.lsl_imm_w(mut b, out, idx, m.scale.to_u64())
+        }
+        if m.disp != 0 { emit_addr_disp_w(mut b, out, out, m.disp, scr) }
+    } else {
+        lysis.emit.arm64.mov_imm_w(mut b, out, m.disp.to_u32())
+    }
+}
+
 pub fn emit_ea_ex(mut b: lysis.emit.CodeBuf, m: lysis.isa.x86.MemOperand, rip: u64, len: u8, out: lysis.isa.arm64.ArmReg, addr32: bool) -> () {
     emit_ea_full(mut b, m, rip, len, out, addr32, true)
 }
