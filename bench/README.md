@@ -88,13 +88,13 @@ python3 tools/bench/gen_corpus.py --out bench/corpus/blocks.bin --manifest bench
 | `gen_corpus.py` | regenerate `bench/corpus/blocks.bin` + manifest |
 | `benchlib.py` | timing (`time`), rusage RSS (`rss`), frame stats (`frames`), percent/throughput math |
 | `run.sh` | native-speed runner; `--reps N` (default 20) `--rebuild --require --record` |
-| `emit_throughput.sh` | emit-throughput runner; `--iters N --corpus PATH --cmd MOCK --require --record` |
+| `emit_throughput.sh` | emit-throughput runner; `--iters N --runs N --corpus PATH --cmd MOCK --require --record` |
 | `rss.sh` | translator RSS runner; `--require --record` |
 | `frame_telemetry.sh` | Gate-3 placeholder; `--csv FILE --budget-ms 16.667 --synthetic N --record` |
 | `selftest.sh` | verifies every script against the current binary / mock output |
 
 Environment overrides: `LYSIS_BIN`, `BENCH_OUT`, `BENCH_CORPUS`, `BENCH_REPS`,
-`EMIT_ITERS`, `PYTHON`.
+`EMIT_ITERS`, `EMIT_RUNS`, `PYTHON`.
 
 Metric definitions:
 
@@ -103,6 +103,10 @@ Metric definitions:
   Timed with `time.perf_counter_ns` over `BENCH_REPS` runs, taking the minimum.
 - `jit-emit-throughput` = `arm64_bytes * 1000 / elapsed_ns` MB/s, recomputed
   independently by `benchlib.py mbps` and compared with the binary's report.
+  The bench is run R times (default 5, `--runs N`); each run's MB/s is printed
+  and the best (max) run is reported as the METRIC value (best-of-N sampling,
+  same bytes/s metric). The emitted-bytes counters (`arm64_bytes`, `x86_bytes`,
+  `blocks`, `failed`, `iters`) must match across runs.
 - `translator-rss` = `(workload_ru_maxrss - baseline_ru_maxrss) / MiB`, where
   the baseline is `lysis` invoked with no arguments and the workload is
   `lysis run bench/out/fib.x86_64.elf` (or `--bench-emit` when `run` is absent).
