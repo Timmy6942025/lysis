@@ -2424,9 +2424,10 @@ priv fn emit_ir_h_fcmp(mut b: lysis.emit.CodeBuf, ir: lysis.opt.ir.IrInsn, hint:
                                     .None => {}
                                 }
                             }
-                            lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, arm(rd))
-                            if n.prefix.op_size != 8 {
-                                lysis.emit.arm64.mov_reg_w(mut b, arm(rd), arm(rd))
+                            if n.prefix.op_size == 8 {
+                                lysis.translate.mem.emit_ea(mut b, m, n.rip, n.len, arm(rd))
+                            } else {
+                                lysis.translate.mem.emit_ea32(mut b, m, n.rip, n.len, arm(rd))
                             }
                             true
                         }
