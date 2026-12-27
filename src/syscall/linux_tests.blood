@@ -1,7 +1,7 @@
 namespace lysis.tests
 
 priv fn sc_page() -> u64 needs { lysis.ffi.Libc } {
-    let p = lysis.ffi.Libc.mmap(0, 4096, lysis.runtime.PROT_RW, lysis.runtime.MAP_PRIVATE_ANON, -1, 0)
+    let p = lysis.ffi.Libc.lysis_host_anon_map(0, 4096, lysis.runtime.PROT_RW)
     if p == lysis.runtime.MAP_FAILED { 0 } else { p }
 }
 

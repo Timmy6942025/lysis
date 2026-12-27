@@ -68,6 +68,6 @@ pub extern service WinMem {
 }
 
 pub extern service HostMem {
-    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
-    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "lysis_wm_host_mmap"
+    fn munmap(addr: u64, len: u64) -> i32 = "lysis_wm_host_munmap"
 }

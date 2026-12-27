@@ -1,3 +1,4 @@
+#if !defined(_WIN32)
 // dyn_glue.c — host-side glue for Gate 2: thunking a dynamically linked x86-64 Linux
 // (glibc) binary's libc/libm/pthread imports onto the native macOS libc.
 //
@@ -9,6 +10,9 @@
 // formatted here by walking the guest format string and pulling integer/FP arguments
 // from the guest Cpu words in SysV order. pthread_create/join run guest start routines on
 // host pthreads that re-enter Blood through the exported lysis_guest_thread_start.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
 #include <stdint.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -34,6 +38,9 @@
 #include <mach/mach_host.h>
 #include <sys/sysctl.h>
 #endif
+#ifdef __linux__
+#include <sys/random.h>
+#endif
 
 static int dyn_trace_on(void);
 
@@ -53,6 +60,7 @@ typedef struct {
   const char *paths[4];
 } GuestLib;
 
+#ifdef __APPLE__
 static const GuestLib g_guest_libs[] = {
   {"libSDL2-2.0.so.0", {"%s/.homebrew/lib/libSDL2.dylib", "/opt/homebrew/lib/libSDL2.dylib", "libSDL2-2.0.0.dylib", 0}},
   {"libSDL2.so", {"%s/.homebrew/lib/libSDL2.dylib", "/opt/homebrew/lib/libSDL2.dylib", "libSDL2-2.0.0.dylib", 0}},
@@ -65,6 +73,22 @@ static const GuestLib g_guest_libs[] = {
   {"libGLESv2.so.2", {"%s/.homebrew/lib/libGLESv2.dylib", "/opt/homebrew/lib/libGLESv2.dylib", "libGLESv2.dylib", 0}},
   {"libvulkan.so.1", {"%s/.homebrew/lib/libMoltenVK.dylib", "/usr/local/lib/libMoltenVK.dylib", "libMoltenVK.dylib", 0}},
 };
+#elif defined(__linux__)
+static const GuestLib g_guest_libs[] = {
+  {"libSDL2-2.0.so.0", {"libSDL2-2.0.so.0", "libSDL2.so", 0, 0}},
+  {"libSDL2.so", {"libSDL2.so", "libSDL2-2.0.so.0", 0, 0}},
+  {"libSDL2_image-2.0.so.0", {"libSDL2_image-2.0.so.0", "libSDL2_image.so", 0, 0}},
+  {"libSDL2_ttf-2.0.so.0", {"libSDL2_ttf-2.0.so.0", "libSDL2_ttf.so", 0, 0}},
+  {"libGL.so.1", {"libGL.so.1", "libGLX.so.0", 0, 0}},
+  {"libGLX.so.0", {"libGLX.so.0", "libGL.so.1", 0, 0}},
+  {"libOpenGL.so.0", {"libOpenGL.so.0", "libGL.so.1", 0, 0}},
+  {"libEGL.so.1", {"libEGL.so.1", 0, 0, 0}},
+  {"libGLESv2.so.2", {"libGLESv2.so.2", 0, 0, 0}},
+  {"libvulkan.so.1", {"libvulkan.so.1", 0, 0, 0}},
+};
+#else
+static const GuestLib g_guest_libs[] = { {0, {0,0,0,0}} };
+#endif
 
 static const char *g_vk_wide_names[] = {
   "vkCmdPipelineBarrier",
@@ -267,7 +291,15 @@ void error(int status, int errnum, const char *fmt, ...) {
 int __fpurge(FILE *f) { FILE *g = guest_stream((uint64_t)(uintptr_t)f); if (g) fflush(g); return 0; }
 int posix_fadvise(int fd, long off, long len, int adv) { (void)fd; (void)off; (void)len; (void)adv; return 0; }
 char *dcngettext(const char *d, const char *m1, const char *m2, unsigned long n, int cat) { (void)d;(void)m2;(void)n;(void)cat; return (char *)m1; }
-ssize_t getrandom(void *buf, size_t len, unsigned flags) { (void)flags; arc4random_buf(buf, len); return (ssize_t)len; }
+ssize_t getrandom(void *buf, size_t len, unsigned flags) {
+  (void)flags;
+#ifdef __APPLE__
+  arc4random_buf(buf, len);
+  return (ssize_t)len;
+#else
+  return getentropy(buf, len) == 0 ? (ssize_t)len : -1;
+#endif
+}
 int euidaccess(const char *p, int m) { return access(p, m); }
 int inotify_init(void) { errno = ENOSYS; return -1; }
 int inotify_init1(int f) { (void)f; errno = ENOSYS; return -1; }
@@ -714,7 +746,16 @@ unsigned long lysis_getauxval(unsigned long type) {
     case 17: return 100; // AT_CLKTCK
     case 15: return (unsigned long)(uintptr_t)"x86_64"; // AT_PLATFORM
     case 25: // AT_RANDOM
-      if (!g_aux_random_init) { arc4random_buf(g_aux_random, sizeof g_aux_random); g_aux_random_init = 1; }
+      if (!g_aux_random_init) {
+#ifdef __APPLE__
+        arc4random_buf(g_aux_random, sizeof g_aux_random);
+#else
+        if (getrandom(g_aux_random, sizeof g_aux_random, 0) != (ssize_t)sizeof g_aux_random) {
+          for (size_t i = 0; i < sizeof g_aux_random; i++) g_aux_random[i] = (unsigned char)(i * 131 + 7);
+        }
+#endif
+        g_aux_random_init = 1;
+      }
       return (unsigned long)(uintptr_t)g_aux_random;
     case 16: return 0; // AT_HWCAP (conservative)
     case 26: return 0; // AT_HWCAP2
@@ -1752,6 +1793,7 @@ uint64_t lysis_dyn_vk_queue_present_c(uint64_t *w) {
 }
 
 static int map_clock_id(int c) {
+#ifdef __APPLE__
   switch (c) {
   case 0: return 0;   // CLOCK_REALTIME
   case 1: return 6;   // CLOCK_MONOTONIC -> macOS CLOCK_MONOTONIC
@@ -1760,6 +1802,9 @@ static int map_clock_id(int c) {
   case 4: return 4;   // CLOCK_MONOTONIC_RAW
   default: return c;
   }
+#else
+  return c;
+#endif
 }
 
 uint64_t lysis_dyn_clock_gettime_c(uint64_t *w) {
@@ -1821,11 +1866,19 @@ static void fill_linux_stat(uint64_t dst, const struct stat *st) {
   out.st_blksize = (uint64_t)st->st_blksize;
   out.st_blocks = (uint64_t)st->st_blocks;
   out.atime_sec = (int64_t)st->st_atime;
+#ifdef __APPLE__
   out.atime_nsec = (int64_t)st->st_atimespec.tv_nsec;
   out.mtime_sec = (int64_t)st->st_mtime;
   out.mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
   out.ctime_sec = (int64_t)st->st_ctime;
   out.ctime_nsec = (int64_t)st->st_ctimespec.tv_nsec;
+#else
+  out.atime_nsec = (int64_t)st->st_atim.tv_nsec;
+  out.mtime_sec = (int64_t)st->st_mtime;
+  out.mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
+  out.ctime_sec = (int64_t)st->st_ctime;
+  out.ctime_nsec = (int64_t)st->st_ctim.tv_nsec;
+#endif
   memcpy((void *)(uintptr_t)dst, &out, sizeof out);
 }
 
@@ -2475,3 +2528,5 @@ static const char *special_name_of(uint64_t code) {
   default: return "?";
   }
 }
+
+#endif

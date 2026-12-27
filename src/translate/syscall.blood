@@ -11,7 +11,7 @@ pub fn translate_syscall(insn: lysis.ir.Insn, mut b: lysis.emit.CodeBuf, mut st:
     // W4-2: inline fast path for constant-number Linux syscalls that map 1:1 onto a
     // Darwin arm64 syscall. Keeps the guest in the translated block instead of
     // exiting to the runtime and re-entering.
-    if st.rax_known && emit_inline(insn, mut b, mut st) {
+    if lysis.ffi.Libc.lysis_host_os() == 1 && st.rax_known && emit_inline(insn, mut b, mut st) {
         return true
     }
     if st.rax_known && emit_dyn_inline(insn, mut b, mut st) {

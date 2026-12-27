@@ -2,6 +2,7 @@
 /// This file (with `src/ffi/`) is the only place allowed to use `std.Unsafe`.
 namespace lysis.runtime
 
+// Legacy constants kept for source compatibility; new code should use lysis_host_* helpers.
 pub const MAP_JIT: i32 = 0x800
 pub const MAP_PRIVATE_ANON: i32 = 0x1002
 pub const PROT_RWX: i32 = 7
@@ -47,7 +48,7 @@ pub fn alloc_data(size: u64) -> Option<Region> needs { lysis.ffi.Libc } {
 }
 
 pub fn free_region(regv: Region) needs { lysis.ffi.Libc } {
-    let _ = lysis.ffi.Libc.munmap(regv.base, regv.len)
+    let _ = lysis.ffi.Libc.lysis_host_munmap(regv.base, regv.len)
 }
 
 /// Copy a `CodeBuf` into JIT memory at `off`, toggling W^X around the write and flushing

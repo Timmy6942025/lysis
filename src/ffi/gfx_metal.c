@@ -1,3 +1,4 @@
+#if !defined(_WIN32)
 // gfx_metal.c — lazy host-side Metal / AppKit glue for the Vulkan thunk layer.
 //
 // The frameworks (AppKit, QuartzCore, Metal) are not linked into the CLI: loading them
@@ -1228,3 +1229,5 @@ void lysis_wm_set_title(uint64_t title_ptr, uint32_t wide) {
     id ns = send1sr(class_named("NSString"), "stringWithUTF8String:", buf);
     if (ns) send1p(g_window, "setTitle:", ns);
 }
+
+#endif
