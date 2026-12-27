@@ -30,7 +30,7 @@ blood build           # builds ./lysis, runs the demo snippet
 ./lysis
 ```
 
-No `sudo`. Blood 0.0.21. Host backends: macOS arm64 is verified; Linux arm64 and Windows arm64 paths exist in `src/ffi/host_platform.c`. See `docs/TOOLCHAIN.md` for the platform matrix.
+No `sudo`. Blood 0.0.21. Host backends: macOS arm64 is verified; Linux arm64 and Windows arm64 paths exist in `src/ffi/host_platform.c`. See `docs/TOOLCHAIN.md` for the platform matrix and `docs/HOST-PORTABILITY.md` for the host portability audit and prioritized Linux/Windows arm64 work.
 
 Baseline (ARMv8.0-A) build: plain `blood build` on macOS passes `-mcpu=apple-m1` to clang, so `libblood_rt` and Blood-compiled code can contain ARMv8.1+/v8.3 instructions (LSE atomics, RCpc loads). To produce a binary that runs on ARMv8.0-A hosts:
 
@@ -58,6 +58,7 @@ The C shims (`src/ffi/win_mem.c`, `src/ffi/dyn_glue.c`) apply `LYSIS_ARM64_BASEL
 | `tests/`, `bench/`, `tools/` | tests, benchmark harnesses, tooling |
 | `docs/SPEC.md` | the frozen architecture contract every seam builds against |
 | `docs/PERFORMANCE.md` | Gate-1 metrics log |
+| `docs/HOST-PORTABILITY.md` | host portability audit (Linux arm64, Windows arm64) |
 | `docs/decisions/` | architecture decision records |
 | `skills/blood/` | copy of the Blood 0.0.21 skill; read it before writing any `.blood` |
 
