@@ -222,7 +222,7 @@ Package {
             "lysis_win_setlocale",
             "lysis_win_rand_s",
         ]
-        common: Link { c_sources: ["src/ffi/host_platform.c", "src/ffi/win_mem.c", "src/ffi/dyn_glue.c", "src/ffi/gfx_metal.c"] }
+        common: Link { c_sources: ["src/ffi/host_platform.c", "src/ffi/win_mem.c", "src/ffi/dyn_glue.c", "src/ffi/gfx_metal.c", "src/ffi/gfx_win32.c"] }
     }
     // W1-17 addition: verify.spec model checking and let/verify.property for tests.
     test_deps: [Dep { name: "verify", source: .Blood }]
