@@ -6818,7 +6818,26 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
                         .None => { return CompileInfo.fail2(rip, 4, term.rip) }
                     }
                 }
-                if !m2on && !peel_on {
+                if !m2on && !peel_on && (lysis.isa.x86.CondCode.code(term.cc) == 10 || lysis.isa.x86.CondCode.code(term.cc) == 11) {
+                    let pc = lysis.isa.x86.CondCode.code(term.cc)
+                    lysis.emit.arm64.ldr_x(mut buf, x17, x28, lysis.runtime.OFF_RFLAGS)
+                    let t = term_target(term)
+                    match find_block(cfg, t) {
+                        .Some(k) => {
+                            pat_at[pon] = buf.len()
+                            pat_blk[pon] = k
+                            pat_cond[pon] = 210 + if pc == 10 { 1 } else { 0 }
+                            if pc == 10 {
+                                lysis.emit.arm64.tbnz(mut buf, x17, 2, 0)
+                            } else {
+                                lysis.emit.arm64.tbz(mut buf, x17, 2, 0)
+                            }
+                            pon += 1
+                        }
+                        .None => { return CompileInfo.fail2(rip, 4, term.rip) }
+                    }
+                }
+                if !m2on && !peel_on && (lysis.isa.x86.CondCode.code(term.cc) != 10 && lysis.isa.x86.CondCode.code(term.cc) != 11) {
                     let .Some(cond) = cf_cond_of_x86(lysis.isa.x86.CondCode.code(term.cc), cfl) else {
                         return CompileInfo.fail2(rip, 4, term.rip)
                     }
@@ -7105,6 +7124,10 @@ pub fn compile_fn_mode(code: [u8], rip: u64, shadow_base: u64, shadow_limit: u64
         let tgt = if k == 0 { entry_label } else { boff[k] }
         if pat_cond[pi] == 255 {
             lysis.emit.arm64.b_patch(mut buf, at, tgt)
+        } else if pat_cond[pi] >= 210 {
+            let delta = ((tgt.to_i64() - at.to_i64()) >> 2) & 0x3FFF
+            let w = buf.word(at)
+            buf.set_word(at, (w & 0xFFFC_001F) | ((delta.to_u32() & 0x3FFF) << 5))
         } else {
             let c = cond_from_code(pat_cond[pi])
             lysis.emit.arm64.b_cond_patch(mut buf, at, c, tgt)
