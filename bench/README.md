@@ -87,7 +87,7 @@ python3 tools/bench/gen_corpus.py --out bench/corpus/blocks.bin --manifest bench
 | `build.sh` | build the five benchmarks for both targets |
 | `gen_corpus.py` | regenerate `bench/corpus/blocks.bin` + manifest |
 | `benchlib.py` | timing (`time`), rusage RSS (`rss`), frame stats (`frames`), percent/throughput math |
-| `run.sh` | native-speed runner; `--reps N --rebuild --require --record` |
+| `run.sh` | native-speed runner; `--reps N` (default 20) `--rebuild --require --record` |
 | `emit_throughput.sh` | emit-throughput runner; `--iters N --corpus PATH --cmd MOCK --require --record` |
 | `rss.sh` | translator RSS runner; `--require --record` |
 | `frame_telemetry.sh` | Gate-3 placeholder; `--csv FILE --budget-ms 16.667 --synthetic N --record` |
