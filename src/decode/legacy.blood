@@ -560,6 +560,11 @@ priv fn decode_0f(
         if b3 == 0xFB {
             return mk(.Endbr32, none_ops(), 0, prefix, 0, .O, p + 1, rip)
         }
+        // RDSSP{D,Q} (F3 0F 1E /1, mod=3): CET shadow-stack reads return 0 when the guest
+        // has no shadow stack (Linux default); model as a no-op so glibc's setjmp works.
+        if (b3 & 0xF8) == 0xC8 {
+            return mk(.Nop, none_ops(), 0, prefix, 0, .O, p + 1, rip)
+        }
         return err(.InvalidOpcode, p)
     }
     if op2 == 0x1F {
@@ -624,6 +629,11 @@ priv fn decode_0f(
         let ext = m.reg & 7
         if !m.is_mem {
             if ext == 5 {
+                // INCSSP{D,Q} (F3 0F AE /5, mod=3): CET shadow-stack increment is a no-op
+                // without a shadow stack; plain 0F AE /5 is LFENCE.
+                if prefix.rep == 0xF3 {
+                    return mk(.Nop, none_ops(), 0, prefix, 0, .O, p + m.len, rip)
+                }
                 return mk(.Lfence, none_ops(), 0, prefix, 0, .O, p + m.len, rip)
             }
             if ext == 6 {

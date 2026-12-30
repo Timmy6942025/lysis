@@ -2189,3 +2189,38 @@ test "extra string reps and segment" {
         .Err(e) => assert false
     }
 }
+
+test "cet rdsspq incsspq decode as no-op" {
+    let rdsspq: [u8] = [0xF3, 0x48, 0x0F, 0x1E, 0xC8]
+    match lysis.decode.decode_one(rdsspq, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Nop
+            assert i.len == 5
+        }
+        .Err(e) => assert false
+    }
+    let rdsspd: [u8] = [0xF3, 0x0F, 0x1E, 0xC8]
+    match lysis.decode.decode_one(rdsspd, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Nop
+            assert i.len == 4
+        }
+        .Err(e) => assert false
+    }
+    let incsspq: [u8] = [0xF3, 0x48, 0x0F, 0xAE, 0xEB]
+    match lysis.decode.decode_one(incsspq, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Nop
+            assert i.len == 5
+        }
+        .Err(e) => assert false
+    }
+    let lfence: [u8] = [0x0F, 0xAE, 0xE8]
+    match lysis.decode.decode_one(lfence, 0x1000) {
+        .Ok(i) => {
+            assert i.op is .Lfence
+            assert i.len == 3
+        }
+        .Err(e) => assert false
+    }
+}
