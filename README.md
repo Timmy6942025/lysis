@@ -1,6 +1,6 @@
 # lysis
 
-Universal x86-64 → ARM64 dynamic binary translator and compatibility runtime, written in [Blood](https://blood-lang.org) 0.0.25.
+Universal x86-64 → ARM64 dynamic binary translator and compatibility runtime, written in [Blood](https://blood-lang.org) 0.0.26.
 
 `lysis` runs x86-64 Linux ELF64 and Windows PE32+ binaries on ARM64 hosts by decoding x86-64 machine code and emitting ARM64 machine code at run time into a JIT code cache.
 
@@ -10,10 +10,10 @@ Universal x86-64 → ARM64 dynamic binary translator and compatibility runtime, 
 |---|---|---|
 | macOS arm64 (Apple Silicon) | `mmap(MAP_JIT)` + `pthread_jit_write_protect_np`, `sys_icache_invalidate` | **Verified on-device** (M4 Pro, macOS 27.2.1) |
 | Linux arm64 | anonymous `mmap(PROT_READ\|WRITE\|EXEC)` + `__builtin___clear_cache`; host page/map abstraction in `src/ffi/host_platform.c` | **Compile-verified; runtime unverified** — P0/P1 host portability work (#190, #193); compile-verified with `zig cc -target aarch64-linux-gnu -c` and `blood build --target linux-arm64 --emit ir -o DIR` (88 shards); no Linux arm64 hardware |
-| Windows arm64 | `VirtualAlloc`/`VirtualProtect` W^X + `FlushInstructionCache` | **Compile-verified; runtime unverified** — Blood 0.0.25 `windows-arm64` target (`blood build --target windows-arm64 --emit ir -o DIR`, 91 shards); P0 compile fixes (#190); native Win32 window/input + `VK_KHR_win32_surface` backend `src/ffi/gfx_win32.c` and `vulkan-1.dll` routing (#195); compile-verified with `zig cc -target aarch64-windows-gnu -c`; no Windows hardware |
-| ARMv8.0-A baseline (no LSE, RCpc, AES/SHA2) | JIT atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; C shims compiled with the `LYSIS_ARM64_BASELINE` target attribute; build with `tools/build_baseline.sh` (`BLOOD_CPU=generic+simd`) so `libblood_rt` avoids LSE/RCpc. Verify with `tools/check_armv8_baseline.sh` and `LYSIS_FORCE_NO_LSE=1 blood test tests/translate_mem_tests.blood`. | **Supported** — baseline build OK (1,268,739 B on `778289e`/Blood 0.0.25, no instructions beyond ARMv8.0-A); normal `./lysis` build has 428 pre-existing beyond-ARMv8.0-A findings (LSE/RCpc/dotprod in `libblood_rt`/Blood code) |
+| Windows arm64 | `VirtualAlloc`/`VirtualProtect` W^X + `FlushInstructionCache` | **Compile-verified; runtime unverified** — Blood 0.0.26 `windows-arm64` target (`blood build --target windows-arm64 --emit ir -o DIR`, 91 shards); P0 compile fixes (#190); native Win32 window/input + `VK_KHR_win32_surface` backend `src/ffi/gfx_win32.c` and `vulkan-1.dll` routing (#195); compile-verified with `zig cc -target aarch64-windows-gnu -c`; no Windows hardware |
+| ARMv8.0-A baseline (no LSE, RCpc, AES/SHA2) | JIT atomics gated on `HWCAP_ATOMICS` with LL/SC fallback; C shims compiled with the `LYSIS_ARM64_BASELINE` target attribute; build with `tools/build_baseline.sh` (`BLOOD_CPU=generic+simd`) so `libblood_rt` avoids LSE/RCpc. Verify with `tools/check_armv8_baseline.sh` and `LYSIS_FORCE_NO_LSE=1 blood test tests/translate_mem_tests.blood`. | **Supported** — baseline build OK (1,268,738 B on `f2917ba`/Blood 0.0.26, no instructions beyond ARMv8.0-A); normal `./lysis` build has 434 pre-existing beyond-ARMv8.0-A findings (LSE/RCpc/dotprod in `libblood_rt`/Blood code) |
 
-Linux arm64 portability work (#190, #193): `_GNU_SOURCE`, `mcontext_t`, `getentropy`, `st_atim`, Linux soname table, identity clock ids/mmap flags, host page/map abstraction, Linux syscall bridge stat/futex/ioctl/fcntl/open tables, sysconf scaling, glibc shim guards. Windows arm64: Blood 0.0.25 has a `windows-arm64` target; P0 compile fixes (#190) and the native Win32 window/input + `VK_KHR_win32_surface` backend (#195). Neither host has been run on real hardware.
+Linux arm64 portability work (#190, #193): `_GNU_SOURCE`, `mcontext_t`, `getentropy`, `st_atim`, Linux soname table, identity clock ids/mmap flags, host page/map abstraction, Linux syscall bridge stat/futex/ioctl/fcntl/open tables, sysconf scaling, glibc shim guards. Windows arm64: Blood 0.0.26 has a `windows-arm64` target; P0 compile fixes (#190) and the native Win32 window/input + `VK_KHR_win32_surface` backend (#195). Neither host has been run on real hardware.
 
 Guest binary support: Linux ELF64 (static/dynamic) and Windows PE32+ (user-mode) are the supported guest formats; the host ABI is always ARM64.
 
@@ -36,7 +36,7 @@ blood build           # builds ./lysis
 ./lysis               # runs the demo snippet
 ```
 
-No `sudo`. Blood 0.0.25 (`package.blood` pins `toolchain: "0.0.25"`). Host backends: macOS arm64 is verified; Linux arm64 and Windows arm64 are compile-verified (see the host platform matrix). See `docs/TOOLCHAIN.md` for the platform matrix and `docs/HOST-PORTABILITY.md` for the host portability audit and prioritized Linux/Windows arm64 work.
+No `sudo`. Blood 0.0.26 (`package.blood` pins `toolchain: "0.0.26"`). Host backends: macOS arm64 is verified; Linux arm64 and Windows arm64 are compile-verified (see the host platform matrix). See `docs/TOOLCHAIN.md` for the platform matrix and `docs/HOST-PORTABILITY.md` for the host portability audit and prioritized Linux/Windows arm64 work.
 
 Main runners (from the repo root):
 
@@ -66,7 +66,7 @@ The C shims (`src/ffi/win_mem.c`, `src/ffi/dyn_glue.c`) apply `LYSIS_ARM64_BASEL
 
 | Path | What |
 |---|---|
-| `package.blood` | root package `lysis`, FFI symbol allow-list, Blood 0.0.25 toolchain pin |
+| `package.blood` | root package `lysis`, FFI symbol allow-list, Blood 0.0.26 toolchain pin |
 | `src/ffi/libc.blood` | extern C services (`mmap`, `pthread_jit_write_protect_np`, …) and the `@indirect` call op |
 | `src/ffi/gfx_win32.c` | Windows host window/input and `VK_KHR_win32_surface` backend |
 | `src/isa/` | guest (`x86`) and host (`arm64`) ISA value types |
@@ -81,7 +81,7 @@ The C shims (`src/ffi/win_mem.c`, `src/ffi/dyn_glue.c`) apply `LYSIS_ARM64_BASEL
 | `docs/PERFORMANCE.md` | Gate-1/Gate-2/Gate-3 metrics log |
 | `docs/HOST-PORTABILITY.md` | host portability audit (Linux arm64, Windows arm64) |
 | `docs/decisions/` | architecture decision records |
-| `skills/blood/` | copy of the Blood 0.0.25 skill; read it before writing any `.blood` |
+| `skills/blood/` | copy of the Blood 0.0.26 skill; read it before writing any `.blood` |
 
 ## Rules
 
