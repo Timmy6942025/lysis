@@ -566,7 +566,7 @@ pub fn api_get_module_file_name_w(st: WinState, h: u64, buf: u64, size: u32) -> 
     get_module_file_name_w(st, h, buf, size)
 }
 
-@export("GetModuleFileNameW")
+@export("lysis_win_GetModuleFileNameW")
 pub fn exp_get_module_file_name_w(st: WinState, h: u64, buf: u64, size: u32) -> u32 needs { lysis.ffi.HostMem, lysis.ffi.WinMem } {
     api_get_module_file_name_w(st, h, buf, size)
 }

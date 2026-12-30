@@ -8,7 +8,7 @@
 
 ## Environment
 
-- `export PATH="$HOME/.blood/bin:$PATH"` in every shell (Blood 0.0.21).
+- `export PATH="$HOME/.blood/bin:$PATH"` in every shell (Blood 0.0.26).
 - No `sudo`. Put tools under `$HOME/.local/`, `~/.homebrew/`, or `./tools/`.
 - Inner loop: `blood test`. Finish gate: `blood check` + `blood lint` + `blood build`.
 - Branch per seam: `feat/<seam>`. Rebase/merge only per the Captain's instruction.

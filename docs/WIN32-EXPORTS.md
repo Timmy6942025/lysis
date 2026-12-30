@@ -20,7 +20,7 @@ uses `std.Unsafe`.
 ## Symbol collisions with the Blood runtime
 
 Some Windows/CRT names (`GetLastError`, `SetLastError`, `GetProcAddress`, `FreeLibrary`,
-`LoadLibraryExA`, `GetModuleFileNameA`, `GetStdHandle`, `WriteFile`, `TerminateProcess`,
+`LoadLibraryExA`, `GetModuleFileNameA`, `GetModuleFileNameW`, `GetStdHandle`, `WriteFile`, `TerminateProcess`,
 `SetUnhandledExceptionFilter`, `RtlLookupFunctionEntry`, `malloc`, `free`, `calloc`,
 `realloc`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `printf`, `_exit`)
 are already defined by the Blood runtime at link time, so `@export` of those exact names is
@@ -28,7 +28,7 @@ rejected by the compiler (`export symbol collides with a global the unit route's
 own`). They are exported under the `lysis_win_` prefix; the resolver maps
 `<dll>!<Name>` -> `lysis_win_<Name>` for those entries.
 
-## Direct exports (171)
+## Direct exports (170)
 
 ```
 AcquireSRWLockExclusive
@@ -58,7 +58,6 @@ GetCurrentThreadId
 GetEnvironmentStringsA
 GetEnvironmentStringsW
 GetFileSize
-GetModuleFileNameW
 GetModuleHandleA
 GetModuleHandleW
 GetProcessHeap
@@ -204,13 +203,14 @@ strcpy
 terminate
 ```
 
-## Prefixed exports for colliding names (26)
+## Prefixed exports for colliding names (27)
 
 | Windows name | Exported symbol |
 |---|---|
 | FreeLibrary | `lysis_win_FreeLibrary` |
 | GetLastError | `lysis_win_GetLastError` |
 | GetModuleFileNameA | `lysis_win_GetModuleFileNameA` |
+| GetModuleFileNameW | `lysis_win_GetModuleFileNameW` |
 | GetProcAddress | `lysis_win_GetProcAddress` |
 | GetStdHandle | `lysis_win_GetStdHandle` |
 | LoadLibraryExA | `lysis_win_LoadLibraryExA` |
